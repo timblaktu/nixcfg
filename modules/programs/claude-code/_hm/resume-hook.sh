@@ -34,9 +34,36 @@ fi
 proj="${CLAUDE_PROJECT_DIR:-$PWD}"
 state_dir="$proj/.session-state"
 
+# --- Cross-session inbox bus (nixcfg): surface unread messages at session start ---
+# The per-worktree message bus lives at .session-state/inbox/from-<sender>/*.md
+# (see .session-state/inbox/README.md). This scan makes EVERY session bus-aware
+# with no per-worktree opt-in: if any unread message exists, prepend a one-line
+# INBOX notice to whatever resume payload we emit below (and emit it alone if
+# there is no plan/handoff to rehydrate). -I/-H because .session-state is
+# gitignored + may contain dotfiles; archive/ and the README are excluded.
+inbox_notice=""
+inbox_root="$state_dir/inbox"
+if [ -d "$inbox_root" ]; then
+  unread_files="$(fd -I -H -t f -e md . "$inbox_root" --exclude archive --exclude 'README.md' 2>/dev/null)"
+  unread="$(printf '%s' "$unread_files" | grep -c . 2>/dev/null || true)"
+  if [ "${unread:-0}" -gt 0 ]; then
+    senders="$(printf '%s\n' "$unread_files" \
+      | awk -F/ '{for(i=1;i<=NF;i++) if($i ~ /^from-/){s=$i; sub(/^from-/,"",s); print s; break}}' \
+      | sort -u | paste -sd, - 2>/dev/null)"
+    inbox_notice="INBOX: you have ${unread} unread cross-session message(s) from: ${senders}. Run \"read your inbox\" to process them per the Cross-Session Inbox Bus protocol in your global CLAUDE.md (also .session-state/inbox/README.md if present): read oldest-first per sender, act, archive each to from-<sender>/archive/, and reply into the sender's inbox if asked."
+  fi
+fi
+
 # Emit the additionalContext payload as SessionStart hook JSON, then exit 0.
+# Any unread-inbox notice is prepended so it leads the injected context.
 emit() {
-  jq -n --arg ctx "$1" \
+  _ctx="$1"
+  if [ -n "$inbox_notice" ]; then
+    _ctx="${inbox_notice}
+
+${_ctx}"
+  fi
+  jq -n --arg ctx "$_ctx" \
     '{hookSpecificOutput:{hookEventName:"SessionStart",additionalContext:$ctx}}'
   exit 0
 }
@@ -97,5 +124,10 @@ ${last_text}"
   fi
 fi
 
-# Nothing to rehydrate — emit nothing, exit cleanly.
+# No plan/handoff/transcript to rehydrate. If there are unread inbox messages,
+# still surface the notice on its own; otherwise emit nothing.
+if [ -n "$inbox_notice" ]; then
+  jq -n --arg ctx "$inbox_notice" \
+    '{hookSpecificOutput:{hookEventName:"SessionStart",additionalContext:$ctx}}'
+fi
 exit 0

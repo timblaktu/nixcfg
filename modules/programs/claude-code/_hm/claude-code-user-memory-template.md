@@ -230,6 +230,39 @@ Invoke `/burndown-contract` skill for the full spec when authoring a burndown-el
 
 Last resort only (no `$CLAUDE_PROJECT_DIR`): `clip.exe` (short) or Firefox temp `.md` (long). NEVER on a multi-session node.
 
+## Cross-Session Inbox Bus (how independent sessions message each other)
+
+A drop-a-file channel so any Claude session on this host can message any other - no clipboard paste,
+no copying paths between sessions. The SessionStart hook auto-scans this worktree's inbox and
+surfaces an `INBOX: N unread ...` line when mail is waiting; the owner triggers processing by typing
+**`read your inbox`** (a.k.a. `check inbox`) in whichever session should handle it.
+
+**Layout** (per recipient worktree, under the globally-gitignored `.session-state/` - never touches git):
+```
+.session-state/inbox/
+  from-<sender-handle>/          # ONE dir per external sender session
+    <UTCstamp>-<slug>.md         # UNREAD message   (UTCstamp = date -u +%Y%m%dT%H%M%SZ, sorts oldest-first)
+    archive/<UTCstamp>-<slug>.md # READ / processed
+```
+**Message format:** a header block then `---` then the body:
+```
+From: <sender-handle>
+To: <recipient-handle>
+Date: <UTC ISO>
+Re: <thread slug or ->
+Action: <one line - exactly what you need the recipient to do / reply with>
+---
+<body>
+```
+**`read your inbox` = the standing procedure:** for each `from-*/` dir, list its `*.md` (skip
+`archive/`), read **oldest-first**; **act** on each; then `mv -f` it into that dir's `archive/`;
+**reply** (if `Action:` asks) by writing a new message into the **sender's** inbox at
+`<sender-worktree>/.session-state/inbox/from-<you>/<UTCstamp>-<slug>.md`; finally summarize to the
+owner what you processed, what you sent, and which sessions to ping next (a dropped file does NOT
+notify a running session - tell the owner to `read your inbox` there). **To initiate:** write into
+the recipient's `inbox/from-<you>/`, then tell the owner in chat. `<sender-handle>` = the sender
+worktree's short handle (e.g. `vte-cli`, `nixcfg-work`).
+
 ## Memory Index Compaction (MEMORY.md auto-memory)
 
 When MEMORY.md is flagged too big: (1) DROP stale entries first (DONE/LANDED/MERGED with no lasting lesson; per-plan status/NEXT=/cursor lines do NOT belong here - move to plan files), (2) MERGE near-duplicates, (3) ONLY THEN move long active entries to topic files. NEVER shave active entries by word-trimming - drop inactive entries instead. 200-line count binds before bytes, so fewer entries is the lever. When unsure if stale, KEEP it.
