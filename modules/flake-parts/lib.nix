@@ -481,9 +481,14 @@ in
         max = {
           enable = true;
           displayName = "Claude Max Account";
+          # Remote Control (drive these local sessions from the Claude phone app /
+          # web). CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC is deliberately NOT set:
+          # it hard-disables Remote Control. DISABLE_TELEMETRY is kept (RC-compatible
+          # on claude-code >= 2.1.283) and remoteControl.enable sets
+          # remoteControlAtStartup so sessions auto-connect despite it.
+          remoteControl.enable = true;
           extraEnvVars = {
             DISABLE_TELEMETRY = "1";
-            CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
             DISABLE_ERROR_REPORTING = "1";
             CLAUDE_CODE_MAX_OUTPUT_TOKENS = "65536";
           };
@@ -492,9 +497,10 @@ in
           enable = true;
           displayName = "Claude Pro Account";
           model = "sonnet";
+          # Remote Control (see max). Blocker var intentionally omitted.
+          remoteControl.enable = true;
           extraEnvVars = {
             DISABLE_TELEMETRY = "1";
-            CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
             DISABLE_ERROR_REPORTING = "1";
             CLAUDE_CODE_MAX_OUTPUT_TOKENS = "65536";
           };

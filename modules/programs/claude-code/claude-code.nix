@@ -1099,6 +1099,35 @@
                   };
                 };
 
+                # Remote Control (drive this account's local sessions from the Claude
+                # phone app or claude.ai/code). Serializes the documented settings.json
+                # keys into this account's user-level settings.json so a home-manager
+                # switch does not clobber them (a `/config` toggle would not survive).
+                # Only works with subscription (claude.ai) auth; is silently unavailable
+                # if the account sets CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC or an API
+                # key/token. Needs claude-code >= 2.1.283 when DISABLE_TELEMETRY is set.
+                remoteControl = {
+                  enable = mkEnableOption "Remote Control auto-connect for this account (sets remoteControlAtStartup)";
+                  pushOnDecision = mkOption {
+                    type = types.bool;
+                    default = true;
+                    description = ''
+                      settings.json `agentPushNotifEnabled` - push a phone notification
+                      when Claude decides to (e.g. a long-running task finishes). Only
+                      applies when remoteControl.enable is true.
+                    '';
+                  };
+                  pushOnActionNeeded = mkOption {
+                    type = types.bool;
+                    default = true;
+                    description = ''
+                      settings.json `inputNeededNotifEnabled` - push when Claude is
+                      waiting on you (a permission prompt or question). Only applies
+                      when remoteControl.enable is true.
+                    '';
+                  };
+                };
+
                 # ─────────────────────────────────────────────────────────────
                 # Plan 046 T4 — per-account provider / auth backend. Each enabled
                 # provider emits its documented Claude Code env vars into BOTH the
@@ -1397,7 +1426,7 @@
             claudeDesktopMcpServers = lib.mapAttrs mkClaudeDesktopServer cfg._internal.mcpServers;
             claudeCodeMcpServers = removeAttrs cfg._internal.mcpServers [ "mcp-filesystem" "cli-mcp-server" ];
 
-            mkSettingsTemplate = { model, accountApi ? null }: pkgs.writeText "claude-settings.json" (builtins.toJSON (lib.recursiveUpdate
+            mkSettingsTemplate = { model, accountApi ? null, remoteControl ? null }: pkgs.writeText "claude-settings.json" (builtins.toJSON (lib.recursiveUpdate
               (
                 let
                   # Filter out null and empty-list event slots so only populated
@@ -1520,6 +1549,16 @@
                 // optionalAttrs (cfg.prompt.includeGitInstructions != null) {
                   inherit (cfg.prompt) includeGitInstructions;
                 }
+                # Remote Control (per-account): auto-connect + push toggles. Exact
+                # settings keys confirmed from the settings reference. remoteControlAtStartup
+                # is honoured as `true` only in user/managed settings - this account
+                # settings.json is the user config (CLAUDE_CONFIG_DIR points at it), so it
+                # takes effect. No-op unless the account opted in.
+                // optionalAttrs (remoteControl != null && remoteControl.enable) {
+                  remoteControlAtStartup = true;
+                  agentPushNotifEnabled = remoteControl.pushOnDecision;
+                  inputNeededNotifEnabled = remoteControl.pushOnActionNeeded;
+                }
                 # Plan 032 T6 — apiKeyHelper, worktree.sparsePaths, modelOverrides
                 // optionalAttrs (cfg.apiKeyHelper != null) {
                   inherit (cfg) apiKeyHelper;
@@ -1625,15 +1664,21 @@
                     claudeBin = "${pkgs.claude-code}/bin/claude";
                     api = account.api or { };
                     secrets = account.secrets or { };
+                    # NOTE: CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC is NOT hardcoded
+                    # here - it hard-disables Remote Control when exported into the
+                    # shell env (docs: "in your shell environment or in the env block").
+                    # Accounts that genuinely want it (e.g. work/bedrock) set it in their
+                    # own extraEnvVars; max/pro deliberately omit it so RC works.
                     extraEnvVars = {
                       DISABLE_TELEMETRY = "1";
-                      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
                       DISABLE_ERROR_REPORTING = "1";
                     } // modelGlobalEnv // reliabilityEnv // (account.extraEnvVars or { })
                     # Plan 046 T4 — per-account provider/auth env (authoritative path)
                     // providerEnv account.provider
                     # Plan 046 T13 — per-account gateway model discovery toggle
                     // discoveryEnv account.discovery;
+                    # Name interactive RC sessions after the launch dir basename.
+                    remoteControlAutoName = account.remoteControl.enable;
                   }
                 )
               )
@@ -1655,15 +1700,19 @@
                   claudeBin = "${pkgs.claude-code}/bin/claude";
                   api = defaultAcct.api or { };
                   secrets = defaultAcct.secrets or { };
+                  # CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC intentionally NOT hardcoded
+                  # (hard-disables Remote Control via the shell env); accounts that want
+                  # it set it in their own extraEnvVars.
                   extraEnvVars = {
                     DISABLE_TELEMETRY = "1";
-                    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
                     DISABLE_ERROR_REPORTING = "1";
                   } // modelGlobalEnv // reliabilityEnv // (defaultAcct.extraEnvVars or { })
                   # Plan 046 T4 — per-account provider/auth env (authoritative path)
                   // providerEnv defaultAcct.provider
                   # Plan 046 T13 — per-account gateway model discovery toggle
                   // discoveryEnv defaultAcct.discovery;
+                  # Name interactive RC sessions after the launch dir basename.
+                  remoteControlAutoName = defaultAcct.remoteControl.enable;
                 }
               )
             );
@@ -1700,7 +1749,38 @@
               # hook resolves `rtk` from the ambient PATH and no-ops if absent).
               ++ optional (cfg.hooks.rtk.package != null) cfg.hooks.rtk.package
               ++ wrapperScripts
-              ++ defaultWrapper;
+              ++ defaultWrapper
+              # Remote Control tmux launcher: keep the local `claude` process alive
+              # (Remote Control needs it running) by hosting an account wrapper in a
+              # named tmux session you can detach from. Server mode by default.
+              ++ [
+              (pkgs.writeShellApplication {
+                name = "claude-rc";
+                runtimeInputs = [ pkgs.tmux ];
+                text = ''
+                  # claude-rc [--interactive] <max|pro|work> [name] [dir]
+                  # Default SERVER mode: `claude<acct> remote-control --name <name>`
+                  # (serves many sessions; start new ones from the phone/web).
+                  # --interactive uses `claude<acct> --rc <name>` (one reachable
+                  # interactive session). Starts, or re-attaches to, a named tmux
+                  # session so closing the terminal does not end Remote Control.
+                  mode=server
+                  if [ "''${1:-}" = "--interactive" ]; then mode=interactive; shift; fi
+                  acct="''${1:?usage: claude-rc [--interactive] <max|pro|work> [name] [dir]}"
+                  dir="''${3:-$PWD}"
+                  name="''${2:-''${dir##*/}}"   # default: basename of the dir
+                  wrapper="claude''${acct}"
+                  session="ccrc-''${acct}-''${name}"
+                  if tmux has-session -t "$session" 2>/dev/null; then
+                    exec tmux attach -t "$session"
+                  fi
+                  if [ "$mode" = interactive ]; then
+                    exec tmux new-session -s "$session" -c "$dir" "$wrapper --rc '$name'"
+                  fi
+                  exec tmux new-session -s "$session" -c "$dir" "$wrapper remote-control --name '$name'"
+                '';
+              })
+            ];
 
             home.file = mkMerge [
               (mkMerge (mapAttrsToList
@@ -1808,6 +1888,7 @@
 
                   copy_template "${mkSettingsTemplate {
                     model = if account.model != null then account.model else cfg.defaultModel;
+                    inherit (account) remoteControl;
                     accountApi = {
                       inherit (account.api) baseUrl;
                       inherit (account.api) modelMappings;

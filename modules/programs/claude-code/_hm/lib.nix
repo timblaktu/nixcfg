@@ -42,8 +42,25 @@ in
       secrets ? { }
     , # Optional extra environment variables (from account.extraEnvVars)
       extraEnvVars ? { }
+    , # When true (account has Remote Control enabled), name each interactive RC
+      # session after its launch directory's basename, so the Claude app's Code
+      # list shows a stable, unambiguous title instead of a prompt-derived summary.
+      remoteControlAutoName ? false
     }:
     let
+      # Remote Control auto-naming (only for RC-enabled accounts): give an
+      # interactive session an explicit name = its launch directory's basename, so
+      # the Claude app's Code list shows a stable, unambiguous title. An explicit
+      # name takes precedence over - and is not overwritten by - the prompt-derived
+      # summary. Emitted only for the interactive path (server mode + headless have
+      # already exec'd); a name the caller passed explicitly is respected.
+      rcAutoNameBlock = lib.optionalString remoteControlAutoName ''
+        if [[ ! "$*" =~ (^|[[:space:]])(--remote-control|--rc)([[:space:]]|=|$) ]]; then
+          __rc_name="''${PWD##*/}"
+          [ -n "$__rc_name" ] && set -- --remote-control "$__rc_name" "$@"
+        fi
+      '';
+
       # Extract API options with defaults
       baseUrl = api.baseUrl or null;
       authMethod = api.authMethod or "api-key";
@@ -187,6 +204,23 @@ in
       fi
       set -- "''${claude_args[@]}"
 
+      # Remote Control SERVER mode: `claude<acct> remote-control [flags]` (alias `rc`).
+      # A global flag placed BEFORE the `remote-control` subcommand makes the server
+      # refuse to start (only --verbose/--model are tolerated), so this wrapper must
+      # NOT prepend its usual --settings/--mcp-config here. Instead pass --settings
+      # AFTER the subcommand (supported on claude-code >= 2.1.321, which this config
+      # pins) and rely on the exported CLAUDE_CONFIG_DIR for MCP + user-settings
+      # discovery. The interactive `--rc`/`--remote-control` FLAG is unaffected: it
+      # rides in "$@" through the normal exec paths below.
+      case "''${1:-}" in
+        remote-control|rc)
+          coalesce_config
+          setup_environment
+          subcmd="$1"; shift
+          exec "${claudeBin}" "$subcmd" "$@" --settings="$settings_file"
+          ;;
+      esac
+
       # Check for headless mode - bypass PID check for stateless operations
       if [[ "$*" =~ (^|[[:space:]])-p([[:space:]]|$) || "$*" =~ (^|[[:space:]])--print([[:space:]]|$) ]]; then
         coalesce_config
@@ -194,6 +228,7 @@ in
         exec "${claudeBin}" --settings="$settings_file" --mcp-config="$config_dir/.mcp.json" "$@"
       fi
 
+      ${rcAutoNameBlock}
       # Production Claude detection logic (v2.0: check for --settings flag)
       if pgrep -f "claude.*--settings.*$settings_file" > /dev/null 2>&1; then
         coalesce_config

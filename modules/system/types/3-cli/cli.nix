@@ -387,7 +387,10 @@
                   deny = [
                     "Bash(rm -rf /*)"
                     "Read(.env)"
-                    "Write(/etc/passwd)"
+                    # Edit, not Write: /etc/passwd exists, so Edit is the tool that
+                    # would touch it; claude-code >=2.1.3xx lints Write(<existing>) as
+                    # a rule that never matches.
+                    "Edit(/etc/passwd)"
                   ];
                   ask = [ ];
                   defaultMode = "default";
