@@ -187,6 +187,23 @@ in
       fi
       set -- "''${claude_args[@]}"
 
+      # Remote Control SERVER mode: `claude<acct> remote-control [flags]` (alias `rc`).
+      # A global flag placed BEFORE the `remote-control` subcommand makes the server
+      # refuse to start (only --verbose/--model are tolerated), so this wrapper must
+      # NOT prepend its usual --settings/--mcp-config here. Instead pass --settings
+      # AFTER the subcommand (supported on claude-code >= 2.1.321, which this config
+      # pins) and rely on the exported CLAUDE_CONFIG_DIR for MCP + user-settings
+      # discovery. The interactive `--rc`/`--remote-control` FLAG is unaffected: it
+      # rides in "$@" through the normal exec paths below.
+      case "''${1:-}" in
+        remote-control|rc)
+          coalesce_config
+          setup_environment
+          subcmd="$1"; shift
+          exec "${claudeBin}" "$subcmd" "$@" --settings="$settings_file"
+          ;;
+      esac
+
       # Check for headless mode - bypass PID check for stateless operations
       if [[ "$*" =~ (^|[[:space:]])-p([[:space:]]|$) || "$*" =~ (^|[[:space:]])--print([[:space:]]|$) ]]; then
         coalesce_config

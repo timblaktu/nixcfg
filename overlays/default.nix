@@ -74,12 +74,14 @@ in
   # ISOLATED: docling from custom nixpkgs (temporary until PR #184 merges)
   inherit (pkgsDocling) docling;
 
-  # claude-code 2.1.191 - pinned ahead of nixpkgs input (which has 2.1.158).
-  # Plan 046: features needed for the CC-centric gateway workflow postdate 2.1.158 -
-  # fallbackModel (2.1.166), Fable (2.1.170), availableModels/enforceAvailableModels
-  # (2.1.172-175), reliability env (2.1.186). Vendored copy is byte-identical to the
-  # nixpkgs derivation; only pkgs/claude-code-pinned/manifest.json moves the version.
-  # Refresh: pkgs/claude-code-pinned/update.sh
+  # claude-code 2.1.332 - pinned ahead of the nixpkgs input via a vendored copy.
+  # Originally bumped for Plan 046 gateway features (fallbackModel 2.1.166, Fable
+  # 2.1.170, availableModels 2.1.172-175, reliability env 2.1.186). Moved to 2.1.332
+  # for Remote Control: DISABLE_TELEMETRY compatibility needs 2.1.283+ and passing
+  # --settings AFTER `remote-control` (the wrapper's server-mode branch) needs 2.1.321+.
+  # Vendored copy is byte-identical to the nixpkgs derivation; only
+  # pkgs/claude-code-pinned/manifest.json moves the version.
+  # Refresh: pkgs/claude-code-pinned/update.sh <version>
   claude-code = prev.callPackage ../pkgs/claude-code-pinned/package.nix { };
 
   # opencode 1.14.48 - pinned ahead of nixpkgs input (which has 1.2.5)
