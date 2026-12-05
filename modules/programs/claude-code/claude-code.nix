@@ -1677,6 +1677,8 @@
                     // providerEnv account.provider
                     # Plan 046 T13 — per-account gateway model discovery toggle
                     // discoveryEnv account.discovery;
+                    # Name interactive RC sessions after the launch dir basename.
+                    remoteControlAutoName = account.remoteControl.enable;
                   }
                 )
               )
@@ -1709,6 +1711,8 @@
                   // providerEnv defaultAcct.provider
                   # Plan 046 T13 — per-account gateway model discovery toggle
                   // discoveryEnv defaultAcct.discovery;
+                  # Name interactive RC sessions after the launch dir basename.
+                  remoteControlAutoName = defaultAcct.remoteControl.enable;
                 }
               )
             );
@@ -1763,8 +1767,8 @@
                   mode=server
                   if [ "''${1:-}" = "--interactive" ]; then mode=interactive; shift; fi
                   acct="''${1:?usage: claude-rc [--interactive] <max|pro|work> [name] [dir]}"
-                  name="''${2:-$acct}"
                   dir="''${3:-$PWD}"
+                  name="''${2:-''${dir##*/}}"   # default: basename of the dir
                   wrapper="claude''${acct}"
                   session="ccrc-''${acct}-''${name}"
                   if tmux has-session -t "$session" 2>/dev/null; then

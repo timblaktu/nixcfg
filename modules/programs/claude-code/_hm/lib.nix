@@ -42,8 +42,25 @@ in
       secrets ? { }
     , # Optional extra environment variables (from account.extraEnvVars)
       extraEnvVars ? { }
+    , # When true (account has Remote Control enabled), name each interactive RC
+      # session after its launch directory's basename, so the Claude app's Code
+      # list shows a stable, unambiguous title instead of a prompt-derived summary.
+      remoteControlAutoName ? false
     }:
     let
+      # Remote Control auto-naming (only for RC-enabled accounts): give an
+      # interactive session an explicit name = its launch directory's basename, so
+      # the Claude app's Code list shows a stable, unambiguous title. An explicit
+      # name takes precedence over - and is not overwritten by - the prompt-derived
+      # summary. Emitted only for the interactive path (server mode + headless have
+      # already exec'd); a name the caller passed explicitly is respected.
+      rcAutoNameBlock = lib.optionalString remoteControlAutoName ''
+        if [[ ! "$*" =~ (^|[[:space:]])(--remote-control|--rc)([[:space:]]|=|$) ]]; then
+          __rc_name="''${PWD##*/}"
+          [ -n "$__rc_name" ] && set -- --remote-control "$__rc_name" "$@"
+        fi
+      '';
+
       # Extract API options with defaults
       baseUrl = api.baseUrl or null;
       authMethod = api.authMethod or "api-key";
@@ -211,6 +228,7 @@ in
         exec "${claudeBin}" --settings="$settings_file" --mcp-config="$config_dir/.mcp.json" "$@"
       fi
 
+      ${rcAutoNameBlock}
       # Production Claude detection logic (v2.0: check for --settings flag)
       if pgrep -f "claude.*--settings.*$settings_file" > /dev/null 2>&1; then
         coalesce_config
