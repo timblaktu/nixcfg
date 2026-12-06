@@ -229,9 +229,7 @@ Last resort only (no `$CLAUDE_PROJECT_DIR`): `clip.exe` (short) or Firefox temp 
 ## Cross-Session Inbox Bus (how independent sessions message each other)
 
 A drop-a-file channel so any Claude session on this host can message any other - no clipboard paste,
-no copying paths between sessions. The SessionStart hook auto-scans this worktree's inbox and
-surfaces an `INBOX: N unread ...` line when mail is waiting; the owner triggers processing by typing
-**`read your inbox`** (a.k.a. `check inbox`) in whichever session should handle it.
+no copying paths between sessions. Hooks scan this worktree's inbox at session start, at every prompt, and at every turn end: an `INBOX: N unread ...` line appears when mail is waiting, and a message that arrives mid-session blocks the next turn end ONCE so it gets processed before you stop. **When you see an INBOX line, process the mail** (procedure below) or say in your reply that you are leaving it for later; the hook will not block again for the same message. The owner can also trigger it any time by typing **`read your inbox`** (a.k.a. `check inbox`).
 
 **Layout** (per recipient worktree, under the globally-gitignored `.session-state/` - never touches git):
 ```
@@ -254,8 +252,7 @@ Action: <one line - exactly what you need the recipient to do / reply with>
 `archive/`), read **oldest-first**; **act** on each; then `mv -f` it into that dir's `archive/`;
 **reply** (if `Action:` asks) by writing a new message into the **sender's** inbox at
 `<sender-worktree>/.session-state/inbox/from-<you>/<UTCstamp>-<slug>.md`; finally summarize to the
-owner what you processed, what you sent, and which sessions to ping next (a dropped file does NOT
-notify a running session - tell the owner to `read your inbox` there). **To initiate:** write into
+owner what you processed, what you sent, and which sessions to ping next (a running recipient notices a dropped file at its next turn end or prompt; an IDLE session waiting for input does not, so a SendMessage ping or the owner is still needed to wake it). **To initiate:** write into
 the recipient's `inbox/from-<you>/`, then tell the owner in chat. `<sender-handle>` = the sender
 worktree's short handle (e.g. `vte-cli`, `nixcfg-work`).
 

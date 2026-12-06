@@ -114,9 +114,18 @@ let
   # verbatim (it is NOT re-scanned for Nix interpolation).
   resumeHookScript = pkgs.writeShellScript "claude-resume-hook"
     (''
-      export PATH=${makeBinPath [ pkgs.bash pkgs.jq pkgs.fd pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.git ]}:$PATH
+      export PATH=${makeBinPath [ pkgs.bash pkgs.jq pkgs.fd pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.git pkgs.findutils ]}:$PATH
       export CONTINUITY_CHECK=${continuityCheckScript}
+      export INBOX_LIB=${./inbox-lib.sh}
     '' + builtins.readFile ./resume-hook.sh);
+
+  # Plan 072 T7 - mid-session inbox notice (Stop + UserPromptSubmit). Shares
+  # inbox-lib.sh with resume-hook part I, so the scan exists once.
+  inboxHookScript = pkgs.writeShellScript "claude-inbox-hook"
+    (''
+      export PATH=${makeBinPath [ pkgs.jq pkgs.fd pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.gnused pkgs.findutils ]}:$PATH
+      export INBOX_LIB=${./inbox-lib.sh}
+    '' + builtins.readFile ./inbox-hook.sh);
 
   # Plan 072 T3 - session capture (see user-plans/072-T2-design.md 3a). Same
   # pattern as resumeHookScript: bash bodies in their own files, the Nix
@@ -925,6 +934,41 @@ in
           PostToolUse hook that, when an edit to a user-plans/*.md file marks a
           progress-table row or task heading TASK:COMPLETE, asks the model to
           refresh HANDOFF.md and note lessons (/closesess).
+        '';
+      };
+    };
+
+    # Plan 072 T7 - cross-session inbox bus, mid-session. SessionStart already
+    # announces unread mail (resume hook part I); these make a RUNNING session
+    # notice messages that arrive later. All worktrees, no per-worktree opt-in.
+    inboxBus = {
+      enable = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Enable the mid-session inbox hooks (plan 072 T7). They scan
+          <project>/.session-state/inbox/from-*/*.md (archive/ and README.md
+          excluded) and react only to messages not yet surfaced in the
+          current session.
+        '';
+      };
+      stopCheck = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Stop hook that blocks the end of a turn ONCE per newly arrived
+          unread message, with an INBOX reason telling the model to process
+          it. Never blocks when stop_hook_active is set (no loops); a message
+          the session leaves alone does not block again.
+        '';
+      };
+      promptNote = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          UserPromptSubmit hook that adds a one-line INBOX note to the next
+          prompt when new unread messages arrived since they were last
+          surfaced in this session.
         '';
       };
     };
@@ -1853,6 +1897,28 @@ in
             timeout = 10;
           });
         };
+
+      # Plan 072 T7 - cross-session inbox: notice NEW messages mid-session, not
+      # only at SessionStart (resume-hook part I). Stop blocks once per newly
+      # arrived message (stop_hook_active + per-session surfaced list prevent
+      # loops); UserPromptSubmit adds the same notice as context. Both are
+      # silent when the worktree has no unread mail and never fail the turn.
+      inboxBusHooks =
+        let ib = cfg.hooks.inboxBus;
+        in lib.optionalAttrs ib.enable {
+          Stop = lib.optional ib.stopCheck (mkHook {
+            matcher = "";
+            command = "${inboxHookScript} stop";
+            continueOnError = true;
+            timeout = 5;
+          });
+          UserPromptSubmit = lib.optional ib.promptNote (mkHook {
+            matcher = "";
+            command = "${inboxHookScript} prompt";
+            continueOnError = true;
+            timeout = 5;
+          });
+        };
     in
     mergeHookSets [
       # Base scaffold — every known event present so cleanHooks/hasHooks can
@@ -1871,6 +1937,7 @@ in
       rtkHooks
       tmuxStatusHooks
       memoryCurationHooks
+      inboxBusHooks
       # Plan 046 T5 — user-defined custom hooks. Freeform attrs keyed by event
       # name; concatenated alongside the categorized hooks so users can express
       # arbitrary entry types (http, mcp_tool, prompt, agent) and per-entry

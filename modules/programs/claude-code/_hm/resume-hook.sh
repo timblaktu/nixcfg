@@ -53,18 +53,20 @@ state_dir="$proj/.session-state"
 # (see .session-state/inbox/README.md). This scan makes EVERY session bus-aware
 # with no per-worktree opt-in: if any unread message exists, the INBOX notice
 # leads the injected context (and is emitted alone if there is nothing else).
-# -I/-H because .session-state is gitignored + may contain dotfiles; archive/
-# and the README are excluded.
+# The scan lives in inbox-lib.sh (shared with the Stop/UserPromptSubmit inbox
+# hooks); the files announced here are recorded as surfaced for this session,
+# so those hooks only react to messages that arrive later.
 part_i=""
-inbox_root="$state_dir/inbox"
-if [ -d "$inbox_root" ]; then
-  unread_files="$(fd -I -H -t f -e md . "$inbox_root" --exclude archive --exclude 'README.md' 2>/dev/null)"
-  unread="$(printf '%s' "$unread_files" | grep -c . 2>/dev/null || true)"
-  if [ "${unread:-0}" -gt 0 ]; then
-    senders="$(printf '%s\n' "$unread_files" \
-      | awk -F/ '{for(i=1;i<=NF;i++) if($i ~ /^from-/){s=$i; sub(/^from-/,"",s); print s; break}}' \
-      | sort -u | paste -sd, - 2>/dev/null)"
-    part_i="INBOX: you have ${unread} unread cross-session message(s) from: ${senders}. Run \"read your inbox\" to process them per the Cross-Session Inbox Bus protocol in your global CLAUDE.md (also .session-state/inbox/README.md if present): read oldest-first per sender, act, archive each to from-<sender>/archive/, and reply into the sender's inbox if asked."
+inbox_lib="${INBOX_LIB:-$(dirname -- "$0")/inbox-lib.sh}"
+if [ -d "$state_dir/inbox" ] && [ -r "$inbox_lib" ]; then
+  # shellcheck source=/dev/null
+  . "$inbox_lib"
+  unread_files="$(inbox_unread "$state_dir")"
+  if [ -n "$unread_files" ]; then
+    unread="$(printf '%s\n' "$unread_files" | inbox_count)"
+    senders="$(printf '%s\n' "$unread_files" | inbox_senders)"
+    part_i="INBOX: you have ${unread} unread cross-session message(s) from: ${senders}. $(inbox_protocol)"
+    printf '%s\n' "$unread_files" | inbox_mark_surfaced "$state_dir" "$cur_sid"
   fi
 fi
 
