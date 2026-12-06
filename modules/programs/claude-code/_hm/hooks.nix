@@ -158,6 +158,39 @@ let
       export DISK_WARN_GIB=${toString cfg.hooks.diskWarn.thresholdGiB}
     '' + builtins.readFile ./disk-warn-hook.sh);
 
+  # Plan 072 T4 - memory curation. memcheck.sh is the ONE read-only engine
+  # (index budget, long lines, per-plan status lines, orphans, near-duplicates)
+  # shared by the PreToolUse index gate, the PostToolUse new-topic warning and
+  # the SessionStart over-budget warning, so classification rules live in one
+  # place. Bodies are builtins.readFile'd verbatim (no Nix escaping); the
+  # wrappers only prepend PATH + budget/toggle env from cfg.hooks.memoryCuration.
+  memcheckScript = pkgs.writeShellScript "claude-memcheck"
+    (''
+      export PATH=${makeBinPath [ pkgs.bash pkgs.jq pkgs.coreutils pkgs.gawk ]}:$PATH
+    '' + builtins.readFile ./memcheck.sh);
+  memoryCurationEnv = ''
+    export PATH=${makeBinPath [ pkgs.bash pkgs.jq pkgs.coreutils pkgs.gawk pkgs.git ]}:$PATH
+    export MEMCHECK_SH=${memcheckScript}
+    export MEMCHECK_MAX_BYTES=${toString cfg.hooks.memoryCuration.indexMaxBytes}
+    export MEMCHECK_MAX_LINES=${toString cfg.hooks.memoryCuration.indexMaxLines}
+    export MEMCHECK_MAX_CHARS=${toString cfg.hooks.memoryCuration.maxIndexLineChars}
+  '';
+  memBoolEnv = b: if b then "1" else "0";
+  memoryGateScript = pkgs.writeShellScript "claude-memory-gate"
+    (memoryCurationEnv + ''
+      export MEMGATE_BLOCK_OVERWRITE=${memBoolEnv cfg.hooks.memoryCuration.blockIndexOverwrite}
+      export MEMGATE_BLOCK_BUDGET=${memBoolEnv cfg.hooks.memoryCuration.blockOverBudget}
+      export MEMGATE_BLOCK_LONGLINE=${memBoolEnv cfg.hooks.memoryCuration.blockLongLines}
+      export MEMGATE_BLOCK_PLANSTATUS=${memBoolEnv cfg.hooks.memoryCuration.blockPerPlanStatus}
+    '' + builtins.readFile ./memory-gate.sh);
+  memoryWarnScript = pkgs.writeShellScript "claude-memory-warn"
+    (memoryCurationEnv + ''
+      export MEMWARN_DUPLICATES=${memBoolEnv cfg.hooks.memoryCuration.warnDuplicates}
+      export MEMWARN_ORPHANS=${memBoolEnv cfg.hooks.memoryCuration.warnOrphans}
+    '' + builtins.readFile ./memory-warn.sh);
+  memorySessionStartScript = pkgs.writeShellScript "claude-memory-sessionstart"
+    (memoryCurationEnv + builtins.readFile ./memory-sessionstart.sh);
+
   # Plan 046 T11 — RTK-Tokensave PreToolUse Bash hook (graceful pass-through).
   # RTK (`rtk hook claude`) reads the Bash tool-call JSON on stdin and emits a
   # filtered/rewritten version on stdout, cutting tokens before output reaches
@@ -907,6 +940,120 @@ in
       };
     };
 
+    # Plan 072 T4 - curate memory as it is written. A PreToolUse gate on the
+    # memory INDEX (MEMORY.md) blocks the writes a script can judge with no
+    # false positives (growth past budget, paragraph index lines, per-plan
+    # status lines, whole-file overwrite); a PostToolUse advisory flags likely
+    # duplicates/orphans when a new topic file is created (judgment stays with
+    # the model); a SessionStart line surfaces an already-unhealthy index. All
+    # three share one engine, memcheck.sh. Memory paths matched:
+    # `*/projects/*/memory/*.md` and `*/shared-memory/*/*.md`.
+    memoryCuration = {
+      enable = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Master switch for the memory-curation hooks (plan 072 T4). Each rule
+          below installs/activates only when both this switch and its own
+          toggle are true. Hooks are module-global (every enabled account).
+          Any blocked write can be forced with `CLAUDE_HOOKS_BYPASS=1` at
+          claude launch.
+        '';
+      };
+      indexMaxBytes = mkOption {
+        type = types.ints.positive;
+        default = 20480;
+        description = ''
+          Byte budget for a store's `MEMORY.md` index (soft target below the
+          harness's ~25 KB read cap, past which entries are silently not loaded).
+        '';
+      };
+      indexMaxLines = mkOption {
+        type = types.ints.positive;
+        default = 150;
+        description = ''
+          Line budget for `MEMORY.md` (soft target below the harness's 200-line
+          read cap).
+        '';
+      };
+      maxIndexLineChars = mkOption {
+        type = types.ints.positive;
+        default = 250;
+        description = ''
+          Maximum characters per `MEMORY.md` index line. The index is one short
+          line per entry; detail belongs in the topic file.
+        '';
+      };
+      blockOverBudget = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Block an Edit/MultiEdit/Write whose resulting `MEMORY.md` exceeds
+          `indexMaxBytes` or `indexMaxLines` AND is larger than the current
+          file. Shrinking edits are always allowed, so an index that is already
+          over budget stays editable (that is how it gets curated). The message
+          lists the 3 longest lines and any per-plan status lines as demotion
+          candidates.
+        '';
+      };
+      blockLongLines = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Block a write that INTRODUCES a `MEMORY.md` line longer than
+          `maxIndexLineChars` (or grows an existing long line). Pre-existing
+          long lines never block unrelated edits, and shortening one is allowed.
+        '';
+      };
+      blockPerPlanStatus = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Block a write that introduces a per-plan status line into
+          `MEMORY.md` (a plan number such as `Plan 057` / `plan-057` together
+          with a status word: complete, done, landed, merged, next,
+          in_progress, deployed). Plan status belongs in `user-plans/NNN-*.md`.
+        '';
+      };
+      blockIndexOverwrite = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Block a whole-file `Write` onto an existing `MEMORY.md`. The store is
+          shared across worktrees and accounts; Edit's old_string match acts as
+          optimistic locking, an overwrite silently drops concurrent additions.
+        '';
+      };
+      warnDuplicates = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          When a Write creates a new memory topic file, add a PostToolUse
+          advisory (never blocks) naming existing topic files that share at
+          least 2 rare keywords with it, asking the model to revise one of
+          those instead or say why the new file is distinct.
+        '';
+      };
+      warnOrphans = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          When a Write creates a new memory topic file that is not yet indexed
+          in `MEMORY.md` nor `[[linked]]` from another topic file, add a
+          PostToolUse reminder to index or link it.
+        '';
+      };
+      sessionStartWarn = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          On session startup/resume/clear, inject one line of context when the
+          current repo's `MEMORY.md` is over budget or has index lines over
+          `maxIndexLineChars`. Silent when healthy; never blocks.
+        '';
+      };
+    };
+
     # Plan 046 T11 — RTK-Tokensave (Rust Token Killer) integration.
     rtk = {
       enable = mkOption {
@@ -1465,6 +1612,19 @@ in
       # (MultiEdit); old text = .old_string // .edits[].old_string. "Net-new
       # completion" = new has MORE TASK:COMPLETE lines than old (so re-writing an
       # already-complete row does not trip the gate). Default OFF (P6 opts in).
+      #
+      # Plan 072 T4 - status tokens are counted ONLY on progress-table rows
+      # (lines starting with `|`) and task headings (`#`), so a design doc that
+      # merely MENTIONS the TASK:COMPLETE token in prose is not mistaken for a
+      # completion. Edit/MultiEdit fragments can start mid-line, so each one is
+      # prefixed with the start of its line from the current file (the text
+      # between the previous newline and old_string) before classification.
+      planIntegrityRows = ''
+        [ -f "$fp" ] && __pi_cur="$fp" || __pi_cur=/dev/null
+        __pi_def='def pre($o): if ($o // "") == "" then "" else ($cur | split($o)) as $p | if ($p | length) > 1 then ($p[0] | split("\n") | last) else "" end end;'
+        new="$(printf '%s' "$input" | ${pkgs.jq}/bin/jq -r --rawfile cur "$__pi_cur" "$__pi_def"' [(.tool_input.content // empty), (.tool_input | select(has("old_string")) | pre(.old_string) + (.new_string // "")), (.tool_input.edits[]? | pre(.old_string) + (.new_string // ""))] | join("\n")' 2>/dev/null | ${pkgs.gnugrep}/bin/grep -E '^[[:space:]]*[|#]')"
+        old="$(printf '%s' "$input" | ${pkgs.jq}/bin/jq -r --rawfile cur "$__pi_cur" "$__pi_def"' [(.tool_input | select(has("old_string")) | pre(.old_string) + (.old_string // "")), (.tool_input.edits[]? | pre(.old_string) + (.old_string // ""))] | join("\n")' 2>/dev/null | ${pkgs.gnugrep}/bin/grep -E '^[[:space:]]*[|#]')"
+      '';
       planIntegrityHooks = lib.optionalAttrs cfg.hooks.planIntegrity.enable {
         PreToolUse =
           # requireSignoffBeforeComplete (P5a) — CLAUDE_TASK_SIGNOFF attestation.
@@ -1477,8 +1637,7 @@ in
               input="$(cat)"
               fp="$(printf '%s' "$input" | ${pkgs.jq}/bin/jq -r '.tool_input.file_path // empty' 2>/dev/null)"
               case "$fp" in */user-plans/*.md) ;; *) exit 0 ;; esac
-              new="$(printf '%s' "$input" | ${pkgs.jq}/bin/jq -r '[.tool_input.new_string // empty, .tool_input.content // empty, (.tool_input.edits[]?.new_string // empty)] | join("\n")' 2>/dev/null)"
-              old="$(printf '%s' "$input" | ${pkgs.jq}/bin/jq -r '[.tool_input.old_string // empty, (.tool_input.edits[]?.old_string // empty)] | join("\n")' 2>/dev/null)"
+              ${planIntegrityRows}
               cn="$(printf '%s' "$new" | ${pkgs.gnugrep}/bin/grep -c 'TASK:COMPLETE')"
               co="$(printf '%s' "$old" | ${pkgs.gnugrep}/bin/grep -c 'TASK:COMPLETE')"
               [ "$cn" -gt "$co" ] || exit 0            # not a net-new completion
@@ -1498,8 +1657,7 @@ in
               input="$(cat)"
               fp="$(printf '%s' "$input" | ${pkgs.jq}/bin/jq -r '.tool_input.file_path // empty' 2>/dev/null)"
               case "$fp" in */user-plans/*.md) ;; *) exit 0 ;; esac
-              new="$(printf '%s' "$input" | ${pkgs.jq}/bin/jq -r '[.tool_input.new_string // empty, .tool_input.content // empty, (.tool_input.edits[]?.new_string // empty)] | join("\n")' 2>/dev/null)"
-              old="$(printf '%s' "$input" | ${pkgs.jq}/bin/jq -r '[.tool_input.old_string // empty, (.tool_input.edits[]?.old_string // empty)] | join("\n")' 2>/dev/null)"
+              ${planIntegrityRows}
               cn="$(printf '%s' "$new" | ${pkgs.gnugrep}/bin/grep -c 'TASK:COMPLETE')"
               co="$(printf '%s' "$old" | ${pkgs.gnugrep}/bin/grep -c 'TASK:COMPLETE')"
               [ "$cn" -gt "$co" ] || exit 0            # no net-new completion → nothing to check
@@ -1629,6 +1787,44 @@ in
           (_ev: command: [ (mkHook { matcher = ""; inherit command; continueOnError = true; timeout = 5; }) ])
           src.commands
       );
+
+      # Plan 072 T4 - memory curation hooks (see the memoryCuration options and
+      # memcheck.sh). The PreToolUse index gate is a hard block (exit 2,
+      # continueOnError = false) behind guardrailPrelude (CLAUDE_HOOKS_BYPASS +
+      # guardrails.log); memory-gate.sh prints the rule id on stdout and the
+      # four-part message on stderr, and exits 0 on any internal failure (fail
+      # open). The PostToolUse new-topic advisory and the SessionStart
+      # over-budget line only ever add context (continueOnError = true).
+      memoryCurationHooks =
+        let mc = cfg.hooks.memoryCuration;
+        in lib.optionalAttrs mc.enable {
+          PreToolUse = lib.optional
+            (mc.blockOverBudget || mc.blockLongLines || mc.blockPerPlanStatus || mc.blockIndexOverwrite)
+            (mkHook {
+              matcher = "Edit|MultiEdit|Write";
+              command = ''
+                ${guardrailPrelude}
+                __mc_rule="$(${memoryGateScript})"
+                [ "$?" -eq 2 ] || exit 0
+                gr_log "memoryCuration.''${__mc_rule:-unknown}" BLOCK
+                exit 2
+              '';
+              continueOnError = false;
+              timeout = 10;
+            });
+          PostToolUse = lib.optional (mc.warnDuplicates || mc.warnOrphans) (mkHook {
+            matcher = "Write";
+            command = "${memoryWarnScript}";
+            continueOnError = true;
+            timeout = 10;
+          });
+          SessionStart = lib.optional mc.sessionStartWarn (mkHook {
+            matcher = "startup|resume|clear";
+            command = "${memorySessionStartScript}";
+            continueOnError = true;
+            timeout = 10;
+          });
+        };
     in
     mergeHookSets [
       # Base scaffold — every known event present so cleanHooks/hasHooks can
@@ -1646,6 +1842,7 @@ in
       diskWarnHooks
       rtkHooks
       tmuxStatusHooks
+      memoryCurationHooks
       # Plan 046 T5 — user-defined custom hooks. Freeform attrs keyed by event
       # name; concatenated alongside the categorized hooks so users can express
       # arbitrary entry types (http, mcp_tool, prompt, agent) and per-entry
