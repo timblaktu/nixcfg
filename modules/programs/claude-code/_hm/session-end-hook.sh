@@ -61,30 +61,20 @@ fi
 
 # Transcript-derived facts from the TAIL only (bounded work on huge sessions:
 # last 2000 lines, at most 16 MB). `fromjson?` tolerates a partial first line.
+# The human-message and correction rules come from transcript-lib.jq (shared
+# with closeout.sh, so /closesess reflects on the same candidates counted
+# here); TRANSCRIPT_LIB is exported by the Nix wrapper.
 derived='{"last":"","cands":[]}'
-if [ -n "$transcript" ] && [ -f "$transcript" ]; then
+tlib="$(cat "${TRANSCRIPT_LIB:-$(dirname -- "$0")/transcript-lib.jq}" 2>/dev/null)" || tlib=""
+if [ -n "$tlib" ] && [ -n "$transcript" ] && [ -f "$transcript" ]; then
   derived="$(tail -n 2000 "$transcript" 2>/dev/null | tail -c 16000000 2>/dev/null \
     | jq -R 'fromjson? // empty' 2>/dev/null \
-    | jq -s '
-        def utext:
-          if (.message.content | type) == "string" then .message.content
-          else ([.message.content[]? | select(.type == "text") | .text] | join("\n"))
-          end;
+    | jq -s "$tlib"'
         {
           last: ([ .[] | select(.type == "assistant")
                    | .message.content[]? | select(.type == "text") | .text ]
                  | last // "" | .[0:1500]),
-          cands: ([ .[]
-                    | select(.type == "user")
-                    | select((.isMeta // false) | not)
-                    | select((.isCompactSummary // false) | not)
-                    | select(.toolUseResult == null)
-                    | utext
-                    | select(length > 0 and length <= 300)
-                    | select(test("^\\s*(<|\\[Request interrupted|Caveat:|This session is being continued)") | not)
-                    | select(test("\\b(no|wrong|don[\u2019'"'"']?t|instead|i said|actually|not what)\\b"; "i"))
-                    | .[0:400] ]
-                  | .[-5:])
+          cands: ([ .[] | human_text | correction_like | .[0:400] ] | .[-5:])
         }' 2>/dev/null)" || derived='{"last":"","cands":[]}'
   [ -n "$derived" ] || derived='{"last":"","cands":[]}'
 fi

@@ -11,8 +11,9 @@
 #   B  .session-state/active-plan -> the plan's current task section
 #   A  .session-state/HANDOFF.md  (injected TOGETHER with B, not instead of it)
 #   V  breadcrumb verdict from .session-state/last-session.json (written by the
-#      SessionEnd hook): one line when the previous session skipped /closesess
-#      and has possible corrections
+#      SessionEnd hook): one line when the previous session skipped /closesess,
+#      has possible corrections, and was not yet reflected on via
+#      `/closesess --from-last` (which stamps reflected_by)
 #   W  continuity-check WARN lines (pointer, branch, cursor, shadow copies)
 #   C  latest OTHER per-cwd transcript's last assistant text: fallback ONLY when
 #      neither B nor A produced anything
@@ -142,6 +143,7 @@ if [ "$source_kind" != "compact" ] && [ -f "$crumb" ]; then
     select(.session_id != $cur)
     | select(((.ended_at_epoch // 0) | tonumber) > ($now - 7 * 86400))
     | select(.closesess_ran == false)
+    | select(.reflected_by == null)
     | select((.correction_count // 0) > 0)
     | "Last session ended without close-out and has \(.correction_count) possible corrections. Run `/closesess --from-last` to reflect on it."
   ' "$crumb" 2>/dev/null)"

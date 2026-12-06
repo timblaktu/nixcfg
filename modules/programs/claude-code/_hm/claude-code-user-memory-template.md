@@ -222,11 +222,7 @@ Invoke `/burndown-contract` skill for the full spec when authoring a burndown-el
 
 ## Session Handoff Protocol (MANDATORY - NEVER SKIP)
 
-**EVERY session that works on a plan MUST end by writing to per-worktree files** (concurrent sessions share the clipboard - cross-contamination hazard). At session end:
-1. **Update the plan doc.** `user-plans/NNN-*.md` task status + fold what was done/remains into the task block.
-2. **Point at the active plan.** Write the plan file's path to `$CLAUDE_PROJECT_DIR/.session-state/active-plan`.
-3. **Write `$CLAUDE_PROJECT_DIR/.session-state/HANDOFF.md`** - self-contained: worktree/branch, commits, what was NOT done, next concrete step, blockers. Never reference "previous session context".
-4. Print "Handoff written: .session-state/active-plan -> NNN-name.md, .session-state/HANDOFF.md updated".
+**EVERY session that works on a plan MUST end with its state in per-worktree files** (concurrent sessions share the clipboard - cross-contamination hazard): the plan doc updated (status + done/remaining folded into task blocks, remaining tasks revised with what was learned), `.session-state/active-plan` = the plan's ABSOLUTE path, and `.session-state/HANDOFF.md` written per the session rubric (`claude-closeout rubric`), self-contained, never referencing "previous session context". **The procedure is `/closesess`** (cheap by default; `deep` at milestones; `--from-last` when the next session reports the previous one skipped it). It also re-verifies done-claims, learns by revising memory instead of appending, and prints the resume instructions. When ending without it, still write the three files and print "Handoff written: ...".
 
 Last resort only (no `$CLAUDE_PROJECT_DIR`): `clip.exe` (short) or Firefox temp `.md` (long). NEVER on a multi-session node.
 

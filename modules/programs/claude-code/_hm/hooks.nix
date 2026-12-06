@@ -135,14 +135,38 @@ let
     (''
       export PATH=${makeBinPath [ pkgs.jq pkgs.coreutils pkgs.git ]}:$PATH
     '' + builtins.readFile ./post-compact-hook.sh);
+  # transcript-lib.jq is the ONE definition of "human-typed message" and
+  # "looks like a correction", shared by the breadcrumb and /closesess.
   sessionEndHookScript = pkgs.writeShellScript "claude-session-end-hook"
     (''
       export PATH=${makeBinPath [ pkgs.jq pkgs.coreutils pkgs.git ]}:$PATH
+      export TRANSCRIPT_LIB=${./transcript-lib.jq}
     '' + builtins.readFile ./session-end-hook.sh);
   milestoneNudgeHookScript = pkgs.writeShellScript "claude-milestone-nudge-hook"
     (''
       export PATH=${makeBinPath [ pkgs.jq pkgs.coreutils pkgs.gnugrep ]}:$PATH
     '' + builtins.readFile ./milestone-nudge-hook.sh);
+
+  # Plan 072 T5 - /closesess helpers (design 3c). closeout.sh computes the
+  # facts the command judges from (continuity check, rubric, breadcrumb,
+  # transcript digest, memory snapshot/diff, ran-marker); it never edits
+  # memory, plans or HANDOFF.md.
+  closeoutScript = pkgs.writeShellScript "claude-closeout"
+    (''
+      export PATH=${makeBinPath [ pkgs.bash pkgs.jq pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.diffutils pkgs.gnused pkgs.git ]}:$PATH
+      export CONTINUITY_CHECK=${continuityCheckScript}
+      export SESSION_RUBRIC=${./session-rubric.md}
+      export TRANSCRIPT_LIB=${./transcript-lib.jq}
+    '' + builtins.readFile ./closeout.sh);
+
+  # Commands on PATH so slash commands (/closesess, /memcheck) and the user can
+  # call the same engines the hooks use. Thin exec wrappers around the store
+  # scripts above; claude-memcheck carries the gate's budgets as defaults.
+  sessionToolPackages = [
+    (pkgs.writeShellScriptBin "claude-closeout" ''exec ${closeoutScript} "$@"'')
+    (pkgs.writeShellScriptBin "claude-continuity-check" ''exec ${continuityCheckScript} "$@"'')
+    (pkgs.writeShellScriptBin "claude-memcheck" (memoryCurationEnv + ''exec ${memcheckScript} "$@"''))
+  ];
 
   # Plan 060 T6 — proactive low-disk SessionStart warning. The bash body lives
   # in its own file (its ${...} parameter expansions then need no Nix escaping);
@@ -1178,6 +1202,10 @@ in
   # user `custom` hooks coexist on the same event. Inner conditional hooks use
   # `lib.optional` (a list of 0|1) instead of list-embedded `mkIf` (which the
   # `types.attrs` merge would not have filtered).
+  # Plan 072 T5: claude-closeout / claude-continuity-check / claude-memcheck on
+  # PATH (the /closesess command depends on them; module-global like the hooks).
+  config.home.packages = lib.mkIf cfg.enable sessionToolPackages;
+
   config.programs.claude-code._internal.hooks =
     let
       mergeHookSets = lib.zipAttrsWith (_: lib.concatLists);

@@ -1,19 +1,75 @@
 ---
-description: Session close-out - verify (don't assert) that work claimed done is actually done and continuity is intact before ending
+description: Session close-out - verify done-claims, integrate decisions into the plan, learn from the session by REVISING memory (not appending), write the handoff, and say exactly how to resume. Args - (none)=cheap, deep, --from-last
 ---
 
-You are closing out this session. Do NOT simply assert that things are done - VERIFY each point against live evidence, then report. Be skeptical of your own earlier claims: a confident "done" can hide a SKIPped check, a stale assumption, or an external thread left open.
+You are closing out a session. Mode from the argument: `$ARGUMENTS`
+- empty = **CHEAP** (default; aim for 1-2 minutes of work, skip a step only where it says so)
+- `deep` = **DEEP** (milestone reached, plan finished, or the user asked): CHEAP plus the deep pass in step 4
+- `--from-last` = reflect on the PREVIOUS session, which ended without a close-out (see the last section)
 
-Work through these and report each with concrete evidence. Investigate now (run the commands, re-fetch the live state) rather than answering from memory.
+Ground rules: VERIFY, never assert. Investigate now (run the command, re-read the file, re-fetch the live state) instead of answering from memory. Be skeptical of your own earlier claims. Every fact this command needs from disk comes from `claude-closeout` (on PATH; `claude-closeout help` lists subcommands), so start from its output, not recollection.
 
-1. **DoD honesty.** For every task or goal you treated as COMPLETE this session, name the concrete proof - a command that exited zero, a file you actually inspected, a test that PASSED (not "should pass"). Flag anything resting on "should work" and downgrade it to unfinished.
+## 1. Baseline
 
-2. **Claims vs. live state.** List each factual claim you made about anything external (CI pipeline, MR/PR, review thread, published version, remote file, deployed resource). For each, confirm you verified it against the live source THIS session, not from memory or an earlier turn. Re-check anything stale right now and correct the record if it moved.
+Run `claude-closeout snapshot` (memory store before you touch it) and `claude-closeout check` (resume pointer, plan branch, plan cursor, shadow copies). Keep both outputs; WARN lines are things to fix in step 5. If there is no `.session-state/active-plan`, this session has no tracked plan: say so and skip the plan-specific parts of steps 3 and 5.
 
-3. **Loose ends outside the repo.** For every MR/PR, review thread, pipeline, or external job you touched or created, report its CURRENT live state (open/merged, resolved/unresolved, green/red/SKIPped) and exactly what it is waiting on and from whom. Call out anything a reader would assume is finished but is not.
+## 2. Re-verify what was claimed
 
-4. **Continuity artifacts.** If this session advanced tracked work: confirm the plan/tracker status cursor, any handoff/active-pointer files, and memory reflect REALITY, and that a fresh session with no chat history could resume from them alone. Update whichever are stale now. If there is no tracked work, say so explicitly.
+- **Done-claims.** For every task or goal treated as complete this session, name the proof: a command that exited zero, a file actually inspected, a test that PASSED. Anything resting on "should work" is downgraded to unfinished, in the plan too.
+- **External claims.** Every claim about something outside the repo (CI pipeline, MR/PR, review thread, published version, deployed resource): re-check it against the live source now and correct the record if it moved.
+- **Loose ends.** For every MR/PR, thread, pipeline or job touched: its current state and what or whom it waits on. Call out anything a reader would assume is finished but is not.
 
-5. **The one next step.** State the single most-actionable next step, who or what it is blocked on, and whether resuming (e.g. `/next-task`) would advance the work or immediately need a human decision.
+## 3. Integrate into the REMAINING work
 
-Finish with a one-line verdict: **clear to end here, or something is unfinished** - and if unfinished, name exactly what and who owns it.
+Decisions, findings and changed assumptions from this session must land where the next session will act on them: the task blocks of the remaining (not yet complete) plan tasks, not only the finished task's notes. For each remaining task ask: does anything learned today change its scope, inputs, order, dependencies or Definition of Done? Edit those task blocks. Then make the plan's next task unambiguous: exactly one first actionable task, no stray in-progress row, a task's status matches reality.
+
+## 4. Learn: revise knowledge, do not log events
+
+Gather evidence first, from the transcript, not from memory of it:
+- `claude-closeout digest --corrections` = the user's messages that look like corrections (a heuristic with false positives: judge each, quote the real ones).
+- `claude-closeout digest --max 80` when you need the surrounding exchange.
+
+Answer, briefly:
+1. What did the user correct, and what was I assuming that made the correction necessary?
+2. Which memory entry, rule or instruction was wrong, missing, stale, or ignored?
+3. What took longest, and what fact would have made it fast?
+4. Does a lesson generalize beyond this case? Which existing entry does it subsume?
+
+CHEAP mode: if no candidate is a real correction and no rule turned out wrong, say "no lessons this session" with one line of why, and go to step 5.
+
+For each lesson: search the store for entries it overlaps (`rg -n -i '<keywords>' "$(claude-closeout memdir)"`, also CLAUDE.md files and skills if the lesson is about a rule there), then apply exactly ONE op, in this order of preference:
+
+| op | when | what you do |
+|---|---|---|
+| CORRECT | an existing entry is wrong | fix it in place |
+| SHARPEN | an entry is right but vague or missed its trigger | tighten it (exact trigger, exact command) |
+| GENERALIZE | 2+ specific entries are one rule | write the one rule, delete the others |
+| DELETE | an entry is proven wrong or obsolete | remove the file and its index line |
+| NEW | none of the above found an overlapping entry | new topic file + one index line |
+
+Each edit cites its evidence in the topic file body (the quoted correction, or the failing command). Per-plan status never goes into memory; it belongs in the plan file. Deleting more than 3 entries needs the user's sign-off first (ask with the AskUserQuestion tool). If the memory gate blocks a write, it is right: demote or merge, do not route around it.
+
+DEEP mode additionally: review every memory entry touched by this plan's sessions (`rg -n -i '<plan number or topic>'` in the store), generalize clusters of specific lessons into one rule each, delete what this work proved wrong, and run `claude-memcheck "$(claude-closeout memdir)"` to report store health.
+
+## 5. Write the continuity state
+
+- **Plan file**: task status + what was done / what remains folded into the task blocks (step 3 already handled remaining tasks).
+- **Pointer**: `.session-state/active-plan` = the plan's ABSOLUTE path.
+- **HANDOFF.md** (`.session-state/HANDOFF.md`): apply `claude-closeout rubric` (KEEP / DROP). Self-contained: worktree + branch, commits, what was NOT done, the exact next step, blockers. Revise the existing handoff, do not append a new section under a stale one. Never reference "previous session context".
+- Re-run `claude-closeout check`; it must be free of WARN lines, or each remaining WARN is explained in the report.
+
+## 6. Measure and mark
+
+Run `claude-closeout memdiff` and include its numbers in the report. A verdict of APPEND-ONLY needs one line per NEW entry saying which overlapping entries you checked. Index bytes should be flat or down; say why if not. Then run `claude-closeout mark` (records that the close-out ran in this session; the next session's resume hook reads it).
+
+## 7. Report
+
+Use the compact close-out status block from your instructions (DONE / EVIDENCE or UNPROVEN / NEXT, then task-state rows), then:
+- **Learned**: each op applied as `OP slug - one line` (or "no lessons" + why), plus the memdiff line.
+- **Verdict**: clear to end here, or what is unfinished and who owns it.
+- **Resume**: which worktree to launch in and the exact command (e.g. `cd <worktree> && <wrapper> --next-task`), and whether the next task will run on its own or will stop for a user decision.
+- In a Remote Control or phone session, also send the deliverables (handoff, decision docs, reports) with SendUserFile.
+
+## --from-last
+
+Run `claude-closeout breadcrumb`. If it says not eligible, report why and stop. Otherwise reflect on the previous session instead of this one: use `claude-closeout digest --from-last --corrections` and `claude-closeout digest --from-last --max 120` as the evidence, run step 1, then steps 3 and 4 against what that session did (check the plan and HANDOFF.md still match its outcome; fix them if not), then step 6's `claude-closeout memdiff`. Finish with `claude-closeout mark --from-last` (NOT plain `mark`: this session's own close-out has not run) and a short report: lessons applied, memdiff line, any plan or handoff fixes.
