@@ -114,8 +114,35 @@ let
   # verbatim (it is NOT re-scanned for Nix interpolation).
   resumeHookScript = pkgs.writeShellScript "claude-resume-hook"
     (''
-      export PATH=${makeBinPath [ pkgs.jq pkgs.fd pkgs.coreutils pkgs.gawk pkgs.gnugrep ]}:$PATH
+      export PATH=${makeBinPath [ pkgs.bash pkgs.jq pkgs.fd pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.git ]}:$PATH
+      export CONTINUITY_CHECK=${continuityCheckScript}
     '' + builtins.readFile ./resume-hook.sh);
+
+  # Plan 072 T3 - session capture (see user-plans/072-T2-design.md 3a). Same
+  # pattern as resumeHookScript: bash bodies in their own files, the Nix
+  # wrapper only prepends PATH and exports store paths.
+  # continuity-check.sh is also a standalone command (/closesess calls it).
+  continuityCheckScript = pkgs.writeShellScript "claude-continuity-check"
+    (''
+      export PATH=${makeBinPath [ pkgs.git pkgs.coreutils pkgs.gawk ]}:$PATH
+    '' + builtins.readFile ./continuity-check.sh);
+  preCompactHookScript = pkgs.writeShellScript "claude-pre-compact-hook"
+    (''
+      export PATH=${makeBinPath [ pkgs.coreutils ]}:$PATH
+      export SESSION_RUBRIC=${./session-rubric.md}
+    '' + builtins.readFile ./pre-compact-hook.sh);
+  postCompactHookScript = pkgs.writeShellScript "claude-post-compact-hook"
+    (''
+      export PATH=${makeBinPath [ pkgs.jq pkgs.coreutils pkgs.git ]}:$PATH
+    '' + builtins.readFile ./post-compact-hook.sh);
+  sessionEndHookScript = pkgs.writeShellScript "claude-session-end-hook"
+    (''
+      export PATH=${makeBinPath [ pkgs.jq pkgs.coreutils pkgs.git ]}:$PATH
+    '' + builtins.readFile ./session-end-hook.sh);
+  milestoneNudgeHookScript = pkgs.writeShellScript "claude-milestone-nudge-hook"
+    (''
+      export PATH=${makeBinPath [ pkgs.jq pkgs.coreutils pkgs.gnugrep ]}:$PATH
+    '' + builtins.readFile ./milestone-nudge-hook.sh);
 
   # Plan 060 T6 — proactive low-disk SessionStart warning. The bash body lives
   # in its own file (its ${...} parameter expansions then need no Nix escaping);
@@ -783,12 +810,64 @@ in
         type = types.bool;
         default = true;
         description = ''
-          Enable the SessionStart plan-rehydration hook (plan 044). On
-          startup/resume/compact it surfaces the active plan's next task
-          (.session-state/active-plan), else .session-state/HANDOFF.md, else the latest prior
-          per-cwd transcript's last assistant message, as factual session-start
-          context. The PUSH half of a dual-channel resume design; the next-task
-          skill and the readable handoff files are the PULL backstop.
+          Enable the SessionStart plan-rehydration hook (plan 044, plan 072).
+          On startup/resume/clear/compact it surfaces the active plan's
+          current task (.session-state/active-plan) AND
+          .session-state/HANDOFF.md together, plus a one-line verdict when the
+          previous session ended without /closesess (from the SessionEnd
+          breadcrumb) and any continuity-check warnings; only when neither
+          plan task nor handoff exists does it fall back to the latest prior
+          per-cwd transcript's last assistant message. The PUSH half of a
+          dual-channel resume design; the next-task skill and the readable
+          handoff files are the PULL backstop.
+        '';
+      };
+    };
+
+    # Plan 072 T3 - deterministic session capture (design 3a). Every piece is
+    # a small script with a timeout and continueOnError; none can block.
+    sessionCapture = {
+      enable = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Enable the session-capture hooks (plan 072). Sub-toggles select the
+          individual pieces; all default on.
+        '';
+      };
+      preCompactRubric = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          PreCompact hook that prints session-rubric.md to stdout, which Claude
+          Code appends to the compaction instructions (manual and auto).
+        '';
+      };
+      postCompactSave = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          PostCompact hook that saves the compaction summary to
+          <project>/.session-state/compact-<UTC stamp>.md.
+        '';
+      };
+      sessionEndBreadcrumb = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          SessionEnd hook (fires on /clear and exit) that writes
+          <project>/.session-state/last-session.json: transcript path, end
+          reason, whether /closesess ran, last assistant message, and up to 5
+          correction candidates. The resume hook reads it on the next start.
+        '';
+      };
+      milestoneNudge = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          PostToolUse hook that, when an edit to a user-plans/*.md file marks a
+          progress-table row or task heading TASK:COMPLETE, asks the model to
+          refresh HANDOFF.md and note lessons (/closesess).
         '';
       };
     };
@@ -1457,19 +1536,54 @@ in
       };
 
       # Plan 044 T3 — SessionStart plan-rehydration hook (push half of dual-
-      # channel resume). Matches startup/resume/compact so the active plan's
-      # next task is re-surfaced on a fresh session and after a long session
-      # scrolls/compacts the once-injected context away.
+      # channel resume). Matches startup/resume/clear/compact so the active
+      # plan's next task is re-surfaced on a fresh session, after /clear (the
+      # common reset; plan 072 TC15), and after a long session scrolls/compacts
+      # the once-injected context away.
       resumeHooks = lib.optionalAttrs cfg.hooks.resume.enable {
         SessionStart = [
           (mkHook {
-            matcher = "startup|resume|compact";
+            matcher = "startup|resume|clear|compact";
             command = "${resumeHookScript}";
             continueOnError = true;
             timeout = 10;
           })
         ];
       };
+
+      # Plan 072 T3 - session capture (design 3a). Contracts verified on CC
+      # 2.1.332: PreCompact plain stdout steers the summary (additionalContext
+      # is rejected there); PostCompact carries compact_summary; SessionEnd
+      # fires on /clear (reason "clear") and exit, not on /compact, and its
+      # default timeout (~1.5 s) kills slower hooks, hence the explicit one.
+      sessionCaptureHooks =
+        let sc = cfg.hooks.sessionCapture;
+        in lib.optionalAttrs sc.enable {
+          PreCompact = lib.optional sc.preCompactRubric (mkHook {
+            matcher = "";
+            command = "${preCompactHookScript}";
+            continueOnError = true;
+            timeout = 5;
+          });
+          PostCompact = lib.optional sc.postCompactSave (mkHook {
+            matcher = "";
+            command = "${postCompactHookScript}";
+            continueOnError = true;
+            timeout = 10;
+          });
+          SessionEnd = lib.optional sc.sessionEndBreadcrumb (mkHook {
+            matcher = "";
+            command = "${sessionEndHookScript}";
+            continueOnError = true;
+            timeout = 5;
+          });
+          PostToolUse = lib.optional sc.milestoneNudge (mkHook {
+            matcher = "Edit|MultiEdit|Write";
+            command = "${milestoneNudgeHookScript}";
+            continueOnError = true;
+            timeout = 5;
+          });
+        };
 
       # Plan 060 T6 — proactive low-disk SessionStart warning. Matches
       # startup|resume (NOT compact — a mid-session compaction should not re-nag
@@ -1528,6 +1642,7 @@ in
       planIntegrityHooks
       loggingHooks
       resumeHooks
+      sessionCaptureHooks
       diskWarnHooks
       rtkHooks
       tmuxStatusHooks
