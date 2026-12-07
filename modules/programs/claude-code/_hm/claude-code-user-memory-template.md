@@ -52,7 +52,7 @@
 - **NEVER run parallel git commands in the same worktree** - `index.lock` is per-worktree; parallel git ops race on it, especially on WSL2 where 9p latency widens the window. Cross-worktree git is safe in parallel.
 - **NEVER resolve merge conflicts automatically** - show conflicted files, let user decide
 - **NEVER use `git add -f`** - respect .gitignore patterns
-- **ALWAYS pass `-f` to `rm`** in non-interactive Bash tool calls (`rm -f`, `rm -rf`). The user's shell aliases `rm` to `rm -i`, which hangs in non-interactive subshells. Same for `cp -i`, `mv -i`.
+- **ALWAYS pass `-f` to `rm`** in non-interactive Bash tool calls (`rm -f`, `rm -rf`). The user's shell aliases `rm` to `rm -i`, which hangs in non-interactive subshells. Same for `mv -f`. **`cp` is different: write `command cp -f`** - `-f` does NOT cancel the alias's `-i` for cp, so plain `cp -f` onto an existing file prompts, reads EOF and exits 1 without copying.
 - **VERIFY PROCESS PROVENANCE BEFORE KILLING** - Multiple sessions run concurrently. Before killing any PID you didn't spawn: walk parent chain (`pstree -p -s PID`), check `/proc/<claude-pid>/cwd`. If cwd != your session's cwd, DO NOT kill it.
 
 ## Nix Flake Verification

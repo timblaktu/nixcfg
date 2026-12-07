@@ -629,8 +629,9 @@ in
         type = types.bool;
         default = true;
         description = ''
-          Block a bare `rm`/`cp`/`mv` (no `-f`/`--force`) in any `;`/`&&`/`||`/`|`
-          segment of a Bash command. The user's shell aliases these to the
+          Block a bare `rm`/`mv` (no `-f`/`--force`) and ANY plain `cp` (even
+          with `-f`, which does not cancel cp's `-i`; use `command cp -f`) in any
+          `;`/`&&`/`||`/`|` segment of a Bash command. The user's shell aliases these to the
           interactive `-i` form, which HANGS in non-interactive tool subshells
           waiting for a prompt that never comes. The block message tells the
           model to re-run WITH `-f`; the command is NOT auto-rewritten (RTK
@@ -1574,7 +1575,15 @@ in
                   set -- $seg
                   head=$1
                   case "$head" in
-                    rm|cp|mv)
+                    cp)
+                      # `cp -f` does NOT cancel the alias's -i (GNU cp: -f only
+                      # retries an unopenable destination), so `cp -f a b` onto an
+                      # existing b still prompts, reads EOF and exits 1 without
+                      # copying (verified 2026-12-06). Only bypassing the alias
+                      # works: `command cp -f` (head word `command`) passes.
+                      gr_block "bashSafety.blockBareRm" "🚫 bashSafety: plain 'cp' detected. WHY: your shell aliases cp to 'cp -i', and -f does NOT cancel -i for cp: onto an existing file it prompts, reads EOF and exits 1 WITHOUT copying. TO PROCEED NOW: re-run as 'command cp -f ...' (bypasses the alias); if this is a false positive, relaunch claude with CLAUDE_HOOKS_BYPASS=1. TO AVOID IN FUTURE: always write 'command cp -f' in tool commands (rm -f and mv -f are fine). See docs/claude-code-session-guardrails.md."
+                      ;;
+                    rm|mv)
                       forced=0
                       for tok in "$@"; do
                         case "$tok" in
@@ -1582,7 +1591,7 @@ in
                         esac
                       done
                       if [ "$forced" -eq 0 ]; then
-                        gr_block "bashSafety.blockBareRm" "🚫 bashSafety: bare '$head' detected (no -f). WHY: your shell aliases rm/cp/mv to the interactive -i form, which HANGS in a non-interactive tool shell waiting for a prompt that never comes. TO PROCEED NOW: re-run WITH -f (e.g. $head -f ...) — it is NOT auto-rewritten by design (RTK lesson); if this is a false positive, relaunch claude with CLAUDE_HOOKS_BYPASS=1. TO AVOID IN FUTURE: always pass -f to rm/cp/mv in tool commands. See docs/claude-code-session-guardrails.md."
+                        gr_block "bashSafety.blockBareRm" "🚫 bashSafety: bare '$head' detected (no -f). WHY: your shell aliases rm/cp/mv to the interactive -i form, which HANGS in a non-interactive tool shell waiting for a prompt that never comes. TO PROCEED NOW: re-run WITH -f (e.g. $head -f ...) — it is NOT auto-rewritten by design (RTK lesson); if this is a false positive, relaunch claude with CLAUDE_HOOKS_BYPASS=1. TO AVOID IN FUTURE: always pass -f to rm/mv in tool commands (for cp use 'command cp -f'). See docs/claude-code-session-guardrails.md."
                       fi
                       ;;
                   esac
