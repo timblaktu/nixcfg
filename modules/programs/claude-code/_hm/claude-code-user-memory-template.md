@@ -256,6 +256,10 @@ owner what you processed, what you sent, and which sessions to ping next (a runn
 the recipient's `inbox/from-<you>/`, then tell the owner in chat. `<sender-handle>` = the sender
 worktree's short handle (e.g. `vte-cli`, `nixcfg-work`).
 
+**Two channels:** an inbox FILE is durable (survives restarts and `/clear`, reaches a session that is not running) but passive (read only when the recipient's hooks run). A DIRECT message (`SendMessage` to a name from `ListAgents`, delivered over a local socket) arrives at once and wakes an idle session, but needs the recipient running and is not a durable record. Use both when the recipient is running: the file is the record, the direct message is the wake-up.
+
+**Notify affected sessions immediately.** The moment an action of yours affects another session (push to a branch it uses, open/merge an MR it depends on, a pipeline/job result it waits on, a decision that reverses something it holds, finishing work it asked about), send it an ack right away: write it an inbox message, and if it is running also `SendMessage` it. Never batch acks to the end of the turn or the session. Keep a **NOTIFY MAP** (session -> events it needs to hear about) in the plan banner or HANDOFF so a fresh session after `/clear` knows who depends on its work.
+
 ## Memory Index Compaction (MEMORY.md auto-memory)
 
 When MEMORY.md is flagged too big: (1) DROP stale entries first (DONE/LANDED/MERGED with no lasting lesson; per-plan status/NEXT=/cursor lines do NOT belong here - move to plan files), (2) MERGE near-duplicates, (3) ONLY THEN move long active entries to topic files. NEVER shave active entries by word-trimming - drop inactive entries instead. 200-line count binds before bytes, so fewer entries is the lever. When unsure if stale, KEEP it.
