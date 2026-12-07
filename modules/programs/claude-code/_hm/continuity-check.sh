@@ -20,6 +20,9 @@
 #      an UNTRACKED user-plans/<same basename> with DIFFERENT content (WARN).
 #      A differing copy that is tracked there is normal branch divergence and
 #      is reported as an OK note only.
+#   5. Deploy-state claims: plan lines saying "not pushed / live / switched /
+#      rolled out" (quoted text ignored) are listed as an OK note so the
+#      /closesess status sweep verifies each; never a WARN (see the section).
 #
 # Output: one `OK: ...` or `WARN: ...` line per finding.
 # Exit:   0 when there is no WARN, 1 otherwise. Internal errors never hang.
@@ -139,6 +142,23 @@ if [ -n "$plan_wt" ]; then
 $(g -C "$plan_wt" worktree list --porcelain | awk '/^worktree / { sub(/^worktree /, ""); print }')
 EOF
   [ "$shadows" -eq 0 ] && ok "no untracked diverging copies of $base in other worktrees"
+fi
+
+# --- 5. Stale deploy-state claims in the plan text ---
+# Quoted "..." and `...` spans are ignored (text that discusses the phrases).
+# Never a WARN: a plan names several repos/branches, so the script cannot tell
+# which one a claim is about (2026-12-06: a correct "nixcfg-work branch not
+# pushed" line was flagged against the plan's own pushed nixcfg branch). The
+# line numbers feed the /closesess status sweep, which judges each one.
+claim_lines="$(awk '
+  {
+    s = $0
+    gsub(/"[^"]*"/, "", s); gsub(/`[^`]*`/, "", s)
+    l = tolower(s)
+    if (l ~ /not (yet )?(pushed|live|switched|rolled out)|unpushed/) { printf "%s%s", sep, NR; sep = "," }
+  }' "$plan" 2>/dev/null)"
+if [ -n "$claim_lines" ]; then
+  ok "note: deploy-state claims (not pushed/live/switched) on plan lines $claim_lines; verify each against the live state"
 fi
 
 [ "$warns" -eq 0 ]
