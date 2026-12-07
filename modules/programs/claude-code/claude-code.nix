@@ -895,6 +895,20 @@
             '';
           };
 
+          idleCompaction = mkOption {
+            type = types.nullOr types.bool;
+            default = false;
+            description = ''
+              settings.json `idleCompaction` (Claude Code 2.1.332+). Upstream
+              default true: a session idle for ~90% of the 1-hour prompt-cache
+              lifetime (~54 min) with at least 200K tokens of context
+              (CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS) is summarized before the cache
+              expires, so the next prompt is cheap but the context is lossy.
+              Defaults to false here: keep full context until the normal
+              near-limit auto-compact. Null = omit (upstream default).
+            '';
+          };
+
           # Plan 046 T7 — keybindings.json deployment. Freeform JSON written to
           # each enabled account's `$CLAUDE_CONFIG_DIR/keybindings.json`. Structure
           # (verified, code.claude.com/docs/en/keybindings): an object with a
@@ -1510,7 +1524,7 @@
                       autoUpdatesChannel minimumVersion
                       requiredMinimumVersion requiredMaximumVersion;
                     inherit (cfg.ux) outputStyle effortLevel editorMode;
-                    inherit (cfg) attribution includeCoAuthoredBy;
+                    inherit (cfg) attribution includeCoAuthoredBy idleCompaction;
                   };
                 in
                 {
