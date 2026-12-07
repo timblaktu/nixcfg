@@ -119,7 +119,7 @@ Then tell the user exactly which Firefox tab to look at plus the clickable `file
 
 **QUICK / LOW-STAKES choices** (a naming nit, an obvious default, a yes/no with no hidden trade-off): a short paragraph of context in chat followed by the `AskUserQuestion` tool is fine. Do not manufacture a document for these.
 
-Two hard rules across BOTH modes: (1) explain BEFORE asking, in plain language - the user must understand what you are talking about from prose/doc FIRST, then see a clean short decision; (2) actually USE the `AskUserQuestion` tool to collect the decision - do not narrate options in prose and move on. Keep it jargon-light.
+Two hard rules across BOTH modes: (1) explain BEFORE asking, in plain language - the user must understand what you are talking about from prose/doc FIRST, then see a clean short decision; (2) actually USE the `AskUserQuestion` tool to collect the decision - do not narrate options in prose and move on. Keep it jargon-light. **When a recommendation drops or narrows part of a request**, first map EACH requested element to covered / not covered and name the residual gap plainly, and define every mechanism the argument rests on (e.g. what a "direct message" is) before relying on it; otherwise the user has to ask "why does this satisfy it?" before they can choose.
 
 ## Task/Session Close-Out (MANDATORY)
 
