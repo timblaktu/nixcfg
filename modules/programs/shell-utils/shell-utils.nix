@@ -82,15 +82,21 @@ _:
           # (drives the exact window HWND via UI Automation; see the .ps1 worker).
           (pkgs.writeShellApplication {
             name = "edge-focus";
-            runtimeInputs = with pkgs; [ coreutils ];
+            runtimeInputs = with pkgs; [ coreutils gnused ];
             text =
               let
                 ps1 = pkgs.writeText "Focus-EdgeTab.ps1"
                   (builtins.readFile (filesDir + "/bin/Focus-EdgeTab.ps1"));
               in
                 /* bash */ ''
-                # WSL-only: needs powershell.exe (Windows PATH) and wslpath (WSL).
-                ps1_win="$(wslpath -w ${ps1})"
+                # WSL-only: needs powershell.exe (Windows PATH). Convert the ps1's
+                # nix-store path to a \\wsl.localhost\<distro>\... UNC path BY HAND -
+                # `wslpath` is NOT installed in every WSL shell (notably the Claude
+                # Bash-tool shell), where `wslpath -w` fails with "command not found"
+                # and used to break edge-focus entirely.
+                distro="''${WSL_DISTRO:-''${WSL_DISTRO_NAME:-nixos}}"
+                ps1_rel="$(printf '%s' "${ps1}" | sed 's:^/::; s:/:\\:g')"
+                ps1_win="\\\\wsl.localhost\\$distro\\$ps1_rel"
                 run_ps() { powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$ps1_win" "$@"; }
 
                 usage() {
