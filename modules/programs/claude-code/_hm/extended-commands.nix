@@ -110,6 +110,17 @@ in
             };
           }
 
+          # ===== OVERVIEW COMMAND =====
+          # /overview: read-only status report for an owner running many
+          # sessions - objective as a stack tree, done, remaining in dependency
+          # order, sibling sessions/worktrees and how we relate. /reorient is the
+          # "are we on track?" audit; this is the status-and-collaborators view.
+          {
+            "${cfg.nixcfgPath}/claude-runtime/.claude-${name}/commands/overview.md" = {
+              text = builtins.readFile (commandsBasePath + "/overview.md");
+            };
+          }
+
           # ===== DOCUMENTATION COMMANDS =====
           {
             "${cfg.nixcfgPath}/claude-runtime/.claude-${name}/commands/documentation/create-readme-section.md" = {
