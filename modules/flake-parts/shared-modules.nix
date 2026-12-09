@@ -147,6 +147,7 @@
         podman# container tools (podman-tui, compose, docker aliases)
         development-tools# Python, Rust, Node, Go toolchains
         windows-terminal# Windows Terminal settings management for WSL
+        tmux-pane-links# two-way Edge page <-> tmux pane links (WSL)
         awscli# AWS CLI v2 with Azure AD SSO support
         jfrog-cli# JFrog CLI with Bitwarden/SOPS credential injection
         pulumi# Pulumi infrastructure-as-code CLI

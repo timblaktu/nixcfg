@@ -229,6 +229,23 @@ in
       fi
 
       ${rcAutoNameBlock}
+      # Pane naming convention: an interactive session inside tmux stamps its pane
+      # with @handle = the worktree's directory name (git toplevel basename, else
+      # $PWD's). tmux-pane-links resolves tmuxpane:<handle> links by this name at
+      # click time, so links survive pane/window/server restarts. One session per
+      # worktree is the norm; warn when another pane already holds the handle.
+      if [[ -n "''${TMUX_PANE:-}" ]] && command -v tmux >/dev/null 2>&1; then
+        __handle="$(git rev-parse --show-toplevel 2>/dev/null || printf '%s' "$PWD")"
+        __handle="''${__handle##*/}"
+        if [[ -n "$__handle" ]]; then
+          __dup="$(tmux list-panes -a -F '#{pane_id} #{@handle} #{session_name}:#{window_name}' 2>/dev/null |
+            awk -v h="$__handle" -v me="$TMUX_PANE" '$1 != me && $2 == h { print $1 " (" $3 ")"; exit }')"
+          if [[ -n "$__dup" ]]; then
+            echo "WARNING: pane $__dup is already named '$__handle'; tmuxpane:$__handle links pick the most recently active one." >&2
+          fi
+          tmux set-option -p -t "$TMUX_PANE" @handle "$__handle" 2>/dev/null || true
+        fi
+      fi
       # Production Claude detection logic (v2.0: check for --settings flag)
       if pgrep -f "claude.*--settings.*$settings_file" > /dev/null 2>&1; then
         coalesce_config

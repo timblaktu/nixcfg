@@ -11,7 +11,7 @@ primary output kinds:
 
 1. **Pre-built WSL tarballs** - Ready-to-import `.wsl` images for Windows users
    who want a turnkey NixOS development environment.
-2. **Reusable Nix modules** - 57 exported modules (16 NixOS, 32 Home Manager, 9 Darwin)
+2. **Reusable Nix modules** - 58 exported modules (16 NixOS, 33 Home Manager, 9 Darwin)
    that teams can compose into their own configurations via flake input.
 3. **Platform image artifacts** - Proxmox VMA, EC2 AMIs (x86_64 + aarch64 Graviton), and an
    Apple-Silicon Mac-VM `qcow2`, all built from the same `dev-team` NixOS config. See

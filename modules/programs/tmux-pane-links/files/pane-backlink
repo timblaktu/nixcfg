@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# pane-backlink [dir]  - bring Edge to the page whose back-link index has the longest indexed
+# directory prefix of [dir] (default: the tmux pane's cwd, else $PWD), at that entry's anchor.
+# Tmux binding (prefix + g): bind-key g run-shell -b 'pane-backlink "#{pane_current_path}"'
+#
+# Indexes (written by page generators, e.g. a dashboard's render script), same schema each:
+#   ${XDG_CONFIG_HOME:-~/.config}/tmux-pane-links/backlink.d/<instance>.json   one per page
+#   ${XDG_CONFIG_HOME:-~/.config}/tmux-pane-links/backlink.json               legacy single index
+#   {"title": "<tab title substring>", "url": "<page url>", "anchors": {"<abs dir>": "<anchor>"}}
+# All indexes are read. The longest matching directory wins; on a tie, the most recently
+# written index wins. With no match anywhere, the most recently written page is focused.
+# PANE_BACKLINK_INDEX=<file> reads only that file.
+# Needs: jq, realpath, stat, powershell.exe (WSL interop), Jump-EdgeTab.ps1 (next to this
+# script, or in $PANE_LINKS_PS1_DIR).
+set -o errexit -o nounset -o pipefail
+shopt -s nullglob
+here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+ps1_dir="${PANE_LINKS_PS1_DIR:-$here}"
+cfg_dir="${XDG_CONFIG_HOME:-$HOME/.config}/tmux-pane-links"
+distro="${WSL_DISTRO:-${WSL_DISTRO_NAME:-nixos}}"
+distro="${distro,,}"
+
+if [[ -n "${PANE_BACKLINK_INDEX:-}" ]]; then
+  cands=("$PANE_BACKLINK_INDEX")
+else
+  cands=("$cfg_dir"/backlink.d/*.json)
+  if [[ -e "$cfg_dir/backlink.json" ]]; then cands+=("$cfg_dir/backlink.json"); fi
+fi
+idx_files=()
+for f in "${cands[@]}"; do if [[ -s "$f" ]]; then idx_files+=("$f"); fi; done
+((${#idx_files[@]})) || { printf 'pane-backlink: no index in %s\n' "$cfg_dir" >&2; exit 1; }
+# Newest first, so a tie on match length goes to the most recently written index.
+mapfile -t idx_files < <(stat -c '%Y %n' -- "${idx_files[@]}" | sort -rn | cut -d' ' -f2-)
+
+dir="${1:-}"
+if [[ -z "$dir" && -n "${TMUX_PANE:-}" ]]; then dir="$(tmux display-message -p -t "$TMUX_PANE" '#{pane_current_path}')"; fi
+dir="$(realpath -m "${dir:-$PWD}")"
+
+best_len=-1 best_idx="" anchor="" newest_ok=""
+for f in "${idx_files[@]}"; do
+  # Output: "<match length>\t<anchor>", or "-1\t" when this index has no match.
+  m="$(jq -r --arg d "$dir" '
+    [.anchors // {} | to_entries[] | . as $e | select($e.key == $d or ($d | startswith($e.key + "/")))]
+    | sort_by(.key | length) | last
+    | if . == null then "-1\t" else "\(.key | length)\t\(.value)" end' "$f" 2>/dev/null)" ||
+    { printf 'pane-backlink: skipping unreadable index %s\n' "$f" >&2; continue; }
+  [[ -n "$newest_ok" ]] || newest_ok="$f"
+  len="${m%%$'\t'*}"
+  if ((len > best_len)); then best_len="$len" best_idx="$f" anchor="${m#*$'\t'}"; fi
+done
+[[ -n "$newest_ok" ]] || { printf 'pane-backlink: no readable index in %s\n' "$cfg_dir" >&2; exit 1; }
+if ((best_len < 0)); then
+  best_idx="$newest_ok" anchor=""
+  printf 'pane-backlink: %s is not in any index; focusing %s only\n' "$dir" "$best_idx" >&2
+fi
+
+title="$(jq -r '.title // empty' "$best_idx")"
+url="$(jq -r '.url // empty' "$best_idx")"
+[[ -n "$title" && -n "$url" ]] || { printf 'pane-backlink: %s lacks title/url\n' "$best_idx" >&2; exit 1; }
+
+ps1_win="\\\\wsl.localhost\\${distro}$(printf '%s' "$ps1_dir/Jump-EdgeTab.ps1" | sed 's:/:\\:g')"
+args=(-Match "$title" -Url "$url")
+if [[ -n "$anchor" ]]; then args+=(-Anchor "$anchor"); fi
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$ps1_win" "${args[@]}" | tr -d '\r'
