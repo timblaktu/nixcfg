@@ -1,11 +1,11 @@
 <#
 .SYNOPSIS
-  Handler for tmuxpane: URLs (tmuxpane:<session>/w<window-id>/p<pane-id>).
+  Handler for tmuxpane: URLs (tmuxpane:<handle>, or legacy tmuxpane:<session>/w<window-id>/p<pane-id>).
   Validates the URL, asks WSL to switch the tmux client to that pane, then
   brings the Windows Terminal window to the foreground.
   Logs every call to %LOCALAPPDATA%\tmuxpane\log\tmuxpane.log.
 .USAGE
-  powershell -NoProfile -ExecutionPolicy Bypass -File Open-TmuxPane.ps1 "tmuxpane:sam/w14/p32"
+  powershell -NoProfile -ExecutionPolicy Bypass -File Open-TmuxPane.ps1 "tmuxpane:my-worktree"
 #>
 param([string]$Uri)
 
@@ -24,15 +24,20 @@ if (-not $Distro -or -not $GoScript) { Log "ERROR missing/incomplete $cfg (run t
 trap { Log ("ERROR " + $_.Exception.Message + " @ line " + $_.InvocationInfo.ScriptLineNumber); exit 9 }
 
 # 1) Strict validation. Anything else is rejected before WSL is touched.
-if ($Uri -notmatch '^tmuxpane:([A-Za-z0-9_-]{1,64})/w([0-9]{1,6})/p([0-9]{1,6})/?$') {
+#    Name form (preferred): tmuxpane:<handle>, resolved to a pane at click time.
+#    Id form (legacy):      tmuxpane:<session>/w<window-id>/p<pane-id>.
+if ($Uri -cmatch '^tmuxpane:([A-Za-z0-9._-]{1,64})/?$' -and $Matches[1] -ne '.' -and $Matches[1] -ne '..') {
+  $goArgs = @($Matches[1])
+} elseif ($Uri -cmatch '^tmuxpane:([A-Za-z0-9_-]{1,64})/w([0-9]{1,6})/p([0-9]{1,6})/?$') {
+  $goArgs = @($Matches[1], $Matches[2], $Matches[3])
+} else {
   Log "REJECT uri=[$Uri]"
   exit 2
 }
-$sess = $Matches[1]; $w = $Matches[2]; $p = $Matches[3]
 
 # 2) Switch the tmux client (separate arguments, no shell).
 $ErrorActionPreference = 'Continue'   # stderr from a native command must not be fatal
-$out = & (Join-Path $env:SystemRoot 'System32\wsl.exe') -d $Distro --exec $GoScript $sess $w $p 2>&1
+$out = & (Join-Path $env:SystemRoot 'System32\wsl.exe') -d $Distro --exec $GoScript @goArgs 2>&1
 $rc = $LASTEXITCODE
 $ErrorActionPreference = 'Stop'
 Log ("uri=[$Uri] rc=$rc out=[" + ((@($out) | ForEach-Object { $_.ToString() }) -join ' ') + "]")

@@ -10,14 +10,14 @@ Module: [`modules/programs/tmux-pane-links/tmux-pane-links.nix`](../modules/prog
 ## How it works
 
 ```
-PAGE -> PANE   (click <a href="tmuxpane:sam/w14/p32">)
+PAGE -> PANE   (click <a href="tmuxpane:project-a">)
 ├─ Edge                    ──► asks once "Open Windows Based Script Host?" (tick "Always allow")
 ├─ HKCU\Software\Classes\tmuxpane
 │                          ──► per-user URL scheme: wscript.exe //B launch.vbs "%1"
 ├─ launch.vbs              ──► hidden launcher (no console flash); WAITS for PowerShell
-├─ Open-TmuxPane.ps1       ──► strict regex check, then wsl.exe -d <distro> --exec tmuxpane-go sam 14 32
-├─ tmuxpane-go (WSL)       ──► checks %32 really is in sam:@14, picks the client attached to
-│                              that session (else the most recent), tmux switch-client
+├─ Open-TmuxPane.ps1       ──► strict regex check, then wsl.exe -d <distro> --exec tmuxpane-go project-a
+├─ tmuxpane-go (WSL)       ──► looks the pane up NOW by name (see "Pane names" below), picks the
+│                              client attached to that session (else the most recent), switch-client
 └─ FocusW32.ps1            ──► brings the WindowsTerminal window to the front
 
 PANE -> PAGE   (prefix + g)
@@ -31,11 +31,24 @@ PANE -> PAGE   (prefix + g)
 
 Each jump takes about 2 seconds. Most of it is PowerShell starting cold (about 1 s). A compiled helper DLL is cached in `%LOCALAPPDATA%\tmuxpane\` so later clicks skip the C# compile.
 
+## Pane names
+
+A link names a pane by its **handle**: the directory name of the worktree the session works in (for example `project-a` for `~/src/project-a`). The pane is looked up when you click, not when the page is rendered. So a link keeps working after you restart a pane, move a session to another window, or restart the tmux server.
+
+The naming convention is enforced in one place. Every interactive Claude Code session started through the account wrappers (`claudemax`, `claudepro`, ...) inside tmux stamps its pane with the tmux pane option `@handle` = its worktree's directory name. If another pane already holds that handle, the wrapper prints a warning. One session per worktree is the norm. Check the names with `tmux list-panes -a -F '#{pane_id} #{@handle}'`.
+
+`tmuxpane-go <handle>` looks for, in order:
+
+1. a pane whose `@handle` equals the handle
+2. else a pane whose current directory is that worktree or inside it (covers plain shells, and sessions started before the wrapper stamped names)
+
+If several panes match, the one in the most recently active window wins. If none match, the click fails and the log says `no pane named <handle>`.
+
 ## Contract for a page that wants these links
 
 A page generator (for example a dashboard's render script) does two things:
 
-1. **Emit pane links** as `tmuxpane:<session>/w<window-id>/p<pane-id>`, using the tmux ids WITHOUT their `@` and `%` sigils: `%32` in a URL decodes to the byte `2`. Get the live ids with `tmux list-panes -a -F '#{session_name} #{window_id} #{pane_id} #{pane_current_path}'` and match `pane_current_path` to the directory the row is about (exact match first, then a subdirectory). The handler accepts only `^tmuxpane:[A-Za-z0-9_-]{1,64}/w[0-9]{1,6}/p[0-9]{1,6}/?$`.
+1. **Emit pane links** as `tmuxpane:<handle>`, where `<handle>` is the worktree directory name of the row (`^[A-Za-z0-9._-]{1,64}$`). The page does not need to know anything about tmux. The legacy form `tmuxpane:<session>/w<window-id>/p<pane-id>` (tmux ids without their `@` and `%` sigils) is still accepted, but it breaks whenever the pane is recreated.
 2. **Write its own back-link index** `${XDG_CONFIG_HOME:-~/.config}/tmux-pane-links/backlink.d/<instance>.json`, where `<instance>` is a name unique to that page (for example the dashboard's program name). Each page owns one file, so several pages never overwrite each other:
 
    ```json
@@ -60,7 +73,7 @@ To remove the Windows half: `tmux-pane-links-register --unregister`. To turn the
 | Symptom | Look at |
 |---|---|
 | Click does nothing | `%LOCALAPPDATA%\tmuxpane\log\launch.log` (did Edge start the launcher? `ps1 rc=`) |
-| Launcher ran, no switch | `%LOCALAPPDATA%\tmuxpane\log\tmuxpane.log` (`REJECT`, `rc=3` no such pane, `ERROR ...`) |
+| Launcher ran, no switch | `%LOCALAPPDATA%\tmuxpane\log\tmuxpane.log` (`REJECT`, `rc=3` no pane with that name, `ERROR ...`); check `tmux list-panes -a -F '#{pane_id} #{@handle} #{pane_current_path}'` |
 | `prefix` + `g` does nothing | `$XDG_RUNTIME_DIR/pane-backlink.log` |
 | Prompt every click | The "Always allow" box was not ticked (per Edge profile) |
 
@@ -69,7 +82,8 @@ Hard-won details, kept in the code comments too:
 - **Edge starts protocol handlers with a minimal PATH.** Every Windows executable is called by absolute path (`%SystemRoot%\System32\...`). A bare `powershell.exe` fails only when Edge launches it, so a `Start-Process` test can pass while real clicks fail. Test with `$env:PATH='C:\Windows'; Start-Process 'tmuxpane:...'`.
 - **Edge kills the handler's children when the handler exits.** `launch.vbs` waits for PowerShell (`Run cmd, 0, True`).
 - **`wsl.exe --exec` gets a minimal environment.** `tmuxpane-go` pins PATH and `TMUX_TMPDIR`.
-- **tmux silently falls back to the current pane for an unknown target.** `tmuxpane-go` compares `display-message` output to the requested ids exactly.
+- **tmux silently falls back to the current pane for an unknown target.** `tmuxpane-go` only switches to a pane it found by name, and for a legacy id link it compares `display-message` output to the requested ids exactly.
+- **tmux ids are not names.** `@14` and `%32` are handed out fresh whenever a window or pane is created, so links name panes by handle and are resolved at click time.
 - **Edge hides the `file://` scheme in the address bar.** `Jump-EdgeTab.ps1` rebuilds it (`wsl.localhost/...` becomes `file://///wsl.localhost/...`, `C:/...` becomes `file:///C:/...`).
 - **Chromium throttles repeated external-protocol launches from one page.** A second fast click may be ignored. Each click takes about 2 s.
 

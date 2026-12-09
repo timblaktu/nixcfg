@@ -6,8 +6,9 @@
 #
 # Features:
 #   - tmuxpane: URL scheme (per-user, HKCU, no admin). A page link like
-#     tmuxpane:sam/w14/p32 switches the tmux client to sam:@14.%32 and brings
-#     Windows Terminal to the front.
+#     tmuxpane:<worktree> switches the tmux client to the pane named <worktree>
+#     (looked up at click time: pane option @handle, stamped by the Claude Code
+#     wrapper, else the pane's cwd) and brings Windows Terminal to the front.
 #   - prefix + g (configurable): jump Edge to the page/anchor registered for this
 #     pane's working directory in ~/.config/tmux-pane-links/backlink.d/*.json
 #     (one index per page; legacy backlink.json is also read).
