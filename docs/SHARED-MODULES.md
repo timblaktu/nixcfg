@@ -79,7 +79,7 @@ Hierarchical layers - each imports the one above it.
 
 ---
 
-## Home Manager Modules (32)
+## Home Manager Modules (33)
 
 ### System Type Layers
 
@@ -97,7 +97,7 @@ Hierarchical layers - each imports the one above it.
 | `wsl-home-base` | WSL user-level tweaks. Works on **any** WSL distro (Ubuntu, Debian, Alpine, NixOS) |
 | `home-enterprise` | Common, platform-neutral bundle: shell, git, tmux, neovim, terminal, shell-utils, system-tools, yazi, files, git-auth-helpers |
 | `home-dev-team` | Dev team bundle: enterprise + claude-code, opencode, gitlab-auth, podman, development-tools, awscli, jfrog-cli |
-| `home-wsl` | WSL-only layer: wsl-home + onedrive + windows-terminal. WSL hosts compose `home-dev-team` + `home-wsl` |
+| `home-wsl` | WSL-only layer: wsl-home + onedrive + windows-terminal + tmux-pane-links. WSL hosts compose `home-dev-team` + `home-wsl` |
 | `home-darwin` | Darwin-only layer (thin). macOS hosts compose `home-dev-team` + `home-darwin` |
 
 ### Feature Modules (Home Manager)
@@ -122,6 +122,7 @@ Hierarchical layers - each imports the one above it.
 | `podman` | Podman container tools (compose, docker aliases) |
 | `development-tools` | Python, Rust, Node, Go toolchains |
 | `windows-terminal` | Windows Terminal settings management for WSL |
+| `tmux-pane-links` | Two-way links between an Edge page and tmux panes on WSL ([doc](tmux-pane-links.md)) |
 | `awscli` | AWS CLI v2 with Azure AD SSO support |
 | `jfrog-cli` | JFrog CLI with Bitwarden/SOPS credential injection |
 | `pulumi` | Pulumi infrastructure-as-code CLI |

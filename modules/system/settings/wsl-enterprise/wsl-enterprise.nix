@@ -332,6 +332,8 @@
         inputs.self.modules.homeManager.onedrive
         # Windows Terminal settings management
         inputs.self.modules.homeManager.windows-terminal
+        # Two-way Edge page <-> tmux pane links (tmuxpane: URL scheme + prefix+g)
+        inputs.self.modules.homeManager.tmux-pane-links
       ];
 
       # WSL defaults (overridable by team/host). Moved here from the old
