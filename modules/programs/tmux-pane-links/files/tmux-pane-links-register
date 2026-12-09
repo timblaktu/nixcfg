@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# tmux-pane-links-register [--unregister]
+# Install (or remove) the Windows half of tmux-pane-links for the CURRENT Windows user. No admin.
+# Run by home-manager activation; safe to run by hand (idempotent).
+# WRITES:
+#   %LOCALAPPDATA%\tmuxpane\{Open-TmuxPane.ps1,FocusW32.ps1,launch.vbs,config.ps1}
+#     (+ FocusW32.v<N>.dll compiled on first click, + log\)
+#   HKCU\Software\Classes\tmuxpane                     (Default)="URL:tmuxpane"  "URL Protocol"=""
+#   HKCU\Software\Classes\tmuxpane\shell\open\command  (Default)=wscript.exe //B //Nologo "<dir>\launch.vbs" "%1"
+# Inputs (env, set by the Nix wrapper): TMUX_PANE_LINKS_FILES (dir with the .ps1/.vbs),
+#   TMUX_PANE_LINKS_GO (stable WSL path of tmuxpane-go, e.g. ~/.nix-profile/bin/tmuxpane-go).
+set -o errexit -o nounset -o pipefail
+
+files="${TMUX_PANE_LINKS_FILES:?}"
+go="${TMUX_PANE_LINKS_GO:?}"
+distro="${WSL_DISTRO_NAME:-${WSL_DISTRO:-}}"
+key='HKCU\Software\Classes\tmuxpane'
+
+# Windows tools come from WSL interop; activation may run with a minimal PATH, so look them up.
+win() { command -v "$1" 2>/dev/null || { [[ -x "/mnt/c/Windows/System32/$1" ]] && printf '%s' "/mnt/c/Windows/System32/$1"; }; }
+reg="$(win reg.exe)" || true
+ps="$(command -v powershell.exe 2>/dev/null || printf '%s' /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe)"
+if [[ -z "$distro" || -z "$reg" || ! -x "$ps" ]]; then
+  printf 'tmux-pane-links: not WSL or no Windows interop; skipping\n' >&2
+  exit 0
+fi
+
+# shellcheck disable=SC2016
+la_win="$(cd /mnt/c 2>/dev/null || true; "$ps" -NoProfile -NonInteractive -c '$env:LOCALAPPDATA' | tr -d '\r')"
+[[ "$la_win" =~ ^([A-Za-z]):\\(.*)$ ]] || { printf 'tmux-pane-links: cannot resolve LOCALAPPDATA (%s)\n' "$la_win" >&2; exit 1; }
+la_wsl="/mnt/${BASH_REMATCH[1],,}/${BASH_REMATCH[2]//\\//}"
+dir_wsl="$la_wsl/tmuxpane"
+dir_win="$la_win\\tmuxpane"
+
+if [[ "${1:-}" == "--unregister" ]]; then
+  "$reg" delete "$key" /f >/dev/null 2>&1 || true
+  rm -rf "$dir_wsl"
+  printf 'tmux-pane-links: unregistered (removed %s and %s)\n' "$key" "$dir_win"
+  exit 0
+fi
+
+mkdir -p "$dir_wsl"
+for f in Open-TmuxPane.ps1 FocusW32.ps1 launch.vbs; do
+  install -m 0644 "$files/$f" "$dir_wsl/$f"
+done
+# Literal PowerShell variables in the format string:
+# shellcheck disable=SC2016
+printf '$Distro = %s\n$GoScript = %s\n' "'$distro'" "'$go'" >"$dir_wsl/config.ps1"
+
+cmd="\"C:\\Windows\\System32\\wscript.exe\" //B //Nologo \"$dir_win\\launch.vbs\" \"%1\""
+"$reg" add "$key" /ve /d "URL:tmuxpane" /f >/dev/null
+"$reg" add "$key" /v "URL Protocol" /d "" /f >/dev/null
+"$reg" add "$key\\shell\\open\\command" /ve /d "$cmd" /f >/dev/null
+printf 'tmux-pane-links: tmuxpane: -> %s\n' "$cmd"

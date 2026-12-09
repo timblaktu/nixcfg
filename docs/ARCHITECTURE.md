@@ -10,8 +10,8 @@ This is a **feature-centric Nix configuration** using the dendritic pattern:
 - **Dendritic architecture** with import-tree auto-discovery
 - **10 NixOS hosts** (3 WSL incl. 1 vanilla/minimal, 4 dev-team image variants: Proxmox/EC2/Graviton/Mac-VM, 1 ARM SBC, 1 Intel laptop, 1 Intel NUC apt repo) + **2 Darwin hosts** (Apple Silicon)
 - **7 home-manager configurations** (standalone approach)
-- **25 feature modules** in `modules/programs/`
-- **57 exported modules** (16 NixOS + 32 HM + 9 Darwin)
+- **26 feature modules** in `modules/programs/`
+- **58 exported modules** (16 NixOS + 33 HM + 9 Darwin)
 - **4-layer system type hierarchy** for composition
 - **Pre-built WSL tarballs** via CI/CD for team distribution
 
@@ -47,7 +47,7 @@ nixcfg/
 │   │   ├── nixos-configurations.nix
 │   │   ├── darwin-configurations.nix
 │   │   ├── home-configurations.nix
-│   │   ├── shared-modules.nix   # Module exports (57 modules)
+│   │   ├── shared-modules.nix   # Module exports (58 modules)
 │   │   ├── github-actions.nix   # CI workflow generation
 │   │   └── termux-outputs.nix   # Android package outputs
 │   │
@@ -90,6 +90,7 @@ nixcfg/
 │   │   ├── onedrive/            # OneDrive utilities
 │   │   ├── podman/              # Container tools
 │   │   ├── windows-terminal/    # Windows Terminal config
+│   │   ├── tmux-pane-links/     # Edge page <-> tmux pane links (WSL)
 │   │   ├── secrets-management/  # SOPS + Bitwarden
 │   │   ├── github-auth/         # GitHub authentication
 │   │   ├── gitlab-auth/         # GitLab authentication
@@ -130,8 +131,8 @@ nixcfg/
 | NixOS hosts | 10 active |
 | Darwin hosts | 2 |
 | Home Manager configs | 7 |
-| Feature modules (programs/) | 25 |
-| Exported modules total | 57 (16 NixOS + 32 HM + 9 Darwin) |
+| Feature modules (programs/) | 26 |
+| Exported modules total | 58 (16 NixOS + 33 HM + 9 Darwin) |
 | System type layers | 4 |
 | Flake-parts modules | 17 |
 
@@ -313,7 +314,7 @@ Hosts combine system modules + home manager modules:
 
 ## Module Namespaces
 
-### Exported Modules (57 total)
+### Exported Modules (58 total)
 
 These are the modules available to external consumers via flake input.
 See [SHARED-MODULES.md](SHARED-MODULES.md) for the full catalog with
@@ -334,7 +335,7 @@ nixosModules = {
   crowdstrike-falcon, secrets-management, shell, git, tmux, neovim,
 };
 
-# Home Manager modules (32)
+# Home Manager modules (33)
 homeManagerModules = {
   # System type layers
   home-minimal, home-default, home-cli, home-desktop,
@@ -343,7 +344,7 @@ homeManagerModules = {
   # Feature modules
   shell, git, tmux, neovim, claude-code, opencode,
   development-tools, yazi, terminal, system-tools, shell-utils,
-  esp-idf, onedrive, podman, windows-terminal, secrets-management,
+  esp-idf, onedrive, podman, windows-terminal, tmux-pane-links, secrets-management,
   github-auth, gitlab-auth, git-auth-helpers, files, awscli, jfrog-cli, pulumi,
 };
 
@@ -710,7 +711,7 @@ GitHub Release asset alongside `Import-NixOSWSL.ps1`.
 - **NixOS-WSL**: [nix-community/NixOS-WSL](https://github.com/nix-community/NixOS-WSL)
 - **CI Model**: [CI-MODEL.md](CI-MODEL.md) - the CI classification manifest and the reusable matrix/drift-guard library
 - **Distribution**: [DISTRIBUTION.md](DISTRIBUTION.md) - layer architecture, release, consumption
-- **Module Catalog**: [SHARED-MODULES.md](SHARED-MODULES.md) - 57 exported modules with usage examples
+- **Module Catalog**: [SHARED-MODULES.md](SHARED-MODULES.md) - 58 exported modules with usage examples
 - **Team Quickstart**: [WSL-TEAM-QUICKSTART.md](WSL-TEAM-QUICKSTART.md) - end-user import guide
 - **Release Process**: [../RELEASE.md](../RELEASE.md) - versioning and pipeline details
 - **CrowdStrike**: [CROWDSTRIKE-WSL2-SECURITY-BRIEF.md](CROWDSTRIKE-WSL2-SECURITY-BRIEF.md) - IT security analysis

@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# tmuxpane-go <session> <window-id-number> <pane-id-number>
+# Linux side of the tmuxpane: URL handler. Called by Open-TmuxPane.ps1 via
+#   wsl.exe -d nixos --exec <this> <session> <w> <p>
+# Switches the most suitable attached tmux client to <session>:@<w>.%<p>.
+# Exit: 0 ok, 2 bad args, 3 pane not found, 4 no client attached, 5 switch failed.
+set -o nounset -o pipefail
+# Launched from Windows, wsl.exe --exec gives a minimal environment: pin PATH.
+export PATH="${HOME:-}/.nix-profile/bin:/etc/profiles/per-user/${USER:-}/bin:/run/current-system/sw/bin:/usr/bin:/bin:${PATH:-}"
+export TMUX_TMPDIR="${TMUX_TMPDIR:-/run/user/$(id -u)}"
+TMUX_BIN="${TMUX_BIN:-$(command -v tmux)}"
+
+sess="${1:-}" w="${2:-}" p="${3:-}"
+[[ "$#" -eq 3 && "$sess" =~ ^[A-Za-z0-9_-]{1,64}$ && "$w" =~ ^[0-9]{1,6}$ && "$p" =~ ^[0-9]{1,6}$ ]] || {
+  printf 'ERR bad args\n' >&2; exit 2; }
+
+target="${sess}:@${w}.%${p}"
+# The pane must exist AND belong to that session/window (pane ids are server-global).
+got="$("$TMUX_BIN" display-message -p -t "$target" '#{session_name} #{window_id} #{pane_id}' 2>/dev/null)" || got=""
+[[ "$got" == "${sess} @${w} %${p}" ]] || { printf 'ERR no such pane %s (got "%s")\n' "$target" "$got" >&2; exit 3; }
+
+# Client: prefer one already attached to the target session (most recently active),
+# else the most recently active client overall.
+client="$("$TMUX_BIN" list-clients -F '#{client_activity} #{client_session} #{client_name}' 2>/dev/null |
+  sort -rn | awk -v s="$sess" '$2==s {print $3; exit}')"
+if [[ -z "$client" ]]; then
+  client="$("$TMUX_BIN" list-clients -F '#{client_activity} #{client_name}' 2>/dev/null | sort -rn | awk 'NR==1 {print $2}')"
+fi
+[[ -n "$client" ]] || { printf 'ERR no tmux client attached\n' >&2; exit 4; }
+
+"$TMUX_BIN" switch-client -c "$client" -t "$target" || { printf 'ERR switch-client failed\n' >&2; exit 5; }
+printf 'OK client=%s target=%s\n' "$client" "$target"
