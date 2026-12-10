@@ -83,7 +83,7 @@ rec {
         _window_active() { [ "$("$t" display -p -t "$TMUX_PANE" '#{window_active}' 2>/dev/null)" = 1 ]; }
         _current() { "$t" display -p -t "$TMUX_PANE" '#{@cmd_state}' 2>/dev/null || true; }
 
-        if [ "$state" = done ]; then
+        if [ "$state" = "done" ]; then
           case "$(_current)" in ${stickyPattern}) exit 0 ;; esac
         fi
 
