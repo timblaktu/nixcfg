@@ -134,6 +134,13 @@ let
       export PATH=${makeBinPath [ pkgs.jq pkgs.coreutils pkgs.gnugrep pkgs.gnused ]}:$PATH
     '' + builtins.readFile ./deliver-check.sh);
 
+  # bashSafety.blockRgReplace: is there an rg call with a bundled -r group?
+  # Scoped to rg's own arguments (see rg-replace-check.sh).
+  rgReplaceCheckScript = pkgs.writeShellScript "claude-rg-replace-check"
+    (''
+      export PATH=${makeBinPath [ pkgs.gawk pkgs.gnused ]}:$PATH
+    '' + builtins.readFile ./rg-replace-check.sh);
+
   # Plan 072 T3 - session capture (see user-plans/072-T2-design.md 3a). Same
   # pattern as resumeHookScript: bash bodies in their own files, the Nix
   # wrapper only prepends PATH and exports store paths.
@@ -1657,10 +1664,11 @@ in
             # next arg) as the replacement and SILENTLY rewrites every match in the
             # output, giving corrupted search results the model then misattributes
             # (memory ripgrep-r-replace-trap; upstream anthropics/claude-code #62016).
-            # ripgrep is already recursive by default. Flag only when the command
-            # invokes rg AND carries such a bundled -r group; a lone "-r TEXT" and
-            # the explicit "--replace=" long form are legitimate and PASS.
-            if printf '%s' "$cmd" | ${pkgs.gnugrep}/bin/grep -Eq '(^|[[:space:]]|/)rg([[:space:]]|$)' && printf '%s' "$cmd" | ${pkgs.gnugrep}/bin/grep -Eq '(^|[[:space:]])-([a-zA-Z]*r[a-zA-Z]+|[a-zA-Z]+r[a-zA-Z]*)([[:space:]]|=|$)'; then
+            # ripgrep is already recursive by default. Flag only a bundled -r group
+            # among the rg invocation's OWN arguments (not jq -r / sort -rn in the
+            # same pipeline, not quoted or heredoc text); a lone "-r TEXT" and the
+            # explicit "--replace=" long form are legitimate and PASS.
+            if printf '%s' "$cmd" | ${rgReplaceCheckScript}; then
               gr_gate "bashSafety.blockRgReplace" "🚫 bashSafety: rg called with a bundled -r flag (e.g. -rn/-rln/-nr). WHY: in ripgrep -r is --replace (NOT grep's recursive), so it SILENTLY replaces every match with a literal string and corrupts the search output - the exact identifiers-garbled-to-n trap; ripgrep is already recursive by default. TO PROCEED NOW: drop the -r and use 'rg -n PATTERN' or plain 'rg'; if you truly meant to substitute matches, write it explicitly as 'rg --replace=TEXT'. If this is intended or a false positive, approve this prompt or relaunch claude with CLAUDE_HOOKS_BYPASS=1. TO AVOID IN FUTURE: never pass -r/-rn to rg for recursion. See docs/claude-code-session-guardrails.md."
             fi
             exit 0
