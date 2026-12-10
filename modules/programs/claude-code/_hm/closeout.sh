@@ -12,9 +12,11 @@
 #                      whether it is eligible for `/closesess --from-last`
 #   digest [--current | --from-last | --transcript PATH] [--corrections] [--max N]
 #                      compact view of a transcript: one line per human (U) and
-#                      assistant (A) prose message, newest last, at most N lines
-#                      (default 150). --corrections keeps only human messages
-#                      that look like corrections (same rule as the breadcrumb).
+#                      assistant (A) prose message, oldest first. EVERY U line
+#                      of the whole transcript is kept; N (default 150) caps
+#                      only the A lines (newest kept). --corrections keeps only
+#                      human messages that look like corrections (same rule as
+#                      the breadcrumb), all of them.
 #                      Default source: --current.
 #   memdir             print the resolved memory store directory for this repo
 #   snapshot [MEMDIR]  copy the store's *.md to .session-state/closeout-memsnap/
@@ -142,19 +144,32 @@ case "$cmd" in
     [ -n "$tpath" ] && [ -f "$tpath" ] || die "transcript not found: ${tpath:-<none>}"
     lib="$(tlib)" || exit 2
     printf '# digest of %s (%s bytes)\n' "$tpath" "$(wc -c <"$tpath")"
+    # Human (U) lines are ALWAYS kept, from the whole transcript: in a long
+    # session the real correction is often early, and a tail cap dropped it.
+    # --max bounds only the assistant (A) lines (newest kept); with
+    # --corrections there are no A lines, so every candidate is listed.
     if [ "$only_corr" = 1 ]; then
       jq -rR "$lib"'
         fromjson? // empty
         | (.timestamp // "")[0:16] as $ts
         | human_text | correction_like
-        | "[U \($ts)] " + (gsub("\\s+"; " ") | .[0:400])' "$tpath" 2>/dev/null | tail -n "$max"
+        | "[U \($ts)] " + (gsub("\\s+"; " ") | .[0:400])' "$tpath" 2>/dev/null
     else
       jq -rR "$lib"'
         fromjson? // empty
         | (.timestamp // "")[0:16] as $ts
         | ( (human_text | "[U \($ts)] " + (gsub("\\s+"; " ") | .[0:600])),
             (assistant_text | "[A \($ts)] " + (gsub("\\s+"; " ") | .[0:400])) )' \
-        "$tpath" 2>/dev/null | tail -n "$max"
+        "$tpath" 2>/dev/null \
+        | awk -v max="$max" '
+            { line[NR] = $0; if (substr($0, 1, 3) == "[A ") na++ }
+            END {
+              skip = na - max; seen = 0
+              for (i = 1; i <= NR; i++) {
+                if (substr(line[i], 1, 3) == "[A ") { seen++; if (seen <= skip) continue }
+                print line[i]
+              }
+            }'
     fi
     ;;
 

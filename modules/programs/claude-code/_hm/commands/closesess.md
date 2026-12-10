@@ -73,7 +73,7 @@ Use the compact close-out status block from your instructions (DONE / EVIDENCE o
 - **Verdict**: clear to end here, or what is unfinished and who owns it.
 - **Next steps**: an ordered list, one line each: the task (plan task ID when there is one), who acts (the next session on its own, or the user), and the decision or dependency that blocks it, if any. Include every open follow-up, not only the next task.
 - **Resume**: which worktree to launch in and the exact command (e.g. `cd <worktree> && <wrapper> --next-task`), and whether the next task will run on its own or will stop for a user decision.
-- In a Remote Control or phone session, also send the deliverables (handoff, decision docs, reports) with SendUserFile.
+- Always send the deliverables (HANDOFF.md, decision docs, reports) with SendUserFile, before the report's questions: the user may be on the phone app, where paths and links show nothing.
 
 ## --from-last
 

@@ -59,6 +59,15 @@ Protects the discipline behind our numbered plan files (the ones under `user-pla
 - **Won't mark a task complete without your sign-off** (`planIntegrity.requireSignoffBeforeComplete`). Flipping a task to `TASK:COMPLETE` needs your attestation that the "present it and stop for review" step actually happened. In an interactive session this guardrail asks you to approve the completion in the moment; unattended, or when launched with `CLAUDE_TASK_SIGNOFF=1`, it uses that launch-time variable as the attestation instead. Either way Claude cannot sign off purely on its own - a person either approves the prompt or set the variable at launch. One thing to know: the launch variable is per session, not per task - once set, it green-lights every completion marked in that session.
 - **Won't allow a malformed status change** (`planIntegrity.enforceStatusTransitions`). A task cannot jump straight from `TASK:PENDING` to `TASK:COMPLETE` (it has to pass through `IN_PROGRESS` first), and a completion has to record a date like `(2026-09-14)`. This enforces the shape of a status change, not whether the underlying work is truly finished - that judgment is still yours.
 
+## Delivering docs to wherever you are (`deliverCheck`)
+
+You may be following a session from the Claude phone app, where a file path, a `file://` link or a browser window opened on the PC shows nothing. The only thing that reaches you there is a file the session sends with its SendUserFile tool. The always-loaded instructions say to send every doc you are meant to read, every time, without guessing whether you are remote. These two checks catch the times it forgets. Neither blocks the session for good; each nudges once and then lets go.
+
+- **Before a question** (`deliverCheck.beforeAsk`): if a question to you mentions a local doc that was never sent, the question is turned back once with "send it first, then ask again".
+- **At the end of a turn** (`deliverCheck.atStop`): if the last message points at a local doc that was never sent, the turn is held open once with the same instruction.
+
+A "doc" here is an existing file ending in .md, .html, .svg, .png, .jpg, .gif or .pdf. A file the session only edited (not one you should read) may trigger a nudge; the session can ignore it and finish.
+
 ## Turning a rule off
 
 Each rule above is an individually toggleable option under `programs.claude-code.hooks.<category>.<rule>` in your Home Manager configuration. To disable one rule, set it false, for example:
