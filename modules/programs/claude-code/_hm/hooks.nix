@@ -127,6 +127,13 @@ let
       export INBOX_LIB=${./inbox-lib.sh}
     '' + builtins.readFile ./inbox-hook.sh);
 
+  # Deliver, don't point (cfg.hooks.deliverCheck): catch local docs the user
+  # was pointed at but never sent with SendUserFile.
+  deliverCheckScript = pkgs.writeShellScript "claude-deliver-check"
+    (''
+      export PATH=${makeBinPath [ pkgs.jq pkgs.coreutils pkgs.gnugrep pkgs.gnused ]}:$PATH
+    '' + builtins.readFile ./deliver-check.sh);
+
   # Plan 072 T3 - session capture (see user-plans/072-T2-design.md 3a). Same
   # pattern as resumeHookScript: bash bodies in their own files, the Nix
   # wrapper only prepends PATH and exports store paths.
@@ -935,6 +942,40 @@ in
           PostToolUse hook that, when an edit to a user-plans/*.md file marks a
           progress-table row or task heading TASK:COMPLETE, asks the model to
           refresh HANDOFF.md and note lessons (/closesess).
+        '';
+      };
+    };
+
+    # Deliver, don't point (deliver-check.sh). The user may read from the
+    # phone app, where a path, file:// link or browser window shows nothing:
+    # only SendUserFile reaches them. These hooks catch a doc the session
+    # pointed at but never sent. Silent when nothing is missing.
+    deliverCheck = {
+      enable = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Enable the deliver-check hooks. A "doc" is an existing local file
+          ending .md/.html/.htm/.svg/.png/.jpg/.jpeg/.gif/.pdf named by an
+          absolute path or file:// URI (not under /nix/store); "sent" means a
+          SendUserFile call anywhere in the session listed it.
+        '';
+      };
+      beforeAsk = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          PreToolUse hook on AskUserQuestion: deny the question ONCE when it
+          refers to an unsent doc, telling the model to send it first and ask
+          again. The same question is never denied twice.
+        '';
+      };
+      atStop = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Stop hook: block the end of a turn ONCE when the final message
+          points at an unsent doc. Never blocks when stop_hook_active is set.
         '';
       };
     };
@@ -1928,6 +1969,26 @@ in
             timeout = 5;
           });
         };
+
+      # Deliver, don't point: a local doc the user was pointed at but never
+      # sent with SendUserFile is invisible on the phone app. AskUserQuestion
+      # is denied once per question; Stop blocks once (stop_hook_active).
+      deliverCheckHooks =
+        let dc = cfg.hooks.deliverCheck;
+        in lib.optionalAttrs dc.enable {
+          PreToolUse = lib.optional dc.beforeAsk (mkHook {
+            matcher = "AskUserQuestion";
+            command = "${deliverCheckScript} ask";
+            continueOnError = true;
+            timeout = 5;
+          });
+          Stop = lib.optional dc.atStop (mkHook {
+            matcher = "";
+            command = "${deliverCheckScript} stop";
+            continueOnError = true;
+            timeout = 5;
+          });
+        };
     in
     mergeHookSets [
       # Base scaffold — every known event present so cleanHooks/hasHooks can
@@ -1947,6 +2008,7 @@ in
       tmuxStatusHooks
       memoryCurationHooks
       inboxBusHooks
+      deliverCheckHooks
       # Plan 046 T5 — user-defined custom hooks. Freeform attrs keyed by event
       # name; concatenated alongside the categorized hooks so users can express
       # arbitrary entry types (http, mcp_tool, prompt, agent) and per-entry
