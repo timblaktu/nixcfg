@@ -25,6 +25,46 @@
 set -u
 
 mode="${1:-}"
+
+# Phase 2 (autoPark.autoClear, opt-in): a detached job started when the session
+# parks. `autopark-hook autoclear <pane> <session_id> <root> <transcript> <secs>`
+# waits, then re-checks EVERY guard and only then types /clear and /next-task
+# into its own pane. Any failed guard = do nothing (the PARKED marker stays).
+if [ "$mode" = autoclear ]; then
+  pane="$2" sid="$3" root="$4" tp="$5" secs="$6"
+  log="${XDG_RUNTIME_DIR:-/tmp}/claude-autopark/autoclear.log"
+  say() { printf '%s %s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$sid" "$pane" "$*" >>"$log" 2>/dev/null; }
+  t="$(command -v tmux 2>/dev/null)" || { say "SKIP no tmux"; exit 0; }
+  parked_file="$root/.session-state/parked"
+  sig() { stat -c '%s:%Y' -- "$tp" 2>/dev/null; }
+  before="$(sig)"
+  sleep "$secs"
+  # Guard 1: still parked, by this session.
+  [ "$(jq -r '.session_id // empty' "$parked_file" 2>/dev/null)" = "$sid" ] || { say "SKIP not parked any more"; exit 0; }
+  # Guard 2: nobody is looking at the pane (active pane of the active window of an attached session).
+  [ "$("$t" display -p -t "$pane" '#{pane_active}#{window_active}#{session_attached}' 2>/dev/null)" != 111 ] || { say "SKIP pane is in view"; exit 0; }
+  # Guard 3: the session did nothing since parking.
+  [ "$(sig)" = "$before" ] || { say "SKIP transcript changed"; exit 0; }
+  # Guard 4: empty input box and no dialog. Claude Code draws the input as a
+  # line starting with U+276F between two rules; a dialog replaces it.
+  idle_input() {
+    screen="$("$t" capture-pane -p -t "$pane" 2>/dev/null | tail -n 25)" || return 1
+    case "$screen" in *"Do you want"* | *"❯ 1."*) return 1 ;; esac
+    printf '%s\n' "$screen" | sed 's/\xc2\xa0/ /g' | grep -qx '❯ *'
+  }
+  idle_input || { say "SKIP input not empty or a prompt is showing"; exit 0; }
+  "$t" send-keys -t "$pane" -l '/clear' && "$t" send-keys -t "$pane" Enter || { say "FAIL send /clear"; exit 0; }
+  # Wait for SessionStart(clear) to remove the parked file, then resume.
+  i=0
+  while [ -f "$parked_file" ] && [ "$i" -lt 60 ]; do sleep 1; i=$((i + 1)); done
+  [ ! -f "$parked_file" ] || { say "STOP /clear sent but parked file remained"; exit 0; }
+  sleep 2
+  idle_input || { say "STOP after /clear: input not idle"; exit 0; }
+  "$t" send-keys -t "$pane" -l '/next-task' && "$t" send-keys -t "$pane" Enter || { say "FAIL send /next-task"; exit 0; }
+  say "OK sent /clear + /next-task"
+  exit 0
+fi
+
 input="$(cat)"
 field() { printf '%s' "$input" | jq -r --arg k "$1" '.[$k] // empty' 2>/dev/null; }
 
@@ -81,6 +121,11 @@ case "$mode" in
             '{worktree: $w, session_id: $s, context_tokens: $c, threshold: $t, parked_at: $at}' >"$tmp" &&
             mv -f -- "$tmp" "$parked_file"
           marker parked
+          # Phase 2 (opt-in): schedule this pane's own guarded /clear + /next-task.
+          if [ "${AUTOPARK_AUTOCLEAR_SECS:-0}" -gt 0 ] && [ -n "${TMUX_PANE:-}" ]; then
+            setsid -f "$0" autoclear "$TMUX_PANE" "$sid" "$root" "$(field transcript_path)" \
+              "$AUTOPARK_AUTOCLEAR_SECS" </dev/null >/dev/null 2>&1 || true
+          fi
           ;;
       esac
       exit 0

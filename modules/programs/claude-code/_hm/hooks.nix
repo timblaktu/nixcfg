@@ -229,8 +229,9 @@ let
   # shared tmux-cmd-state writer, only when the tmux status integration is on.
   autoparkHookScript = pkgs.writeShellScript "claude-autopark-hook"
     (''
-      export PATH=${makeBinPath [ pkgs.jq pkgs.coreutils ]}:$PATH
+      export PATH=${makeBinPath [ pkgs.jq pkgs.coreutils pkgs.util-linux pkgs.gnused pkgs.gnugrep ]}:$PATH
       export AUTOPARK_THRESHOLD=${toString cfg.autoPark.thresholdTokens}
+      export AUTOPARK_AUTOCLEAR_SECS=${toString (if cfg.autoPark.autoClear.enable then cfg.autoPark.autoClear.idleMinutes * 60 else 0)}
       export AUTOPARK_TMUX_STATE=${lib.optionalString cfg.tmuxStatus.enable "${tmuxCmdState.mkHelper { }}/bin/tmux-cmd-state"}
     '' + builtins.readFile ./autopark-hook.sh);
 
@@ -1224,6 +1225,27 @@ in
         assistant turn) at which a session is asked to park. A fresh session
         starts around 100k-125k.
       '';
+    };
+    autoClear = {
+      enable = mkOption {
+        type = types.bool;
+        default = false;
+        description = ''
+          After a session parks, resume it without the owner: the session's own
+          Stop hook starts a detached job for its own tmux pane. After
+          `idleMinutes` the job checks that the session is still parked, the pane
+          is not in view, the transcript has not changed, the input box is empty
+          and no dialog is showing; only then it types /clear and, once the new
+          session has started, /next-task. Any failed check leaves the PARKED
+          marker for the owner. It never exits, relaunches or resumes a session.
+          Log: $XDG_RUNTIME_DIR/claude-autopark/autoclear.log.
+        '';
+      };
+      idleMinutes = mkOption {
+        type = types.ints.positive;
+        default = 10;
+        description = "Minutes a parked session must sit untouched before auto-clear acts.";
+      };
     };
   };
 
