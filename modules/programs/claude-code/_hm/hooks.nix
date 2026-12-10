@@ -224,6 +224,16 @@ let
   memorySessionStartScript = pkgs.writeShellScript "claude-memory-sessionstart"
     (memoryCurationEnv + builtins.readFile ./memory-sessionstart.sh);
 
+  # Auto-park (cfg.autoPark): Stop asks a large session to close out and park
+  # (once); SessionStart clears the parked state. The marker goes through the one
+  # shared tmux-cmd-state writer, only when the tmux status integration is on.
+  autoparkHookScript = pkgs.writeShellScript "claude-autopark-hook"
+    (''
+      export PATH=${makeBinPath [ pkgs.jq pkgs.coreutils ]}:$PATH
+      export AUTOPARK_THRESHOLD=${toString cfg.autoPark.thresholdTokens}
+      export AUTOPARK_TMUX_STATE=${lib.optionalString cfg.tmuxStatus.enable "${tmuxCmdState.mkHelper { }}/bin/tmux-cmd-state"}
+    '' + builtins.readFile ./autopark-hook.sh);
+
   # Plan 046 T11 — RTK-Tokensave PreToolUse Bash hook (graceful pass-through).
   # RTK (`rtk hook claude`) reads the Bash tool-call JSON on stdin and emits a
   # filtered/rewritten version on stdout, cutting tokens before output reaches
@@ -1187,6 +1197,36 @@ in
   # programs.tmux.commandStatus.sources.claude-code. Replaces the former
   # programs.claude-code.hooks.tmuxStatus.enable (which hard-coded the three
   # event->state mappings inline).
+  # Auto-park: a session whose context passes the threshold closes out and parks.
+  options.programs.claude-code.autoPark = {
+    enable = mkOption {
+      type = types.bool;
+      default = true;
+      description = ''
+        Park a session when its context grows past `thresholdTokens`: at the end
+        of the first turn over the threshold, a Stop hook asks Claude (once) to
+        finish or checkpoint the current step, run /closesess and end its reply
+        with "PARKED - owner: /clear then /next-task". When that reply arrives,
+        the session writes `.session-state/parked` (JSON: worktree, session_id,
+        context_tokens, threshold, parked_at; fields are only ever added) and its
+        tmux pane shows the blue `parked` marker until /clear. Then /clear +
+        /next-task resume it from its handoff. Nothing is compacted and the
+        process never exits. Every turn re-sends the whole context, so frequent
+        parking is the intended behaviour: lower the threshold freely, and do not
+        add logic that delays parking.
+      '';
+    };
+    thresholdTokens = mkOption {
+      type = types.ints.positive;
+      default = 200000;
+      description = ''
+        Context size (input + cache read + cache creation tokens of the last
+        assistant turn) at which a session is asked to park. A fresh session
+        starts around 100k-125k.
+      '';
+    };
+  };
+
   options.programs.claude-code.tmuxStatus = {
     enable = mkOption {
       type = types.bool;
@@ -1779,6 +1819,27 @@ in
       # plan's next task is re-surfaced on a fresh session, after /clear (the
       # common reset; plan 072 TC15), and after a long session scrolls/compacts
       # the once-injected context away.
+      # Auto-park. Stop: ask once / record parking. SessionStart startup|clear:
+      # drop the parked state (resume/compact keep it).
+      autoparkHooks = lib.optionalAttrs cfg.autoPark.enable {
+        Stop = [
+          (mkHook {
+            matcher = "";
+            command = "${autoparkHookScript} stop";
+            continueOnError = true;
+            timeout = 10;
+          })
+        ];
+        SessionStart = [
+          (mkHook {
+            matcher = "startup|clear";
+            command = "${autoparkHookScript} start";
+            continueOnError = true;
+            timeout = 5;
+          })
+        ];
+      };
+
       resumeHooks = lib.optionalAttrs cfg.hooks.resume.enable {
         SessionStart = [
           (mkHook {
@@ -1943,6 +2004,7 @@ in
       resumeHooks
       sessionCaptureHooks
       diskWarnHooks
+      autoparkHooks
       rtkHooks
       tmuxStatusHooks
       memoryCurationHooks
