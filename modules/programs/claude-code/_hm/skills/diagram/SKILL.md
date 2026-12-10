@@ -5,10 +5,16 @@ description: Create, edit, and convert diagrams. Auto-selects format - Mermaid f
 
 # Diagram Creation and Editing Skill
 
-**Version**: 1.19.0
-**Last Updated**: 2026-10-28
+**Version**: 1.20.0
+**Last Updated**: 2026-12-10
 
 ## Changelog
+
+### v1.20.0 (2026-12-10)
+- **Firefox dropped from the review workflow.** The user reviews `.md` in EDGE only (Work
+  profile, Markdown Viewer extension), opened with `edge-focus <abs-path>`. That extension's
+  mermaid engine version is NOT verified, so the Section 2 decision rule now treats the Edge
+  viewer as unknown-engine (static SVG, or check the render) until proven current.
 
 ### v1.19.0 (2026-10-28)
 - **Section 29: new principle "Edge labels need a clear channel (never overlap a flanking
@@ -29,12 +35,12 @@ description: Create, edit, and convert diagrams. Auto-selects format - Mermaid f
 - **Section 2 DECISION RULE reframed around the mermaid ENGINE version, not "GitLab-only".**
   The whole multi-line-breaks saga was one OLD bundled engine (simov's 10.8.0 + Panzoom/CSS).
   Inline mermaid renders multi-line fine on CURRENT-engine surfaces: GitLab, GitHub, VS Code
-  1.121+ (native), and Firefox + the `xicilion`/docu.md Markdown Viewer (mermaid 11.x) - plain
+  1.121+ (native), and the `xicilion`/docu.md Markdown Viewer (mermaid 11.x) - plain
   `<br/>`, bold/italic, real labels, NO hacks. Static SVG is for OLD-engine/unknown/mixed
   viewers and genuinely complex diagrams. The `htmlLabels:false` + markdown-string "house
   style" is now explicitly LEGACY (only for old-engine viewers). Also recorded that VS Code
   1.121+ ships mermaid natively (bierner's extension deprecated into core) and docu.md
-  (xicilion) is the recommended Firefox viewer (mermaid 11.12.2); simov's is frozen on 10.8.0.
+  (xicilion) ships mermaid 11.12.2; simov's is frozen on 10.8.0.
 
 ### v1.17.0 (2026-10-18)
 - **Section 2: new subsection "Making inline mermaid render in LOCAL markdown viewers"** -
@@ -352,10 +358,11 @@ that honours `<br/>` to represent a viewer that may not.)
 will open the doc runs a CURRENT mermaid (11.x). Inline ```mermaid renders multi-line fine on
 current-engine surfaces; it breaks ONLY on viewers that bundle an OLD mermaid.
 - **All viewers are current-engine** - GitLab, GitHub, VS Code 1.121+ (native mermaid), and
-  Firefox + the `xicilion` / docu.md "Markdown Viewer" extension (mermaid 11.x) -> inline
+  the `xicilion` / docu.md "Markdown Viewer" extension (mermaid 11.x) -> inline
   ```mermaid is fine: **plain `<br/>` multi-line, bold/italic, real labels all work, no hacks**
-  (see "Inline mermaid" below). This is now the common case for this user (they review `.md`
-  in Firefox+docu.md, and ship to GitLab).
+  (see "Inline mermaid" below). NOTE: this user reviews local `.md` in EDGE (Work profile,
+  Markdown Viewer extension, opened with `edge-focus`); its mermaid engine version is not
+  verified, so for a doc reviewed there, check the render or treat it as the unknown case below.
 - **Any viewer bundles an OLD mermaid, OR the audience is unknown/mixed** - e.g. the `simov`
   markdown-viewer extension (frozen on mermaid 10.8.0, which collapses multi-line labels), or
   you are simply NOT SURE -> **ship a committed static vector SVG** `![alt](x.svg)`. A static
