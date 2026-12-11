@@ -1219,7 +1219,7 @@ in
     };
     thresholdTokens = mkOption {
       type = types.ints.positive;
-      default = 200000;
+      default = 150000;
       description = ''
         Context size (input + cache read + cache creation tokens of the last
         assistant turn) at which a session is asked to park. A fresh session
