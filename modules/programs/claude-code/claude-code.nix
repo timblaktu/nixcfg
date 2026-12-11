@@ -909,6 +909,22 @@
             '';
           };
 
+          disableClaudeAiConnectors = mkOption {
+            type = types.nullOr types.bool;
+            default = true;
+            description = ''
+              settings.json `disableClaudeAiConnectors`. The claude.ai connectors
+              (Gmail, Calendar, Drive, Docs, ...) attached to the signed-in
+              account load into every session's startup context (~3-5k tokens)
+              whether or not the project uses them. Defaults to true: off
+              everywhere. Upstream treats this as a restrictive key ("true from
+              any scope" wins), so a project-level `false` is not expected to
+              re-enable them; to use connectors, set this to null (then
+              `/mcp` toggles single connectors per project).
+              Null = omit (upstream default: connectors on).
+            '';
+          };
+
           # Plan 046 T7 — keybindings.json deployment. Freeform JSON written to
           # each enabled account's `$CLAUDE_CONFIG_DIR/keybindings.json`. Structure
           # (verified, code.claude.com/docs/en/keybindings): an object with a
@@ -1524,7 +1540,8 @@
                       autoUpdatesChannel minimumVersion
                       requiredMinimumVersion requiredMaximumVersion;
                     inherit (cfg.ux) outputStyle effortLevel editorMode;
-                    inherit (cfg) attribution includeCoAuthoredBy idleCompaction;
+                    inherit (cfg) attribution includeCoAuthoredBy idleCompaction
+                      disableClaudeAiConnectors;
                   };
                 in
                 {
