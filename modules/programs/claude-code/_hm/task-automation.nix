@@ -108,6 +108,11 @@ let
     range of every heading. Work from that. When you need anything else (an elided banner tail, a
     COMPLETE task's detail, a cut row), Read just those lines with offset/limit from the OUTLINE.
     Before editing the plan, Read the lines you will change (offset/limit) - never the whole file.
+    LEAN PLAN SHAPE (keep it when you edit): a table row = ID, short title, type, deps, status
+    (<= 400 chars; progress notes go in the task block); the banner = current state only, revised
+    in place (<= 4 KB), never a prepended session journal; an open task block = current state +
+    DoD + remaining (<= 6 KB); history goes to <plan>-archive.md (`claude-closeout archive`).
+    A PreToolUse hook WARNs when an edit makes the shape worse.
 
     PLAN SELECTION (when no plan file argument is provided):
     FIRST, the explicit per-worktree pointer (highest precedence):

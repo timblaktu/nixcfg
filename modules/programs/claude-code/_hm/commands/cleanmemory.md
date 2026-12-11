@@ -23,6 +23,7 @@ Run the read-only `/memcheck` health report (or inline its checks) to get a meas
 This is the core "prune MEMORY.md" work. Do it in order; do not jump to compression.
 
 - **2a. DROP stale index lines.** Remove or demote pointers to completed/landed/merged/superseded work, resolved one-offs whose reusable lesson already lives in another entry, and any per-plan status. The topic file persists for on-demand recall even after you de-index it.
+- **2a-bis. DEMOTE what does not need to load at startup.** An entry that is right but only matters in one area (a repo subsystem, a tool, a host) moves to an on-demand home: its topic file stays and is linked from a related entry, or the content moves to a path-scoped `.claude/rules/<topic>.md` (with `paths:`) or a skill. Its index line goes away or becomes a short trigger. Never word-trim lines to fit the budget; move whole entries.
 - **2b. MERGE near-duplicates.** Fold duplicate or near-duplicate bullets into one. Group closely related pointers onto a single line.
 - **2c. Compress only what remains.** For still-long ACTIVE entries, move detail into that entry's topic file and leave a one-line pointer that preserves its identity. Never shorten a load-bearing entry just to save bytes.
 

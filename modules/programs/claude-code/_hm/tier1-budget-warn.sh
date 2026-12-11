@@ -11,6 +11,10 @@
 # An edit that shrinks the file, or adds `paths:` to a rule (making it Tier 2),
 # is always silent.
 #
+# Plan files (*/user-plans/NNN-*.md, never *-archive.md): WARN when the edit
+# raises plan-archive.sh's shape excess (bytes over the row / banner / open
+# task block budgets), whatever the file size (plan 072 T14 step 4).
+#
 # Output: PreToolUse JSON with additionalContext (the tool call proceeds), or
 # nothing. Any internal failure exits 0 silently. CLAUDE_HOOKS_BYPASS = silent.
 set -u
@@ -26,7 +30,16 @@ case "$fp" in
   *.md) ;;
   *) exit 0 ;;
 esac
-group="$(bash "$memcheck" --tier1-group "$fp" 2>/dev/null)" || exit 0
+# Plan files (user-plans/NNN-*.md, not their -archive.md) get the lean-shape
+# check instead of a Tier 1 group (plan 072 T14 step 4).
+group=""
+case "$fp" in
+  *-archive.md) ;;
+  */user-plans/[0-9]*.md) group=plan ;;
+esac
+if [ "$group" != plan ]; then
+  group="$(bash "$memcheck" --tier1-group "$fp" 2>/dev/null)" || exit 0
+fi
 # A rule file that does not exist yet has no frontmatter to test: classify it
 # on the new content below.
 case "$fp" in */.claude/rules/*.md) group=rules ;; esac
@@ -53,6 +66,18 @@ printf '%s' "$input" | jq -j --rawfile cur "$cur" '
     else reduce ($i.edits // [])[] as $e ($cur;
            rep(.; $e.old_string // ""; $e.new_string // ""; ($e.replace_all // false)))
     end' > "$new" 2>/dev/null || exit 0
+
+if [ "$group" = plan ]; then
+  pa="${PLAN_ARCHIVE:-$(dirname -- "$0")/plan-archive.sh}"
+  [ -r "$pa" ] || exit 0
+  ox="$(bash "$pa" shape "$cur" --excess 2>/dev/null)" || exit 0
+  nx="$(bash "$pa" shape "$new" --excess 2>/dev/null)" || exit 0
+  [ -n "$nx" ] && [ "${nx:-0}" -gt "${ox:-0}" ] || exit 0
+  items="$(bash "$pa" shape "$new" 2>/dev/null | sed 's/^SHAPE: //' | head -n 5 | paste -sd ';' -)"
+  msg="WARN planShape: this edit makes ${fp##*/} less lean (bytes over the shape budgets $ox -> $nx). Lean shape: table row = ID, short title, type, deps, status (<= ${PLAN_ROW_CHARS:-400} chars; progress notes go in the task block); banner = current state only, revised in place (<= ${PLAN_BANNER_KB:-4} KB); open task block = current state + DoD + remaining (<= ${PLAN_TASK_BLOCK_KB:-6} KB); history goes to the plan archive (claude-closeout archive). Proceeding is fine; /closesess reshapes. Now: $items"
+  jq -n --arg ctx "$msg" '{hookSpecificOutput:{hookEventName:"PreToolUse",additionalContext:$ctx}}'
+  exit 0
+fi
 
 old_b=$(wc -c < "$cur" | tr -d ' ')
 new_b=$(wc -c < "$new" | tr -d ' ')

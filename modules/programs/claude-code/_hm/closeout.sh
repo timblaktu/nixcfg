@@ -29,7 +29,15 @@
 #                      bounded extract of a plan (banner, table, open task
 #                      blocks, outline with line ranges); PLAN defaults to the
 #                      .session-state/active-plan pointer. Used by /next-task.
-#   mark               record that /closesess completed in THIS session
+#   archive [PLAN] [--dry-run]
+#                      move finished task blocks and old banner journal entries
+#                      to the sibling <plan>-archive.md (stubs stay); never
+#                      rewrites text or table rows. Used by /closesess.
+#   shape [PLAN] [--excess]
+#                      report where the plan breaks the lean shape (long open
+#                      rows, big banner / open task blocks, finished blocks
+#                      still inline); exit 1 when anything is reported
+#   mark              record that /closesess completed in THIS session
 #                      (first line of .session-state/closesess-ran = session id)
 #   mark --from-last   record that the previous session was reflected on
 #                      (stamps reflected_by/reflected_at into last-session.json
@@ -40,7 +48,8 @@
 # CONTINUITY_CHECK, SESSION_RUBRIC, TRANSCRIPT_LIB and MEMCHECK_SH.
 #
 # Read-only except: snapshot (writes the snapshot dir), mark (writes the marker
-# or stamps the breadcrumb). Never edits memory, plans or HANDOFF.md.
+# or stamps the breadcrumb), archive (moves whole blocks from the plan into its
+# archive file). Never edits memory or HANDOFF.md.
 set -u
 export LC_ALL=C.UTF-8 2>/dev/null || true
 
@@ -250,6 +259,17 @@ case "$cmd" in
     fi
     case "$p" in /*) ;; *) [ -r "$p" ] || p="$proj/$p" ;; esac
     exec bash "${PLAN_HEAD:-$here/plan-head.sh}" "$p" "${2:-40000}"
+    ;;
+
+  archive | shape)
+    p=""; flag=""
+    for a in "$@"; do case "$a" in --*) flag="$a" ;; *) p="$a" ;; esac; done
+    if [ -z "$p" ]; then
+      [ -s "$state_dir/active-plan" ] || die "no plan given and no $state_dir/active-plan pointer"
+      p="$(head -n1 "$state_dir/active-plan")"
+    fi
+    case "$p" in /*) ;; *) [ -r "$p" ] || p="$proj/$p" ;; esac
+    exec bash "${PLAN_ARCHIVE:-$here/plan-archive.sh}" "$cmd" "$p" ${flag:+"$flag"}
     ;;
 
   mark)
