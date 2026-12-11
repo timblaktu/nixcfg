@@ -13,6 +13,25 @@
 #                                              status for ONE topic file (SLUG.md)
 #   memcheck.sh [opts] --classify-index FILE   TSV per index line:
 #                                              lineno<TAB>chars<TAB>plan(0|1)<TAB>long(0|1)<TAB>text
+#   memcheck.sh [--json] --startup [CWD]       startup-context budget report for a
+#                                              session started in CWD (default $PWD):
+#                                              every always-loaded (Tier 1) file with
+#                                              bytes, ~tokens and its group budget, plus
+#                                              the on-demand HANDOFF.md and plan head
+#   memcheck.sh --tier1-group FILE             print the Tier 1 group FILE belongs to
+#                                              (global|project|rules|memory) or nothing
+#                                              (path + frontmatter test only)
+# Startup groups (always loaded) and budgets in KB = 1024 bytes:
+#   global   $CLAUDE_CONFIG_DIR/CLAUDE.md                   MEMCHECK_BUDGET_GLOBAL_KB  (14)
+#   project  CLAUDE.md, .claude/CLAUDE.md, CLAUDE.local.md  MEMCHECK_BUDGET_PROJECT_KB (10)
+#            in CWD and every ancestor directory
+#   rules    .claude/rules/**/*.md WITHOUT a `paths:`        MEMCHECK_BUDGET_RULES_KB   (4)
+#            frontmatter key (user + project rules)
+#   memory   the repo's memory MEMORY.md                     MEMCHECK_BUDGET_MEMORY_KB  (10)
+#   total    sum of the four groups                          MEMCHECK_BUDGET_TOTAL_KB   (34)
+# On demand (reported, not part of the total): handoff = .session-state/HANDOFF.md
+# (MEMCHECK_BUDGET_HANDOFF_KB, 8), plan = the .session-state/active-plan file (no budget).
+# ~tokens = bytes / 2.35 (measured with /context on CLAUDE.md-style markdown).
 # Options:
 #   --max-bytes N   index byte budget        (env MEMCHECK_MAX_BYTES, default 20480)
 #   --max-lines N   index line budget        (env MEMCHECK_MAX_LINES, default 150)
@@ -45,6 +64,8 @@ json=0
 topic=""
 classify=""
 dir=""
+startup=0
+t1group=""
 
 # Print the header comment block (works with or without the Nix PATH prefix).
 usage() { gawk '/^set -u/ { exit } /^# / || /^#$/ { sub(/^# ?/, ""); print }' "$0" >&2; exit 1; }
@@ -58,6 +79,8 @@ while [ $# -gt 0 ]; do
     --top) top="$2"; shift ;;
     --topic) topic="${2%.md}"; shift ;;
     --classify-index) classify="$2"; shift ;;
+    --startup) startup=1 ;;
+    --tier1-group) t1group="$2"; shift ;;
     -h | --help) usage ;;
     --) shift; dir="${1:-}"; break ;;
     -*) printf 'memcheck: unknown option %s\n' "$1" >&2; usage ;;
@@ -65,6 +88,121 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+
+# --- startup-context budget (plan 072 T14) ---------------------------------
+# A rules file is Tier 2 (loaded on matching file access) when its leading
+# YAML frontmatter has a `paths:` key; otherwise it loads at startup.
+rule_is_scoped() {
+  gawk 'NR == 1 { if ($0 !~ /^---[ \t]*\r?$/) exit 1; next }
+        /^---[ \t]*\r?$/ { exit 1 }
+        /^paths[ \t]*:/ { found = 1; exit 0 }
+        END { exit found ? 0 : 1 }' "$1" 2>/dev/null
+}
+# Tier 1 group of a path (no size check). The global group matches both the
+# generated $CLAUDE_CONFIG_DIR/CLAUDE.md and the template it is built from.
+tier1_group() {
+  local f="$1"
+  case "$f" in
+    */claude-code-user-memory-template.md) printf 'global\n'; return ;;
+    */projects/*/memory/MEMORY.md | */shared-memory/*/MEMORY.md) printf 'memory\n'; return ;;
+    */.claude/rules/*.md)
+      if [ -f "$f" ] && rule_is_scoped "$f"; then return; fi
+      printf 'rules\n'; return ;;
+  esac
+  local cfg="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+  [ "$f" = "$cfg/CLAUDE.md" ] && { printf 'global\n'; return; }
+  case "${f##*/}" in
+    CLAUDE.md | CLAUDE.local.md) printf 'project\n' ;;
+  esac
+}
+if [ -n "$t1group" ]; then
+  tier1_group "$t1group"
+  exit 0
+fi
+
+fsize() { wc -c < "$1" 2>/dev/null | tr -d ' '; }
+
+startup_report() {
+  local cwd="${dir:-$PWD}" cfg="${CLAUDE_CONFIG_DIR:-$HOME/.claude}" rows="" d f top common key store seen=""
+  cwd="$(cd "$cwd" 2>/dev/null && pwd -P)" || cwd="$PWD"
+  add() { # group path
+    local real; real="$(readlink -f -- "$2" 2>/dev/null || printf '%s' "$2")"
+    case " $seen " in *" $real "*) return ;; esac
+    seen="$seen $real"
+    rows="${rows}$1	$(fsize "$2")	$2
+"
+  }
+  [ -f "$cfg/CLAUDE.md" ] && add global "$cfg/CLAUDE.md"
+  shopt -s globstar nullglob
+  for f in "$cfg"/rules/**/*.md; do rule_is_scoped "$f" || add rules "$f"; done
+  d="$cwd"
+  while :; do
+    for f in "$d/CLAUDE.md" "$d/.claude/CLAUDE.md" "$d/CLAUDE.local.md"; do
+      [ -f "$f" ] && add project "$f"
+    done
+    for f in "$d"/.claude/rules/**/*.md; do rule_is_scoped "$f" || add rules "$f"; done
+    [ "$d" = / ] && break
+    d="$(dirname -- "$d")"
+  done
+  shopt -u globstar nullglob
+  if common="$(git -C "$cwd" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; then
+    key="$(dirname -- "$common" | tr '/' '-')"
+    top="$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null)" || top="$cwd"
+  else
+    key="$(printf '%s' "$cwd" | tr '/' '-')"; top="$cwd"
+  fi
+  store="${MEMCHECK_STORE:-$cfg/projects/$key/memory}"
+  [ -f "$store/MEMORY.md" ] && add memory "$store/MEMORY.md"
+  [ -f "$top/.session-state/HANDOFF.md" ] && add handoff "$top/.session-state/HANDOFF.md"
+  if [ -s "$top/.session-state/active-plan" ]; then
+    f="$(head -n 1 "$top/.session-state/active-plan")"
+    case "$f" in /*) ;; *) f="$top/$f" ;; esac
+    [ -f "$f" ] && add plan "$f"
+  fi
+  printf '%s' "$rows" | jq -R -s \
+    --arg cwd "$cwd" \
+    --argjson g "${MEMCHECK_BUDGET_GLOBAL_KB:-14}" --argjson p "${MEMCHECK_BUDGET_PROJECT_KB:-10}" \
+    --argjson r "${MEMCHECK_BUDGET_RULES_KB:-4}" --argjson m "${MEMCHECK_BUDGET_MEMORY_KB:-10}" \
+    --argjson t "${MEMCHECK_BUDGET_TOTAL_KB:-34}" --argjson h "${MEMCHECK_BUDGET_HANDOFF_KB:-8}" '
+    def tok: (. / 2.35 | floor);
+    ([split("\n")[] | select(length > 0) | split("\t")
+      | {group: .[0], bytes: (.[1] | tonumber? // 0), path: .[2]}]) as $files
+    | {global: $g, project: $p, rules: $r, memory: $m, handoff: $h} as $kb
+    | [ "global", "project", "rules", "memory", "handoff", "plan" ] as $order
+    | ($order | map(. as $k
+        | ([$files[] | select(.group == $k) | .bytes] | add // 0) as $b
+        | {key: $k,
+           value: {bytes: $b, tokens: ($b | tok),
+                   budget: (if $kb[$k] then $kb[$k] * 1024 else null end),
+                   over: (if $kb[$k] then $b > $kb[$k] * 1024 else false end)}})
+        | from_entries) as $groups
+    | ([$groups.global, $groups.project, $groups.rules, $groups.memory] | map(.bytes) | add) as $tb
+    | {cwd: $cwd, files: $files, groups: $groups,
+       total: {bytes: $tb, tokens: ($tb | tok), budget: ($t * 1024), over: ($tb > $t * 1024)}}'
+}
+
+if [ "$startup" -eq 1 ]; then
+  res="$(startup_report)" || exit 1
+  if [ "$json" -eq 1 ]; then printf '%s\n' "$res"; exit 0; fi
+  printf '%s' "$res" | jq -r '
+    def kb: (. / 1024 * 10 | floor) / 10 | tostring + " KB";
+    def row($k; $g): "  \($k | . + "         " | .[0:9]) \($g.bytes | kb) (~\($g.tokens) tok)"
+      + (if $g.budget then " / \($g.budget | kb) budget" + (if $g.over then "  OVER" else "" end) else "" end);
+    "Startup context for \(.cwd)",
+    "",
+    "Always loaded (Tier 1):",
+    row("global"; .groups.global), row("project"; .groups.project),
+    row("rules"; .groups.rules), row("memory"; .groups.memory),
+    "  TOTAL     \(.total.bytes | kb) (~\(.total.tokens) tok) / \(.total.budget | kb) budget"
+      + (if .total.over then "  OVER" else "" end),
+    "",
+    "Read on demand:",
+    row("handoff"; .groups.handoff), row("plan"; .groups.plan),
+    "",
+    "Files:",
+    (.files[] | "  \(.group | . + "         " | .[0:9]) \(.bytes | kb)  \(.path)")'
+  exit 0
+fi
 
 # --- shared awk library: line classification + tokenizer -------------------
 # Kept in one string so --classify-index and the store scan use identical rules.
