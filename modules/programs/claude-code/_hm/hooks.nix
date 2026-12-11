@@ -114,8 +114,93 @@ let
   # verbatim (it is NOT re-scanned for Nix interpolation).
   resumeHookScript = pkgs.writeShellScript "claude-resume-hook"
     (''
-      export PATH=${makeBinPath [ pkgs.jq pkgs.fd pkgs.coreutils pkgs.gawk pkgs.gnugrep ]}:$PATH
+      export PATH=${makeBinPath [ pkgs.bash pkgs.jq pkgs.fd pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.git pkgs.findutils ]}:$PATH
+      export CONTINUITY_CHECK=${continuityCheckScript}
+      export INBOX_LIB=${./inbox-lib.sh}
     '' + builtins.readFile ./resume-hook.sh);
+
+  # Plan 072 T7 - mid-session inbox notice (Stop + UserPromptSubmit). Shares
+  # inbox-lib.sh with resume-hook part I, so the scan exists once.
+  inboxHookScript = pkgs.writeShellScript "claude-inbox-hook"
+    (''
+      export PATH=${makeBinPath [ pkgs.jq pkgs.fd pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.gnused pkgs.findutils ]}:$PATH
+      export INBOX_LIB=${./inbox-lib.sh}
+    '' + builtins.readFile ./inbox-hook.sh);
+
+  # Deliver, don't point (cfg.hooks.deliverCheck): catch local docs the user
+  # was pointed at but never sent with SendUserFile.
+  deliverCheckScript = pkgs.writeShellScript "claude-deliver-check"
+    (''
+      export PATH=${makeBinPath [ pkgs.jq pkgs.coreutils pkgs.gnugrep pkgs.gnused ]}:$PATH
+    '' + builtins.readFile ./deliver-check.sh);
+
+  # bashSafety.blockRgReplace: is there an rg call with a bundled -r group?
+  # Scoped to rg's own arguments (see rg-replace-check.sh).
+  rgReplaceCheckScript = pkgs.writeShellScript "claude-rg-replace-check"
+    (''
+      export PATH=${makeBinPath [ pkgs.gawk pkgs.gnused ]}:$PATH
+    '' + builtins.readFile ./rg-replace-check.sh);
+
+  # Plan 072 T3 - session capture (see user-plans/072-T2-design.md 3a). Same
+  # pattern as resumeHookScript: bash bodies in their own files, the Nix
+  # wrapper only prepends PATH and exports store paths.
+  # continuity-check.sh is also a standalone command (/closesess calls it).
+  continuityCheckScript = pkgs.writeShellScript "claude-continuity-check"
+    (''
+      export PATH=${makeBinPath [ pkgs.git pkgs.coreutils pkgs.gawk pkgs.gnused ]}:$PATH
+    '' + planShapeEnv + builtins.readFile ./continuity-check.sh);
+  # Plan 072 T14 step 4 - lean plan shape. plan-archive.sh moves history out
+  # of a plan (`claude-closeout archive`) and reports shape violations
+  # (`claude-closeout shape`, `claude-closeout check`, the PreToolUse advisory).
+  planShapeEnv = ''
+    export PLAN_ARCHIVE=${./plan-archive.sh}
+    export PLAN_ROW_CHARS=${toString cfg.hooks.memoryCuration.startupBudget.planRowChars}
+    export PLAN_BANNER_KB=${toString cfg.hooks.memoryCuration.startupBudget.planBannerKB}
+    export PLAN_TASK_BLOCK_KB=${toString cfg.hooks.memoryCuration.startupBudget.planTaskBlockKB}
+    export MEMCHECK_BUDGET_HANDOFF_KB=${toString cfg.hooks.memoryCuration.startupBudget.handoffKB}
+  '';
+  preCompactHookScript = pkgs.writeShellScript "claude-pre-compact-hook"
+    (''
+      export PATH=${makeBinPath [ pkgs.coreutils ]}:$PATH
+      export SESSION_RUBRIC=${./session-rubric.md}
+    '' + builtins.readFile ./pre-compact-hook.sh);
+  postCompactHookScript = pkgs.writeShellScript "claude-post-compact-hook"
+    (''
+      export PATH=${makeBinPath [ pkgs.jq pkgs.coreutils pkgs.git ]}:$PATH
+    '' + builtins.readFile ./post-compact-hook.sh);
+  # transcript-lib.jq is the ONE definition of "human-typed message" and
+  # "looks like a correction", shared by the breadcrumb and /closesess.
+  sessionEndHookScript = pkgs.writeShellScript "claude-session-end-hook"
+    (''
+      export PATH=${makeBinPath [ pkgs.jq pkgs.coreutils pkgs.git ]}:$PATH
+      export TRANSCRIPT_LIB=${./transcript-lib.jq}
+    '' + builtins.readFile ./session-end-hook.sh);
+  milestoneNudgeHookScript = pkgs.writeShellScript "claude-milestone-nudge-hook"
+    (''
+      export PATH=${makeBinPath [ pkgs.jq pkgs.coreutils pkgs.gnugrep ]}:$PATH
+    '' + builtins.readFile ./milestone-nudge-hook.sh);
+
+  # Plan 072 T5 - /closesess helpers (design 3c). closeout.sh computes the
+  # facts the command judges from (continuity check, rubric, breadcrumb,
+  # transcript digest, memory snapshot/diff, ran-marker); it never edits
+  # memory, plans or HANDOFF.md.
+  closeoutScript = pkgs.writeShellScript "claude-closeout"
+    (''
+      export PATH=${makeBinPath [ pkgs.bash pkgs.jq pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.diffutils pkgs.gnused pkgs.git ]}:$PATH
+      export CONTINUITY_CHECK=${continuityCheckScript}
+      export SESSION_RUBRIC=${./session-rubric.md}
+      export TRANSCRIPT_LIB=${./transcript-lib.jq}
+      export PLAN_HEAD=${./plan-head.sh}
+    '' + planShapeEnv + builtins.readFile ./closeout.sh);
+
+  # Commands on PATH so slash commands (/closesess, /memcheck) and the user can
+  # call the same engines the hooks use. Thin exec wrappers around the store
+  # scripts above; claude-memcheck carries the gate's budgets as defaults.
+  sessionToolPackages = [
+    (pkgs.writeShellScriptBin "claude-closeout" ''exec ${closeoutScript} "$@"'')
+    (pkgs.writeShellScriptBin "claude-continuity-check" ''exec ${continuityCheckScript} "$@"'')
+    (pkgs.writeShellScriptBin "claude-memcheck" (memoryCurationEnv + ''exec ${memcheckScript} "$@"''))
+  ];
 
   # Plan 060 T6 — proactive low-disk SessionStart warning. The bash body lives
   # in its own file (its ${...} parameter expansions then need no Nix escaping);
@@ -130,6 +215,47 @@ let
       export DISK_WARN_PCT=${toString cfg.hooks.diskWarn.thresholdPercent}
       export DISK_WARN_GIB=${toString cfg.hooks.diskWarn.thresholdGiB}
     '' + builtins.readFile ./disk-warn-hook.sh);
+
+  # Plan 072 T4 - memory curation. memcheck.sh is the ONE read-only engine
+  # (index budget, long lines, per-plan status lines, orphans, near-duplicates)
+  # shared by the PreToolUse index gate, the PostToolUse new-topic warning and
+  # the SessionStart over-budget warning, so classification rules live in one
+  # place. Bodies are builtins.readFile'd verbatim (no Nix escaping); the
+  # wrappers only prepend PATH + budget/toggle env from cfg.hooks.memoryCuration.
+  memcheckScript = pkgs.writeShellScript "claude-memcheck"
+    (''
+      export PATH=${makeBinPath [ pkgs.bash pkgs.jq pkgs.coreutils pkgs.gawk ]}:$PATH
+    '' + builtins.readFile ./memcheck.sh);
+  memoryCurationEnv = ''
+    export PATH=${makeBinPath [ pkgs.bash pkgs.jq pkgs.coreutils pkgs.gawk pkgs.git ]}:$PATH
+    export MEMCHECK_SH=${memcheckScript}
+    export MEMCHECK_MAX_BYTES=${toString cfg.hooks.memoryCuration.indexMaxBytes}
+    export MEMCHECK_MAX_LINES=${toString cfg.hooks.memoryCuration.indexMaxLines}
+    export MEMCHECK_MAX_CHARS=${toString cfg.hooks.memoryCuration.maxIndexLineChars}
+    export MEMCHECK_BUDGET_GLOBAL_KB=${toString cfg.hooks.memoryCuration.startupBudget.globalKB}
+    export MEMCHECK_BUDGET_PROJECT_KB=${toString cfg.hooks.memoryCuration.startupBudget.projectKB}
+    export MEMCHECK_BUDGET_RULES_KB=${toString cfg.hooks.memoryCuration.startupBudget.rulesKB}
+    export MEMCHECK_BUDGET_MEMORY_KB=${toString cfg.hooks.memoryCuration.startupBudget.memoryKB}
+    export MEMCHECK_BUDGET_TOTAL_KB=${toString cfg.hooks.memoryCuration.startupBudget.totalKB}
+    export MEMCHECK_STARTUP_LINE=${if cfg.hooks.memoryCuration.startupBudget.enable then "1" else "0"}
+  '' + planShapeEnv;
+  memBoolEnv = b: if b then "1" else "0";
+  memoryGateScript = pkgs.writeShellScript "claude-memory-gate"
+    (memoryCurationEnv + ''
+      export MEMGATE_BLOCK_OVERWRITE=${memBoolEnv cfg.hooks.memoryCuration.blockIndexOverwrite}
+      export MEMGATE_BLOCK_BUDGET=${memBoolEnv cfg.hooks.memoryCuration.blockOverBudget}
+      export MEMGATE_BLOCK_LONGLINE=${memBoolEnv cfg.hooks.memoryCuration.blockLongLines}
+      export MEMGATE_BLOCK_PLANSTATUS=${memBoolEnv cfg.hooks.memoryCuration.blockPerPlanStatus}
+    '' + builtins.readFile ./memory-gate.sh);
+  memoryWarnScript = pkgs.writeShellScript "claude-memory-warn"
+    (memoryCurationEnv + ''
+      export MEMWARN_DUPLICATES=${memBoolEnv cfg.hooks.memoryCuration.warnDuplicates}
+      export MEMWARN_ORPHANS=${memBoolEnv cfg.hooks.memoryCuration.warnOrphans}
+    '' + builtins.readFile ./memory-warn.sh);
+  memorySessionStartScript = pkgs.writeShellScript "claude-memory-sessionstart"
+    (memoryCurationEnv + builtins.readFile ./memory-sessionstart.sh);
+  tier1BudgetWarnScript = pkgs.writeShellScript "claude-tier1-budget-warn"
+    (memoryCurationEnv + builtins.readFile ./tier1-budget-warn.sh);
 
   # Plan 046 T11 — RTK-Tokensave PreToolUse Bash hook (graceful pass-through).
   # RTK (`rtk hook claude`) reads the Bash tool-call JSON on stdin and emits a
@@ -536,8 +662,9 @@ in
         type = types.bool;
         default = true;
         description = ''
-          Block a bare `rm`/`cp`/`mv` (no `-f`/`--force`) in any `;`/`&&`/`||`/`|`
-          segment of a Bash command. The user's shell aliases these to the
+          Block a bare `rm`/`mv` (no `-f`/`--force`) and ANY plain `cp` (even
+          with `-f`, which does not cancel cp's `-i`; use `command cp -f`) in any
+          `;`/`&&`/`||`/`|` segment of a Bash command. The user's shell aliases these to the
           interactive `-i` form, which HANGS in non-interactive tool subshells
           waiting for a prompt that never comes. The block message tells the
           model to re-run WITH `-f`; the command is NOT auto-rewritten (RTK
@@ -783,12 +910,133 @@ in
         type = types.bool;
         default = true;
         description = ''
-          Enable the SessionStart plan-rehydration hook (plan 044). On
-          startup/resume/compact it surfaces the active plan's next task
-          (.session-state/active-plan), else .session-state/HANDOFF.md, else the latest prior
-          per-cwd transcript's last assistant message, as factual session-start
-          context. The PUSH half of a dual-channel resume design; the next-task
-          skill and the readable handoff files are the PULL backstop.
+          Enable the SessionStart plan-rehydration hook (plan 044, plan 072).
+          On startup/resume/clear/compact it surfaces the active plan's
+          current task (.session-state/active-plan) AND
+          .session-state/HANDOFF.md together, plus a one-line verdict when the
+          previous session ended without /closesess (from the SessionEnd
+          breadcrumb) and any continuity-check warnings; only when neither
+          plan task nor handoff exists does it fall back to the latest prior
+          per-cwd transcript's last assistant message. The PUSH half of a
+          dual-channel resume design; the next-task skill and the readable
+          handoff files are the PULL backstop.
+        '';
+      };
+    };
+
+    # Plan 072 T3 - deterministic session capture (design 3a). Every piece is
+    # a small script with a timeout and continueOnError; none can block.
+    sessionCapture = {
+      enable = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Enable the session-capture hooks (plan 072). Sub-toggles select the
+          individual pieces; all default on.
+        '';
+      };
+      preCompactRubric = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          PreCompact hook that prints session-rubric.md to stdout, which Claude
+          Code appends to the compaction instructions (manual and auto).
+        '';
+      };
+      postCompactSave = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          PostCompact hook that saves the compaction summary to
+          <project>/.session-state/compact-<UTC stamp>.md.
+        '';
+      };
+      sessionEndBreadcrumb = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          SessionEnd hook (fires on /clear and exit) that writes
+          <project>/.session-state/last-session.json: transcript path, end
+          reason, whether /closesess ran, last assistant message, and up to 5
+          correction candidates. The resume hook reads it on the next start.
+        '';
+      };
+      milestoneNudge = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          PostToolUse hook that, when an edit to a user-plans/*.md file marks a
+          progress-table row or task heading TASK:COMPLETE, asks the model to
+          refresh HANDOFF.md and note lessons (/closesess).
+        '';
+      };
+    };
+
+    # Deliver, don't point (deliver-check.sh). The user may read from the
+    # phone app, where a path, file:// link or browser window shows nothing:
+    # only SendUserFile reaches them. These hooks catch a doc the session
+    # pointed at but never sent. Silent when nothing is missing.
+    deliverCheck = {
+      enable = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Enable the deliver-check hooks. A "doc" is an existing local file
+          ending .md/.html/.htm/.svg/.png/.jpg/.jpeg/.gif/.pdf named by an
+          absolute path or file:// URI (not under /nix/store); "sent" means a
+          SendUserFile call anywhere in the session listed it.
+        '';
+      };
+      beforeAsk = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          PreToolUse hook on AskUserQuestion: deny the question ONCE when it
+          refers to an unsent doc, telling the model to send it first and ask
+          again. The same question is never denied twice.
+        '';
+      };
+      atStop = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Stop hook: block the end of a turn ONCE when the final message
+          points at an unsent doc. Never blocks when stop_hook_active is set.
+        '';
+      };
+    };
+
+    # Plan 072 T7 - cross-session inbox bus, mid-session. SessionStart already
+    # announces unread mail (resume hook part I); these make a RUNNING session
+    # notice messages that arrive later. All worktrees, no per-worktree opt-in.
+    inboxBus = {
+      enable = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Enable the mid-session inbox hooks (plan 072 T7). They scan
+          <project>/.session-state/inbox/from-*/*.md (archive/ and README.md
+          excluded) and react only to messages not yet surfaced in the
+          current session.
+        '';
+      };
+      stopCheck = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Stop hook that blocks the end of a turn ONCE per newly arrived
+          unread message, with an INBOX reason telling the model to process
+          it. Never blocks when stop_hook_active is set (no loops); a message
+          the session leaves alone does not block again.
+        '';
+      };
+      promptNote = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          UserPromptSubmit hook that adds a one-line INBOX note to the next
+          prompt when new unread messages arrived since they were last
+          surfaced in this session.
         '';
       };
     };
@@ -825,6 +1073,187 @@ in
         description = ''
           Warn when free space on the root filesystem is below this many GiB.
         '';
+      };
+    };
+
+    # Plan 072 T4 - curate memory as it is written. A PreToolUse gate on the
+    # memory INDEX (MEMORY.md) blocks the writes a script can judge with no
+    # false positives (growth past budget, paragraph index lines, per-plan
+    # status lines, whole-file overwrite); a PostToolUse advisory flags likely
+    # duplicates/orphans when a new topic file is created (judgment stays with
+    # the model); a SessionStart line surfaces an already-unhealthy index. All
+    # three share one engine, memcheck.sh. Memory paths matched:
+    # `*/projects/*/memory/*.md` and `*/shared-memory/*/*.md`.
+    memoryCuration = {
+      enable = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Master switch for the memory-curation hooks (plan 072 T4). Each rule
+          below installs/activates only when both this switch and its own
+          toggle are true. Hooks are module-global (every enabled account).
+          Any blocked write can be forced with `CLAUDE_HOOKS_BYPASS=1` at
+          claude launch.
+        '';
+      };
+      indexMaxBytes = mkOption {
+        type = types.ints.positive;
+        default = 20480;
+        description = ''
+          Byte budget for a store's `MEMORY.md` index (soft target below the
+          harness's ~25 KB read cap, past which entries are silently not loaded).
+        '';
+      };
+      indexMaxLines = mkOption {
+        type = types.ints.positive;
+        default = 150;
+        description = ''
+          Line budget for `MEMORY.md` (soft target below the harness's 200-line
+          read cap).
+        '';
+      };
+      maxIndexLineChars = mkOption {
+        type = types.ints.positive;
+        default = 250;
+        description = ''
+          Maximum characters per `MEMORY.md` index line. The index is one short
+          line per entry; detail belongs in the topic file.
+        '';
+      };
+      blockOverBudget = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Block an Edit/MultiEdit/Write whose resulting `MEMORY.md` exceeds
+          `indexMaxBytes` or `indexMaxLines` AND is larger than the current
+          file. Shrinking edits are always allowed, so an index that is already
+          over budget stays editable (that is how it gets curated). The message
+          lists the 3 longest lines and any per-plan status lines as demotion
+          candidates.
+        '';
+      };
+      blockLongLines = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Block a write that INTRODUCES a `MEMORY.md` line longer than
+          `maxIndexLineChars` (or grows an existing long line). Pre-existing
+          long lines never block unrelated edits, and shortening one is allowed.
+        '';
+      };
+      blockPerPlanStatus = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Block a write that introduces a per-plan status line into
+          `MEMORY.md` (a plan number such as `Plan 057` / `plan-057` together
+          with a status word: complete, done, landed, merged, next,
+          in_progress, deployed). Plan status belongs in `user-plans/NNN-*.md`.
+        '';
+      };
+      blockIndexOverwrite = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Block a whole-file `Write` onto an existing `MEMORY.md`. The store is
+          shared across worktrees and accounts; Edit's old_string match acts as
+          optimistic locking, an overwrite silently drops concurrent additions.
+        '';
+      };
+      warnDuplicates = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          When a Write creates a new memory topic file, add a PostToolUse
+          advisory (never blocks) naming existing topic files that share at
+          least 2 rare keywords with it, asking the model to revise one of
+          those instead or say why the new file is distinct.
+        '';
+      };
+      warnOrphans = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          When a Write creates a new memory topic file that is not yet indexed
+          in `MEMORY.md` nor `[[linked]]` from another topic file, add a
+          PostToolUse reminder to index or link it.
+        '';
+      };
+      sessionStartWarn = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          On session startup/resume/clear, inject one line of context when the
+          current repo's `MEMORY.md` is over budget or has index lines over
+          `maxIndexLineChars`. Silent when healthy; never blocks. Also carries
+          the `startupBudget` total line when that is enabled.
+        '';
+      };
+      # Plan 072 T14 - budget for the files Claude Code loads at EVERY session
+      # start (Tier 1). memcheck.sh --startup reports them; SessionStart shows
+      # the total; a PreToolUse advisory warns (never blocks) when an edit
+      # grows a Tier 1 file and leaves its group over budget.
+      startupBudget = {
+        enable = mkOption {
+          type = types.bool;
+          default = true;
+          description = ''
+            Startup-context budget: a `startupContext:` line at every session
+            start (requires `sessionStartWarn`) with the always-loaded total vs
+            budget, and a PreToolUse Edit/Write warning when an edit grows a
+            Tier 1 file (global CLAUDE.md template, project CLAUDE.md /
+            CLAUDE.local.md, `.claude/rules` files without `paths:`,
+            `MEMORY.md`) and leaves its group over budget. Warn-only.
+          '';
+        };
+        globalKB = mkOption {
+          type = types.ints.positive;
+          default = 14;
+          description = "Budget (KiB) for the global CLAUDE.md (measured on the generated file; the warning fires on its template source).";
+        };
+        projectKB = mkOption {
+          type = types.ints.positive;
+          default = 10;
+          description = "Budget (KiB) for project CLAUDE.md + .claude/CLAUDE.md + CLAUDE.local.md (per directory; the report sums cwd and its ancestors).";
+        };
+        rulesKB = mkOption {
+          type = types.ints.positive;
+          default = 4;
+          description = "Budget (KiB) for all `.claude/rules/**/*.md` files with no `paths:` frontmatter (they load at startup).";
+        };
+        memoryKB = mkOption {
+          type = types.ints.positive;
+          default = 10;
+          description = "Soft budget (KiB) for `MEMORY.md`. The hard block stays at `indexMaxBytes`.";
+        };
+        totalKB = mkOption {
+          type = types.ints.positive;
+          default = 34;
+          description = "Budget (KiB) for the sum of the four Tier 1 groups (~14.5k tokens at ~2.35 bytes/token).";
+        };
+        handoffKB = mkOption {
+          type = types.ints.positive;
+          default = 8;
+          description = "Budget (KiB) for `.session-state/HANDOFF.md` (read on demand, not at startup): reported by `--startup` and WARNed by `claude-closeout check`.";
+        };
+        # Plan 072 T14 step 4 - lean plan shape (warn-only; `claude-closeout
+        # shape` / `check` report it, the PreToolUse advisory warns when an
+        # edit of user-plans/NNN-*.md makes it worse).
+        planRowChars = mkOption {
+          type = types.ints.positive;
+          default = 400;
+          description = "Budget (characters) for one open progress-table row of a user-plan (ID, short title, type, deps, status; notes go in the task block).";
+        };
+        planBannerKB = mkOption {
+          type = types.ints.positive;
+          default = 4;
+          description = "Budget (KiB) for a plan's ACTIVE FOCUS / RESUME SCOPE banner (current state only; history goes to the plan archive).";
+        };
+        planTaskBlockKB = mkOption {
+          type = types.ints.positive;
+          default = 6;
+          description = "Budget (KiB) for one open task block of a user-plan (current state, DoD, remaining; session history goes to the plan archive).";
+        };
       };
     };
 
@@ -952,6 +1381,10 @@ in
   # user `custom` hooks coexist on the same event. Inner conditional hooks use
   # `lib.optional` (a list of 0|1) instead of list-embedded `mkIf` (which the
   # `types.attrs` merge would not have filtered).
+  # Plan 072 T5: claude-closeout / claude-continuity-check / claude-memcheck on
+  # PATH (the /closesess command depends on them; module-global like the hooks).
+  config.home.packages = lib.mkIf cfg.enable sessionToolPackages;
+
   config.programs.claude-code._internal.hooks =
     let
       mergeHookSets = lib.zipAttrsWith (_: lib.concatLists);
@@ -1276,7 +1709,15 @@ in
                   set -- $seg
                   head=$1
                   case "$head" in
-                    rm|cp|mv)
+                    cp)
+                      # `cp -f` does NOT cancel the alias's -i (GNU cp: -f only
+                      # retries an unopenable destination), so `cp -f a b` onto an
+                      # existing b still prompts, reads EOF and exits 1 without
+                      # copying (verified 2026-12-06). Only bypassing the alias
+                      # works: `command cp -f` (head word `command`) passes.
+                      gr_block "bashSafety.blockBareRm" "🚫 bashSafety: plain 'cp' detected. WHY: your shell aliases cp to 'cp -i', and -f does NOT cancel -i for cp: onto an existing file it prompts, reads EOF and exits 1 WITHOUT copying. TO PROCEED NOW: re-run as 'command cp -f ...' (bypasses the alias); if this is a false positive, relaunch claude with CLAUDE_HOOKS_BYPASS=1. TO AVOID IN FUTURE: always write 'command cp -f' in tool commands (rm -f and mv -f are fine). See docs/claude-code-session-guardrails.md."
+                      ;;
+                    rm|mv)
                       forced=0
                       for tok in "$@"; do
                         case "$tok" in
@@ -1284,7 +1725,7 @@ in
                         esac
                       done
                       if [ "$forced" -eq 0 ]; then
-                        gr_block "bashSafety.blockBareRm" "🚫 bashSafety: bare '$head' detected (no -f). WHY: your shell aliases rm/cp/mv to the interactive -i form, which HANGS in a non-interactive tool shell waiting for a prompt that never comes. TO PROCEED NOW: re-run WITH -f (e.g. $head -f ...) — it is NOT auto-rewritten by design (RTK lesson); if this is a false positive, relaunch claude with CLAUDE_HOOKS_BYPASS=1. TO AVOID IN FUTURE: always pass -f to rm/cp/mv in tool commands. See docs/claude-code-session-guardrails.md."
+                        gr_block "bashSafety.blockBareRm" "🚫 bashSafety: bare '$head' detected (no -f). WHY: your shell aliases rm/cp/mv to the interactive -i form, which HANGS in a non-interactive tool shell waiting for a prompt that never comes. TO PROCEED NOW: re-run WITH -f (e.g. $head -f ...) — it is NOT auto-rewritten by design (RTK lesson); if this is a false positive, relaunch claude with CLAUDE_HOOKS_BYPASS=1. TO AVOID IN FUTURE: always pass -f to rm/mv in tool commands (for cp use 'command cp -f'). See docs/claude-code-session-guardrails.md."
                       fi
                       ;;
                   esac
@@ -1309,10 +1750,11 @@ in
             # next arg) as the replacement and SILENTLY rewrites every match in the
             # output, giving corrupted search results the model then misattributes
             # (memory ripgrep-r-replace-trap; upstream anthropics/claude-code #62016).
-            # ripgrep is already recursive by default. Flag only when the command
-            # invokes rg AND carries such a bundled -r group; a lone "-r TEXT" and
-            # the explicit "--replace=" long form are legitimate and PASS.
-            if printf '%s' "$cmd" | ${pkgs.gnugrep}/bin/grep -Eq '(^|[[:space:]]|/)rg([[:space:]]|$)' && printf '%s' "$cmd" | ${pkgs.gnugrep}/bin/grep -Eq '(^|[[:space:]])-([a-zA-Z]*r[a-zA-Z]+|[a-zA-Z]+r[a-zA-Z]*)([[:space:]]|=|$)'; then
+            # ripgrep is already recursive by default. Flag only a bundled -r group
+            # among the rg invocation's OWN arguments (not jq -r / sort -rn in the
+            # same pipeline, not quoted or heredoc text); a lone "-r TEXT" and the
+            # explicit "--replace=" long form are legitimate and PASS.
+            if printf '%s' "$cmd" | ${rgReplaceCheckScript}; then
               gr_gate "bashSafety.blockRgReplace" "🚫 bashSafety: rg called with a bundled -r flag (e.g. -rn/-rln/-nr). WHY: in ripgrep -r is --replace (NOT grep's recursive), so it SILENTLY replaces every match with a literal string and corrupts the search output - the exact identifiers-garbled-to-n trap; ripgrep is already recursive by default. TO PROCEED NOW: drop the -r and use 'rg -n PATTERN' or plain 'rg'; if you truly meant to substitute matches, write it explicitly as 'rg --replace=TEXT'. If this is intended or a false positive, approve this prompt or relaunch claude with CLAUDE_HOOKS_BYPASS=1. TO AVOID IN FUTURE: never pass -r/-rn to rg for recursion. See docs/claude-code-session-guardrails.md."
             fi
             exit 0
@@ -1386,6 +1828,19 @@ in
       # (MultiEdit); old text = .old_string // .edits[].old_string. "Net-new
       # completion" = new has MORE TASK:COMPLETE lines than old (so re-writing an
       # already-complete row does not trip the gate). Default OFF (P6 opts in).
+      #
+      # Plan 072 T4 - status tokens are counted ONLY on progress-table rows
+      # (lines starting with `|`) and task headings (`#`), so a design doc that
+      # merely MENTIONS the TASK:COMPLETE token in prose is not mistaken for a
+      # completion. Edit/MultiEdit fragments can start mid-line, so each one is
+      # prefixed with the start of its line from the current file (the text
+      # between the previous newline and old_string) before classification.
+      planIntegrityRows = ''
+        [ -f "$fp" ] && __pi_cur="$fp" || __pi_cur=/dev/null
+        __pi_def='def pre($o): if ($o // "") == "" then "" else ($cur | split($o)) as $p | if ($p | length) > 1 then ($p[0] | split("\n") | last) else "" end end;'
+        new="$(printf '%s' "$input" | ${pkgs.jq}/bin/jq -r --rawfile cur "$__pi_cur" "$__pi_def"' [(.tool_input.content // empty), (.tool_input | select(has("old_string")) | pre(.old_string) + (.new_string // "")), (.tool_input.edits[]? | pre(.old_string) + (.new_string // ""))] | join("\n")' 2>/dev/null | ${pkgs.gnugrep}/bin/grep -E '^[[:space:]]*[|#]')"
+        old="$(printf '%s' "$input" | ${pkgs.jq}/bin/jq -r --rawfile cur "$__pi_cur" "$__pi_def"' [(.tool_input | select(has("old_string")) | pre(.old_string) + (.old_string // "")), (.tool_input.edits[]? | pre(.old_string) + (.old_string // ""))] | join("\n")' 2>/dev/null | ${pkgs.gnugrep}/bin/grep -E '^[[:space:]]*[|#]')"
+      '';
       planIntegrityHooks = lib.optionalAttrs cfg.hooks.planIntegrity.enable {
         PreToolUse =
           # requireSignoffBeforeComplete (P5a) — CLAUDE_TASK_SIGNOFF attestation.
@@ -1398,8 +1853,7 @@ in
               input="$(cat)"
               fp="$(printf '%s' "$input" | ${pkgs.jq}/bin/jq -r '.tool_input.file_path // empty' 2>/dev/null)"
               case "$fp" in */user-plans/*.md) ;; *) exit 0 ;; esac
-              new="$(printf '%s' "$input" | ${pkgs.jq}/bin/jq -r '[.tool_input.new_string // empty, .tool_input.content // empty, (.tool_input.edits[]?.new_string // empty)] | join("\n")' 2>/dev/null)"
-              old="$(printf '%s' "$input" | ${pkgs.jq}/bin/jq -r '[.tool_input.old_string // empty, (.tool_input.edits[]?.old_string // empty)] | join("\n")' 2>/dev/null)"
+              ${planIntegrityRows}
               cn="$(printf '%s' "$new" | ${pkgs.gnugrep}/bin/grep -c 'TASK:COMPLETE')"
               co="$(printf '%s' "$old" | ${pkgs.gnugrep}/bin/grep -c 'TASK:COMPLETE')"
               [ "$cn" -gt "$co" ] || exit 0            # not a net-new completion
@@ -1419,8 +1873,7 @@ in
               input="$(cat)"
               fp="$(printf '%s' "$input" | ${pkgs.jq}/bin/jq -r '.tool_input.file_path // empty' 2>/dev/null)"
               case "$fp" in */user-plans/*.md) ;; *) exit 0 ;; esac
-              new="$(printf '%s' "$input" | ${pkgs.jq}/bin/jq -r '[.tool_input.new_string // empty, .tool_input.content // empty, (.tool_input.edits[]?.new_string // empty)] | join("\n")' 2>/dev/null)"
-              old="$(printf '%s' "$input" | ${pkgs.jq}/bin/jq -r '[.tool_input.old_string // empty, (.tool_input.edits[]?.old_string // empty)] | join("\n")' 2>/dev/null)"
+              ${planIntegrityRows}
               cn="$(printf '%s' "$new" | ${pkgs.gnugrep}/bin/grep -c 'TASK:COMPLETE')"
               co="$(printf '%s' "$old" | ${pkgs.gnugrep}/bin/grep -c 'TASK:COMPLETE')"
               [ "$cn" -gt "$co" ] || exit 0            # no net-new completion → nothing to check
@@ -1457,19 +1910,54 @@ in
       };
 
       # Plan 044 T3 — SessionStart plan-rehydration hook (push half of dual-
-      # channel resume). Matches startup/resume/compact so the active plan's
-      # next task is re-surfaced on a fresh session and after a long session
-      # scrolls/compacts the once-injected context away.
+      # channel resume). Matches startup/resume/clear/compact so the active
+      # plan's next task is re-surfaced on a fresh session, after /clear (the
+      # common reset; plan 072 TC15), and after a long session scrolls/compacts
+      # the once-injected context away.
       resumeHooks = lib.optionalAttrs cfg.hooks.resume.enable {
         SessionStart = [
           (mkHook {
-            matcher = "startup|resume|compact";
+            matcher = "startup|resume|clear|compact";
             command = "${resumeHookScript}";
             continueOnError = true;
             timeout = 10;
           })
         ];
       };
+
+      # Plan 072 T3 - session capture (design 3a). Contracts verified on CC
+      # 2.1.332: PreCompact plain stdout steers the summary (additionalContext
+      # is rejected there); PostCompact carries compact_summary; SessionEnd
+      # fires on /clear (reason "clear") and exit, not on /compact, and its
+      # default timeout (~1.5 s) kills slower hooks, hence the explicit one.
+      sessionCaptureHooks =
+        let sc = cfg.hooks.sessionCapture;
+        in lib.optionalAttrs sc.enable {
+          PreCompact = lib.optional sc.preCompactRubric (mkHook {
+            matcher = "";
+            command = "${preCompactHookScript}";
+            continueOnError = true;
+            timeout = 5;
+          });
+          PostCompact = lib.optional sc.postCompactSave (mkHook {
+            matcher = "";
+            command = "${postCompactHookScript}";
+            continueOnError = true;
+            timeout = 10;
+          });
+          SessionEnd = lib.optional sc.sessionEndBreadcrumb (mkHook {
+            matcher = "";
+            command = "${sessionEndHookScript}";
+            continueOnError = true;
+            timeout = 5;
+          });
+          PostToolUse = lib.optional sc.milestoneNudge (mkHook {
+            matcher = "Edit|MultiEdit|Write";
+            command = "${milestoneNudgeHookScript}";
+            continueOnError = true;
+            timeout = 5;
+          });
+        };
 
       # Plan 060 T6 — proactive low-disk SessionStart warning. Matches
       # startup|resume (NOT compact — a mid-session compaction should not re-nag
@@ -1515,6 +2003,100 @@ in
           (_ev: command: [ (mkHook { matcher = ""; inherit command; continueOnError = true; timeout = 5; }) ])
           src.commands
       );
+
+      # Plan 072 T4 - memory curation hooks (see the memoryCuration options and
+      # memcheck.sh). The PreToolUse index gate is a hard block (exit 2,
+      # continueOnError = false) behind guardrailPrelude (CLAUDE_HOOKS_BYPASS +
+      # guardrails.log); memory-gate.sh prints the rule id on stdout and the
+      # four-part message on stderr, and exits 0 on any internal failure (fail
+      # open). The PostToolUse new-topic advisory and the SessionStart
+      # over-budget line only ever add context (continueOnError = true).
+      memoryCurationHooks =
+        let mc = cfg.hooks.memoryCuration;
+        in lib.optionalAttrs mc.enable {
+          PreToolUse = lib.optional
+            (mc.blockOverBudget || mc.blockLongLines || mc.blockPerPlanStatus || mc.blockIndexOverwrite)
+            (mkHook {
+              matcher = "Edit|MultiEdit|Write";
+              command = ''
+                ${guardrailPrelude}
+                __mc_rule="$(${memoryGateScript})"
+                [ "$?" -eq 2 ] || exit 0
+                gr_log "memoryCuration.''${__mc_rule:-unknown}" BLOCK
+                exit 2
+              '';
+              continueOnError = false;
+              timeout = 10;
+            })
+          # Plan 072 T14: Tier 1 growth advisory (additionalContext only,
+          # never blocks; logged as WARN in guardrails.log).
+          ++ lib.optional mc.startupBudget.enable (mkHook {
+            matcher = "Edit|MultiEdit|Write";
+            command = ''
+              ${guardrailPrelude}
+              __tb_out="$(${tier1BudgetWarnScript})" || exit 0
+              [ -n "$__tb_out" ] || exit 0
+              gr_log memoryCuration.startupBudget WARN
+              printf '%s\n' "$__tb_out"
+            '';
+            continueOnError = true;
+            timeout = 10;
+          });
+          PostToolUse = lib.optional (mc.warnDuplicates || mc.warnOrphans) (mkHook {
+            matcher = "Write";
+            command = "${memoryWarnScript}";
+            continueOnError = true;
+            timeout = 10;
+          });
+          SessionStart = lib.optional mc.sessionStartWarn (mkHook {
+            matcher = "startup|resume|clear";
+            command = "${memorySessionStartScript}";
+            continueOnError = true;
+            timeout = 10;
+          });
+        };
+
+      # Plan 072 T7 - cross-session inbox: notice NEW messages mid-session, not
+      # only at SessionStart (resume-hook part I). Stop blocks once per newly
+      # arrived message (stop_hook_active + per-session surfaced list prevent
+      # loops); UserPromptSubmit adds the same notice as context. Both are
+      # silent when the worktree has no unread mail and never fail the turn.
+      inboxBusHooks =
+        let ib = cfg.hooks.inboxBus;
+        in lib.optionalAttrs ib.enable {
+          Stop = lib.optional ib.stopCheck (mkHook {
+            matcher = "";
+            command = "${inboxHookScript} stop";
+            continueOnError = true;
+            timeout = 5;
+          });
+          UserPromptSubmit = lib.optional ib.promptNote (mkHook {
+            matcher = "";
+            command = "${inboxHookScript} prompt";
+            continueOnError = true;
+            timeout = 5;
+          });
+        };
+
+      # Deliver, don't point: a local doc the user was pointed at but never
+      # sent with SendUserFile is invisible on the phone app. AskUserQuestion
+      # is denied once per question; Stop blocks once (stop_hook_active).
+      deliverCheckHooks =
+        let dc = cfg.hooks.deliverCheck;
+        in lib.optionalAttrs dc.enable {
+          PreToolUse = lib.optional dc.beforeAsk (mkHook {
+            matcher = "AskUserQuestion";
+            command = "${deliverCheckScript} ask";
+            continueOnError = true;
+            timeout = 5;
+          });
+          Stop = lib.optional dc.atStop (mkHook {
+            matcher = "";
+            command = "${deliverCheckScript} stop";
+            continueOnError = true;
+            timeout = 5;
+          });
+        };
     in
     mergeHookSets [
       # Base scaffold — every known event present so cleanHooks/hasHooks can
@@ -1528,9 +2110,13 @@ in
       planIntegrityHooks
       loggingHooks
       resumeHooks
+      sessionCaptureHooks
       diskWarnHooks
       rtkHooks
       tmuxStatusHooks
+      memoryCurationHooks
+      inboxBusHooks
+      deliverCheckHooks
       # Plan 046 T5 — user-defined custom hooks. Freeform attrs keyed by event
       # name; concatenated alongside the categorized hooks so users can express
       # arbitrary entry types (http, mcp_tool, prompt, agent) and per-entry

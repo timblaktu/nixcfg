@@ -895,6 +895,36 @@
             '';
           };
 
+          idleCompaction = mkOption {
+            type = types.nullOr types.bool;
+            default = false;
+            description = ''
+              settings.json `idleCompaction` (Claude Code 2.1.332+). Upstream
+              default true: a session idle for ~90% of the 1-hour prompt-cache
+              lifetime (~54 min) with at least 200K tokens of context
+              (CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS) is summarized before the cache
+              expires, so the next prompt is cheap but the context is lossy.
+              Defaults to false here: keep full context until the normal
+              near-limit auto-compact. Null = omit (upstream default).
+            '';
+          };
+
+          disableClaudeAiConnectors = mkOption {
+            type = types.nullOr types.bool;
+            default = true;
+            description = ''
+              settings.json `disableClaudeAiConnectors`. The claude.ai connectors
+              (Gmail, Calendar, Drive, Docs, ...) attached to the signed-in
+              account load into every session's startup context (~3-5k tokens)
+              whether or not the project uses them. Defaults to true: off
+              everywhere. Upstream treats this as a restrictive key ("true from
+              any scope" wins), so a project-level `false` is not expected to
+              re-enable them; to use connectors, set this to null (then
+              `/mcp` toggles single connectors per project).
+              Null = omit (upstream default: connectors on).
+            '';
+          };
+
           # Plan 046 T7 — keybindings.json deployment. Freeform JSON written to
           # each enabled account's `$CLAUDE_CONFIG_DIR/keybindings.json`. Structure
           # (verified, code.claude.com/docs/en/keybindings): an object with a
@@ -1378,10 +1408,31 @@
             # Claude Code auto-loads the co-deployed RTK.md context file (mirrors
             # what `rtk init -g` adds to ~/.claude/CLAUDE.md). The `@RTK.md` import
             # stays LAST so it reads as a trailing import directive.
+            # Host-conditional template blocks: lines between "<!-- when:<cond> -->"
+            # and "<!-- end:<cond> -->" are kept (markers dropped) only when
+            # templateConditions.<cond> is true, so sessions on other hosts do not
+            # pay context for instructions that cannot apply there. Blocks do not nest.
+            # `source` is never true: it fences template-author notes out of the output.
+            templateConditions = { wsl = isWSLEnabled; source = false; };
+            renderConditionalBlocks = text:
+              let
+                step = acc: line:
+                  let
+                    open = builtins.match "<!-- when:([a-z0-9-]+) -->" line;
+                    close = builtins.match "<!-- end:([a-z0-9-]+) -->" line;
+                  in
+                  if open != null then acc // { keep = templateConditions.${builtins.head open} or false; }
+                  else if close != null then acc // { keep = true; }
+                  else if acc.keep then acc // { out = acc.out ++ [ line ]; }
+                  else acc;
+                result = builtins.foldl' step { keep = true; out = [ ]; } (lib.splitString "\n" text);
+              in
+              lib.concatStringsSep "\n" result.out;
+
             mkClaudeMdTemplate = name:
               let
                 accountLabel = lib.toUpper name;
-                base = builtins.replaceStrings [ "{{ACCOUNT}}" ] [ accountLabel ] userGlobalMemoryTemplate;
+                base = builtins.replaceStrings [ "{{ACCOUNT}}" ] [ accountLabel ] (renderConditionalBlocks userGlobalMemoryTemplate);
                 extraMemory = lib.optionalString
                   (cfg.extraUserMemory != "")
                   ("\n\n" + cfg.extraUserMemory + "\n");
@@ -1510,7 +1561,8 @@
                       autoUpdatesChannel minimumVersion
                       requiredMinimumVersion requiredMaximumVersion;
                     inherit (cfg.ux) outputStyle effortLevel editorMode;
-                    inherit (cfg) attribution includeCoAuthoredBy;
+                    inherit (cfg) attribution includeCoAuthoredBy idleCompaction
+                      disableClaudeAiConnectors;
                   };
                 in
                 {
