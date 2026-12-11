@@ -180,6 +180,7 @@ let
       export CONTINUITY_CHECK=${continuityCheckScript}
       export SESSION_RUBRIC=${./session-rubric.md}
       export TRANSCRIPT_LIB=${./transcript-lib.jq}
+      export PLAN_HEAD=${./plan-head.sh}
     '' + builtins.readFile ./closeout.sh);
 
   # Commands on PATH so slash commands (/closesess, /memcheck) and the user can
@@ -1325,7 +1326,7 @@ in
     };
     thresholdTokens = mkOption {
       type = types.ints.positive;
-      default = 200000;
+      default = 150000;
       description = ''
         Context size (input + cache read + cache creation tokens of the last
         assistant turn) at which a session is asked to park. A fresh session

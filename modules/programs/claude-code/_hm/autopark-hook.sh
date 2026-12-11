@@ -77,7 +77,7 @@ state_dir="$root/.session-state"
 parked_file="$state_dir/parked"
 flag_dir="${XDG_RUNTIME_DIR:-/tmp}/claude-autopark"
 flag="$flag_dir/$sid"
-threshold="${AUTOPARK_THRESHOLD:-200000}"
+threshold="${AUTOPARK_THRESHOLD:-150000}"
 park_line='PARKED - owner: /clear then /next-task'
 
 marker() {
