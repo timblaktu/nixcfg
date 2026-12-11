@@ -634,46 +634,16 @@ in
         fi
       '') cfg.accounts)}
 
-      # Also deploy to base .claude directory if defaultAccount is set
-      ${optionalString (cfg.defaultAccount != null) ''
-        baseSkillsDir="${runtimePath}/.claude/skills"
-        $DRY_RUN_CMD mkdir -p "$baseSkillsDir"
-
-        # Prune stale skills from base directory
-        if [[ -d "$baseSkillsDir" ]]; then
-          for existing in "$baseSkillsDir"/*/; do
-            [[ -d "$existing" ]] || continue
-            skillName="$(basename "$existing")"
-            found=0
-            for declared in "''${declaredSkills[@]}"; do
-              if [[ "$skillName" == "$declared" ]]; then
-                found=1
-                break
-              fi
-            done
-            if [[ "$found" -eq 0 ]]; then
-              echo "  🗑️  Removing stale skill: $skillName from base"
-              $DRY_RUN_CMD rm -rf "$existing"
-            fi
-          done
-        fi
-
-        ${concatStringsSep "\n" (mapAttrsToList (skillName: skillDef: ''
-          skillDir="$baseSkillsDir/${skillName}"
-          $DRY_RUN_CMD mkdir -p "$skillDir"
-
-          ${concatStringsSep "\n" (mapAttrsToList (fileName: filePath:
-            let
-              fileMode = if hasSuffix ".py" fileName || hasSuffix ".sh" fileName then "755" else "644";
-            in ''
-            $DRY_RUN_CMD mkdir -p "$(dirname "$skillDir/${fileName}")"
-            $DRY_RUN_CMD cp "${filePath}" "$skillDir/${fileName}"
-            $DRY_RUN_CMD chmod ${fileMode} "$skillDir/${fileName}"
-          '') skillDef.files)}
-
-          echo "  ✅ Deployed skill: ${skillName} to base"
-        '') allSkills)}
-      ''}
+      # Skills used to be copied a second time into ${runtimePath}/.claude/skills
+      # when defaultAccount was set. Nothing reads that dir as a config dir (bare
+      # `claude` runs on .claude-<defaultAccount>), but a session whose cwd is
+      # under claude-runtime/ discovers it as a project skills dir and lists
+      # every skill twice. Remove the leftover copy; it only ever held
+      # generated files.
+      if [[ -d "${runtimePath}/.claude/skills" ]]; then
+        echo "  🗑️  Removing leftover base skills copy: ${runtimePath}/.claude/skills"
+        $DRY_RUN_CMD rm -rf "${runtimePath}/.claude/skills"
+      fi
 
       echo "✅ Skills deployment complete"
     '';
