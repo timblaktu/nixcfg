@@ -55,5 +55,5 @@ inbox_mark_surfaced() {
 
 # inbox_protocol -> the one-sentence processing instruction.
 inbox_protocol() {
-  printf '%s' 'Run "read your inbox" to process them per the Cross-Session Inbox Bus protocol in your global CLAUDE.md (also .session-state/inbox/README.md if present): read oldest-first per sender, act, archive each to from-<sender>/archive/, and reply into the sender'"'"'s inbox if asked.'
+  printf '%s' 'Run "read your inbox" to process them per the cross-session-inbox skill (invoke it for the full procedure): read oldest-first per sender, act, archive each to from-<sender>/archive/, and reply into the sender'"'"'s inbox if asked.'
 }

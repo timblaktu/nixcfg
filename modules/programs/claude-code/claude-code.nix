@@ -1408,10 +1408,31 @@
             # Claude Code auto-loads the co-deployed RTK.md context file (mirrors
             # what `rtk init -g` adds to ~/.claude/CLAUDE.md). The `@RTK.md` import
             # stays LAST so it reads as a trailing import directive.
+            # Host-conditional template blocks: lines between "<!-- when:<cond> -->"
+            # and "<!-- end:<cond> -->" are kept (markers dropped) only when
+            # templateConditions.<cond> is true, so sessions on other hosts do not
+            # pay context for instructions that cannot apply there. Blocks do not nest.
+            # `source` is never true: it fences template-author notes out of the output.
+            templateConditions = { wsl = isWSLEnabled; source = false; };
+            renderConditionalBlocks = text:
+              let
+                step = acc: line:
+                  let
+                    open = builtins.match "<!-- when:([a-z0-9-]+) -->" line;
+                    close = builtins.match "<!-- end:([a-z0-9-]+) -->" line;
+                  in
+                  if open != null then acc // { keep = templateConditions.${builtins.head open} or false; }
+                  else if close != null then acc // { keep = true; }
+                  else if acc.keep then acc // { out = acc.out ++ [ line ]; }
+                  else acc;
+                result = builtins.foldl' step { keep = true; out = [ ]; } (lib.splitString "\n" text);
+              in
+              lib.concatStringsSep "\n" result.out;
+
             mkClaudeMdTemplate = name:
               let
                 accountLabel = lib.toUpper name;
-                base = builtins.replaceStrings [ "{{ACCOUNT}}" ] [ accountLabel ] userGlobalMemoryTemplate;
+                base = builtins.replaceStrings [ "{{ACCOUNT}}" ] [ accountLabel ] (renderConditionalBlocks userGlobalMemoryTemplate);
                 extraMemory = lib.optionalString
                   (cfg.extraUserMemory != "")
                   ("\n\n" + cfg.extraUserMemory + "\n");

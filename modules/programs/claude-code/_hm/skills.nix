@@ -141,6 +141,16 @@ let
         "SKILL.md" = ./skills/fix-user-plans/SKILL.md;
       };
     };
+    # Moved out of the always-loaded global CLAUDE.md (Tier 2): the full
+    # inbox procedure loads only when an INBOX line or "read your inbox"
+    # calls for it; the template keeps a one-line trigger.
+    cross-session-inbox = {
+      name = "cross-session-inbox";
+      description = "Read, process, send and reply to cross-session inbox messages (the drop-a-file bus between Claude sessions on this host). Use when an `INBOX:` line appears, when the owner says \"read your inbox\" / \"check inbox\", or before messaging or notifying another session.";
+      files = {
+        "SKILL.md" = ./skills/cross-session-inbox/SKILL.md;
+      };
+    };
     # The d2 CLI toolchain for this skill rides in home.packages below
     # (gated on the same switch), matching the screencast/disk-doctor pattern.
     d2-animator = {
@@ -513,6 +523,17 @@ in
           write under `.claude/` - no `permissions.allow` rule can silence it - so
           parking plans there makes every plan-status edit prompt forever; this
           skill performs the one-time, idempotent migration that removes the gate.
+        '';
+      };
+      cross-session-inbox = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Enable the cross-session-inbox skill: the full procedure for the
+          drop-a-file message bus between Claude sessions (layout, message
+          format, read/act/archive/reply, file-first-then-SendMessage). The
+          global CLAUDE.md keeps only a one-line trigger pointing here, so the
+          procedure costs context only when mail is actually waiting.
         '';
       };
       d2-animator = mkOption {
