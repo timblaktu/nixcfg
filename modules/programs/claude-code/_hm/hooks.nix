@@ -221,6 +221,13 @@ let
     export MEMCHECK_MAX_BYTES=${toString cfg.hooks.memoryCuration.indexMaxBytes}
     export MEMCHECK_MAX_LINES=${toString cfg.hooks.memoryCuration.indexMaxLines}
     export MEMCHECK_MAX_CHARS=${toString cfg.hooks.memoryCuration.maxIndexLineChars}
+    export MEMCHECK_BUDGET_GLOBAL_KB=${toString cfg.hooks.memoryCuration.startupBudget.globalKB}
+    export MEMCHECK_BUDGET_PROJECT_KB=${toString cfg.hooks.memoryCuration.startupBudget.projectKB}
+    export MEMCHECK_BUDGET_RULES_KB=${toString cfg.hooks.memoryCuration.startupBudget.rulesKB}
+    export MEMCHECK_BUDGET_MEMORY_KB=${toString cfg.hooks.memoryCuration.startupBudget.memoryKB}
+    export MEMCHECK_BUDGET_TOTAL_KB=${toString cfg.hooks.memoryCuration.startupBudget.totalKB}
+    export MEMCHECK_BUDGET_HANDOFF_KB=${toString cfg.hooks.memoryCuration.startupBudget.handoffKB}
+    export MEMCHECK_STARTUP_LINE=${if cfg.hooks.memoryCuration.startupBudget.enable then "1" else "0"}
   '';
   memBoolEnv = b: if b then "1" else "0";
   memoryGateScript = pkgs.writeShellScript "claude-memory-gate"
@@ -237,6 +244,8 @@ let
     '' + builtins.readFile ./memory-warn.sh);
   memorySessionStartScript = pkgs.writeShellScript "claude-memory-sessionstart"
     (memoryCurationEnv + builtins.readFile ./memory-sessionstart.sh);
+  tier1BudgetWarnScript = pkgs.writeShellScript "claude-tier1-budget-warn"
+    (memoryCurationEnv + builtins.readFile ./tier1-budget-warn.sh);
 
   # Plan 046 T11 — RTK-Tokensave PreToolUse Bash hook (graceful pass-through).
   # RTK (`rtk hook claude`) reads the Bash tool-call JSON on stdin and emits a
@@ -1166,8 +1175,57 @@ in
         description = ''
           On session startup/resume/clear, inject one line of context when the
           current repo's `MEMORY.md` is over budget or has index lines over
-          `maxIndexLineChars`. Silent when healthy; never blocks.
+          `maxIndexLineChars`. Silent when healthy; never blocks. Also carries
+          the `startupBudget` total line when that is enabled.
         '';
+      };
+      # Plan 072 T14 - budget for the files Claude Code loads at EVERY session
+      # start (Tier 1). memcheck.sh --startup reports them; SessionStart shows
+      # the total; a PreToolUse advisory warns (never blocks) when an edit
+      # grows a Tier 1 file and leaves its group over budget.
+      startupBudget = {
+        enable = mkOption {
+          type = types.bool;
+          default = true;
+          description = ''
+            Startup-context budget: a `startupContext:` line at every session
+            start (requires `sessionStartWarn`) with the always-loaded total vs
+            budget, and a PreToolUse Edit/Write warning when an edit grows a
+            Tier 1 file (global CLAUDE.md template, project CLAUDE.md /
+            CLAUDE.local.md, `.claude/rules` files without `paths:`,
+            `MEMORY.md`) and leaves its group over budget. Warn-only.
+          '';
+        };
+        globalKB = mkOption {
+          type = types.ints.positive;
+          default = 14;
+          description = "Budget (KiB) for the global CLAUDE.md (measured on the generated file; the warning fires on its template source).";
+        };
+        projectKB = mkOption {
+          type = types.ints.positive;
+          default = 10;
+          description = "Budget (KiB) for project CLAUDE.md + .claude/CLAUDE.md + CLAUDE.local.md (per directory; the report sums cwd and its ancestors).";
+        };
+        rulesKB = mkOption {
+          type = types.ints.positive;
+          default = 4;
+          description = "Budget (KiB) for all `.claude/rules/**/*.md` files with no `paths:` frontmatter (they load at startup).";
+        };
+        memoryKB = mkOption {
+          type = types.ints.positive;
+          default = 10;
+          description = "Soft budget (KiB) for `MEMORY.md`. The hard block stays at `indexMaxBytes`.";
+        };
+        totalKB = mkOption {
+          type = types.ints.positive;
+          default = 34;
+          description = "Budget (KiB) for the sum of the four Tier 1 groups (~14.5k tokens at ~2.35 bytes/token).";
+        };
+        handoffKB = mkOption {
+          type = types.ints.positive;
+          default = 8;
+          description = "Report-only budget (KiB) for `.session-state/HANDOFF.md` (read on demand, not at startup).";
+        };
       };
     };
 
@@ -1941,7 +1999,21 @@ in
               '';
               continueOnError = false;
               timeout = 10;
-            });
+            })
+          # Plan 072 T14: Tier 1 growth advisory (additionalContext only,
+          # never blocks; logged as WARN in guardrails.log).
+          ++ lib.optional mc.startupBudget.enable (mkHook {
+            matcher = "Edit|MultiEdit|Write";
+            command = ''
+              ${guardrailPrelude}
+              __tb_out="$(${tier1BudgetWarnScript})" || exit 0
+              [ -n "$__tb_out" ] || exit 0
+              gr_log memoryCuration.startupBudget WARN
+              printf '%s\n' "$__tb_out"
+            '';
+            continueOnError = true;
+            timeout = 10;
+          });
           PostToolUse = lib.optional (mc.warnDuplicates || mc.warnOrphans) (mkHook {
             matcher = "Write";
             command = "${memoryWarnScript}";

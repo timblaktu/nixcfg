@@ -64,6 +64,15 @@ hundreds); summarize and offer to enumerate.
 - **Broken index pointers**: index `(slug.md)` links whose file is missing on disk.
 Report counts + a few examples each. These are SIGNALS for a later sweep, not actions now.
 
+## Step 5b: Startup-context budget
+
+`MEMORY.md` is one of four file groups loaded at EVERY session start. Run
+`claude-memcheck --startup` (from the session cwd) and include its table: global CLAUDE.md,
+project CLAUDE.md files, unscoped `.claude/rules`, `MEMORY.md`, the TOTAL vs budget, plus the
+on-demand HANDOFF.md and plan sizes. Name the biggest over-budget group; the fix is to move
+non-must-fire content to Tier 2 (path-scoped rule, nested CLAUDE.md, skill, topic file), never
+to word-trim.
+
 ## Step 6: Verdict
 
 Emit a single GREEN / AMBER / RED verdict (use the compact fixed-field block style, not prose):
