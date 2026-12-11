@@ -147,8 +147,18 @@ let
   # continuity-check.sh is also a standalone command (/closesess calls it).
   continuityCheckScript = pkgs.writeShellScript "claude-continuity-check"
     (''
-      export PATH=${makeBinPath [ pkgs.git pkgs.coreutils pkgs.gawk ]}:$PATH
-    '' + builtins.readFile ./continuity-check.sh);
+      export PATH=${makeBinPath [ pkgs.git pkgs.coreutils pkgs.gawk pkgs.gnused ]}:$PATH
+    '' + planShapeEnv + builtins.readFile ./continuity-check.sh);
+  # Plan 072 T14 step 4 - lean plan shape. plan-archive.sh moves history out
+  # of a plan (`claude-closeout archive`) and reports shape violations
+  # (`claude-closeout shape`, `claude-closeout check`, the PreToolUse advisory).
+  planShapeEnv = ''
+    export PLAN_ARCHIVE=${./plan-archive.sh}
+    export PLAN_ROW_CHARS=${toString cfg.hooks.memoryCuration.startupBudget.planRowChars}
+    export PLAN_BANNER_KB=${toString cfg.hooks.memoryCuration.startupBudget.planBannerKB}
+    export PLAN_TASK_BLOCK_KB=${toString cfg.hooks.memoryCuration.startupBudget.planTaskBlockKB}
+    export MEMCHECK_BUDGET_HANDOFF_KB=${toString cfg.hooks.memoryCuration.startupBudget.handoffKB}
+  '';
   preCompactHookScript = pkgs.writeShellScript "claude-pre-compact-hook"
     (''
       export PATH=${makeBinPath [ pkgs.coreutils ]}:$PATH
@@ -181,7 +191,7 @@ let
       export SESSION_RUBRIC=${./session-rubric.md}
       export TRANSCRIPT_LIB=${./transcript-lib.jq}
       export PLAN_HEAD=${./plan-head.sh}
-    '' + builtins.readFile ./closeout.sh);
+    '' + planShapeEnv + builtins.readFile ./closeout.sh);
 
   # Commands on PATH so slash commands (/closesess, /memcheck) and the user can
   # call the same engines the hooks use. Thin exec wrappers around the store
@@ -227,9 +237,8 @@ let
     export MEMCHECK_BUDGET_RULES_KB=${toString cfg.hooks.memoryCuration.startupBudget.rulesKB}
     export MEMCHECK_BUDGET_MEMORY_KB=${toString cfg.hooks.memoryCuration.startupBudget.memoryKB}
     export MEMCHECK_BUDGET_TOTAL_KB=${toString cfg.hooks.memoryCuration.startupBudget.totalKB}
-    export MEMCHECK_BUDGET_HANDOFF_KB=${toString cfg.hooks.memoryCuration.startupBudget.handoffKB}
     export MEMCHECK_STARTUP_LINE=${if cfg.hooks.memoryCuration.startupBudget.enable then "1" else "0"}
-  '';
+  '' + planShapeEnv;
   memBoolEnv = b: if b then "1" else "0";
   memoryGateScript = pkgs.writeShellScript "claude-memory-gate"
     (memoryCurationEnv + ''
@@ -1225,7 +1234,25 @@ in
         handoffKB = mkOption {
           type = types.ints.positive;
           default = 8;
-          description = "Report-only budget (KiB) for `.session-state/HANDOFF.md` (read on demand, not at startup).";
+          description = "Budget (KiB) for `.session-state/HANDOFF.md` (read on demand, not at startup): reported by `--startup` and WARNed by `claude-closeout check`.";
+        };
+        # Plan 072 T14 step 4 - lean plan shape (warn-only; `claude-closeout
+        # shape` / `check` report it, the PreToolUse advisory warns when an
+        # edit of user-plans/NNN-*.md makes it worse).
+        planRowChars = mkOption {
+          type = types.ints.positive;
+          default = 400;
+          description = "Budget (characters) for one open progress-table row of a user-plan (ID, short title, type, deps, status; notes go in the task block).";
+        };
+        planBannerKB = mkOption {
+          type = types.ints.positive;
+          default = 4;
+          description = "Budget (KiB) for a plan's ACTIVE FOCUS / RESUME SCOPE banner (current state only; history goes to the plan archive).";
+        };
+        planTaskBlockKB = mkOption {
+          type = types.ints.positive;
+          default = 6;
+          description = "Budget (KiB) for one open task block of a user-plan (current state, DoD, remaining; session history goes to the plan archive).";
         };
       };
     };
