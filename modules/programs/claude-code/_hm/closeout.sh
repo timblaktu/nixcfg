@@ -25,6 +25,10 @@
 #                      compare the store against the snapshot: index bytes and
 #                      lines before/after, topic files added/deleted/modified,
 #                      changed-line counts; --full also prints the unified diff
+#   plan-head [PLAN] [MAX_BYTES]
+#                      bounded extract of a plan (banner, table, open task
+#                      blocks, outline with line ranges); PLAN defaults to the
+#                      .session-state/active-plan pointer. Used by /next-task.
 #   mark               record that /closesess completed in THIS session
 #                      (first line of .session-state/closesess-ran = session id)
 #   mark --from-last   record that the previous session was reflected on
@@ -236,6 +240,16 @@ case "$cmd" in
       printf '\n'
       diff -ruN -x .meta -- "$snapdir" "$md" 2>/dev/null | grep -v '^diff -ruN' || true
     fi
+    ;;
+
+  plan-head)
+    p="${1:-}"
+    if [ -z "$p" ]; then
+      [ -s "$state_dir/active-plan" ] || die "no plan given and no $state_dir/active-plan pointer"
+      p="$(head -n1 "$state_dir/active-plan")"
+    fi
+    case "$p" in /*) ;; *) [ -r "$p" ] || p="$proj/$p" ;; esac
+    exec bash "${PLAN_HEAD:-$here/plan-head.sh}" "$p" "${2:-40000}"
     ;;
 
   mark)

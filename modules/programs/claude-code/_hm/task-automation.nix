@@ -101,6 +101,14 @@ let
 
     Plan file: $ARGUMENTS
 
+    HOW TO READ THE PLAN (token budget, plan 072 T14): do NOT Read the whole plan file. Run
+    `claude-closeout plan-head [PLAN]` (no argument = the active-plan pointer). It prints the
+    preamble, the ACTIVE FOCUS banner (newest part), the progress-table rows, constraint/rollout/
+    frontier sections and the full block of every NOT-COMPLETE task, then an OUTLINE with the line
+    range of every heading. Work from that. When you need anything else (an elided banner tail, a
+    COMPLETE task's detail, a cut row), Read just those lines with offset/limit from the OUTLINE.
+    Before editing the plan, Read the lines you will change (offset/limit) - never the whole file.
+
     PLAN SELECTION (when no plan file argument is provided):
     FIRST, the explicit per-worktree pointer (highest precedence):
     - If "$CLAUDE_PROJECT_DIR/.session-state/active-plan" exists and is non-empty, read the

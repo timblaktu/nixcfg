@@ -7,7 +7,7 @@ You are closing out a session. Mode from the argument: `$ARGUMENTS`
 - `deep` = **DEEP** (milestone reached, plan finished, or the user asked): CHEAP plus the deep pass in step 4
 - `--from-last` = reflect on the PREVIOUS session, which ended without a close-out (see the last section)
 
-Ground rules: VERIFY, never assert. Investigate now (run the command, re-read the file, re-fetch the live state) instead of answering from memory. Be skeptical of your own earlier claims. Every fact this command needs from disk comes from `claude-closeout` (on PATH; `claude-closeout help` lists subcommands), so start from its output, not recollection.
+Ground rules: VERIFY, never assert. Investigate now (run the command, re-read the file, re-fetch the live state) instead of answering from memory. Be skeptical of your own earlier claims. Every fact this command needs from disk comes from `claude-closeout` (on PATH; `claude-closeout help` lists subcommands), so start from its output, not recollection. Read the plan through `claude-closeout plan-head` (bounded extract + line-ranged OUTLINE) and Read only the line ranges you edit (offset/limit); never Read a whole plan file.
 
 ## 1. Baseline
 

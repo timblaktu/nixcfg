@@ -180,6 +180,7 @@ let
       export CONTINUITY_CHECK=${continuityCheckScript}
       export SESSION_RUBRIC=${./session-rubric.md}
       export TRANSCRIPT_LIB=${./transcript-lib.jq}
+      export PLAN_HEAD=${./plan-head.sh}
     '' + builtins.readFile ./closeout.sh);
 
   # Commands on PATH so slash commands (/closesess, /memcheck) and the user can
