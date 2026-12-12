@@ -44,6 +44,14 @@ if [ "$mode" = autoclear ]; then
   pane="$2" sid="$3" root="$4" tp="$5" secs="$6"
   log="${XDG_RUNTIME_DIR:-/tmp}/claude-autopark/autoclear.log"
   say() { printf '%s %s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$sid" "$pane" "$*" >>"$log" 2>/dev/null; }
+  # One job per park: a session that started before an install keeps its old hook
+  # entries next to the new ones, so two Stop hooks each start a job, and two jobs
+  # typing at once submit `/clear/clear` as a prompt (nothing cleared). mkdir is
+  # atomic: the first job wins, any other exits. The lock is never removed while
+  # the session id lives (a new id after /clear; tmpfs drops it on reboot).
+  # Only copies of this script that have the lock honour it.
+  mkdir -p "${log%/*}" 2>/dev/null
+  mkdir -- "${log%/*}/$sid.clearing" 2>/dev/null || { say "SKIP duplicate auto-clear job"; exit 0; }
   t="$(command -v tmux 2>/dev/null)" || { say "SKIP no tmux"; exit 0; }
   parked_file="$root/.session-state/parked"
   sig() { stat -c '%s:%Y' -- "$tp" 2>/dev/null; }
