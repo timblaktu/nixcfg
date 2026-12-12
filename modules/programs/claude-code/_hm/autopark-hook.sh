@@ -24,7 +24,8 @@
 # context-size field to hooks as of 2.1.332). Only the transcript's tail is read.
 #
 # The Nix wrapper exports PATH (jq, coreutils) plus:
-#   AUTOPARK_THRESHOLD   tokens (a number in $XDG_RUNTIME_DIR/claude-autopark/threshold overrides it at hook time)
+#   AUTOPARK_THRESHOLD   tokens (a number in $XDG_RUNTIME_DIR/claude-autopark/threshold overrides it at
+#                        hook time host-wide; <worktree>/.session-state/autopark-threshold for one worktree)
 #   AUTOPARK_REASK_STEP  tokens above the last ask before asking again
 #   AUTOPARK_TMUX_STATE  path to the tmux-cmd-state writer ("" = no marker)
 # Any failure degrades to "do nothing" (exit 0): parking must never wedge a session.
@@ -100,6 +101,10 @@ threshold="${AUTOPARK_THRESHOLD:-150000}"
 # wrapper path, and so AUTOPARK_THRESHOLD, was fixed when they started).
 # `printf 120000 > $XDG_RUNTIME_DIR/claude-autopark/threshold`; remove to revert.
 thr_override="$(cat "$flag_dir/threshold" 2>/dev/null)"
+case "$thr_override" in '' | *[!0-9]* | 0) ;; *) threshold="$thr_override" ;; esac
+# Per-worktree override (wins over the host-wide one): affects only sessions in
+# this worktree, e.g. a live test at a low threshold without touching others.
+thr_override="$(cat "$state_dir/autopark-threshold" 2>/dev/null)"
 case "$thr_override" in '' | *[!0-9]* | 0) ;; *) threshold="$thr_override" ;; esac
 step="${AUTOPARK_REASK_STEP:-20000}"
 case "$step" in '' | *[!0-9]* | 0) step=20000 ;; esac
