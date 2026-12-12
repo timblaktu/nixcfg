@@ -264,7 +264,11 @@ let
     (''
       export PATH=${makeBinPath [ pkgs.jq pkgs.coreutils pkgs.util-linux pkgs.gnused pkgs.gnugrep ]}:$PATH
       export AUTOPARK_THRESHOLD=${toString cfg.autoPark.thresholdTokens}
-      export AUTOPARK_AUTOCLEAR_SECS=${toString (if cfg.autoPark.autoClear.enable then cfg.autoPark.autoClear.idleMinutes * 60 else 0)}
+      export AUTOPARK_REASK_STEP=${toString cfg.autoPark.reaskStepTokens}
+      export AUTOPARK_AUTOCLEAR=${if cfg.autoPark.autoClear.enable then "1" else "0"}
+      export AUTOPARK_AUTOCLEAR_SECS=${toString cfg.autoPark.autoClear.delaySeconds}
+      export AUTOPARK_AUTOCLEAR_RESUME=${if cfg.autoPark.autoClear.resume then "1" else "0"}
+      export AUTOPARK_AUTOCLEAR_SKIP_INVIEW=${if cfg.autoPark.autoClear.skipInView then "1" else "0"}
       export AUTOPARK_TMUX_STATE=${lib.optionalString cfg.tmuxStatus.enable "${tmuxCmdState.mkHelper { }}/bin/tmux-cmd-state"}
     '' + builtins.readFile ./autopark-hook.sh);
 
@@ -1360,25 +1364,49 @@ in
         starts around 100k-125k.
       '';
     };
+    reaskStepTokens = mkOption {
+      type = types.ints.positive;
+      default = 20000;
+      description = ''
+        An ignored park request repeats once the context is this many tokens
+        above its size at the previous request (not while /closesess is already
+        running). The request is also checked mid-turn (PostToolUse, and before an
+        AskUserQuestion dialog), not only at turn end. Runtime override of the
+        threshold for RUNNING sessions: write the number to
+        $XDG_RUNTIME_DIR/claude-autopark/threshold.
+      '';
+    };
     autoClear = {
       enable = mkOption {
         type = types.bool;
-        default = false;
+        default = true;
         description = ''
-          After a session parks, resume it without the owner: the session's own
-          Stop hook starts a detached job for its own tmux pane. After
-          `idleMinutes` the job checks that the session is still parked, the pane
-          is not in view, the transcript has not changed, the input box is empty
-          and no dialog is showing; only then it types /clear and, once the new
-          session has started, /next-task. Any failed check leaves the PARKED
-          marker for the owner. It never exits, relaunches or resumes a session.
+          Clear a session as soon as it has parked, so the owner finds a blank
+          session and only types /next-task. No hook, API or model tool can run
+          /clear (it is a keystroke command), so the session's own Stop hook starts
+          a detached job that types it into the session's own tmux pane. After
+          `delaySeconds` the job checks that the session is still parked, the
+          transcript has not changed, the input box is empty and no dialog is
+          showing (retrying for up to 20 s while the parking turn finishes); only
+          then it types /clear. Any failed check leaves the PARKED marker for the
+          owner. It never exits, relaunches or resumes a session.
           Log: $XDG_RUNTIME_DIR/claude-autopark/autoclear.log.
         '';
       };
-      idleMinutes = mkOption {
-        type = types.ints.positive;
-        default = 10;
-        description = "Minutes a parked session must sit untouched before auto-clear acts.";
+      delaySeconds = mkOption {
+        type = types.ints.unsigned;
+        default = 0;
+        description = "Extra seconds to wait after parking before /clear (0 = as soon as the session is idle).";
+      };
+      resume = mkOption {
+        type = types.bool;
+        default = false;
+        description = "Also type /next-task after /clear. Off: the owner types it.";
+      };
+      skipInView = mkOption {
+        type = types.bool;
+        default = false;
+        description = "Do not clear a pane the owner is looking at (active pane, active window, attached session).";
       };
     };
   };
@@ -1983,6 +2011,23 @@ in
           (mkHook {
             matcher = "";
             command = "${autoparkHookScript} stop";
+            continueOnError = true;
+            timeout = 10;
+          })
+        ];
+        # Mid-turn check: Stop fires only when a turn ENDS.
+        PostToolUse = [
+          (mkHook {
+            matcher = "";
+            command = "${autoparkHookScript} tool";
+            continueOnError = true;
+            timeout = 10;
+          })
+        ];
+        PreToolUse = [
+          (mkHook {
+            matcher = "AskUserQuestion";
+            command = "${autoparkHookScript} tool-now";
             continueOnError = true;
             timeout = 10;
           })
