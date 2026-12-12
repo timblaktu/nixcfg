@@ -231,6 +231,7 @@ let
     (''
       export PATH=${makeBinPath [ pkgs.jq pkgs.coreutils pkgs.util-linux pkgs.gnused pkgs.gnugrep ]}:$PATH
       export AUTOPARK_THRESHOLD=${toString cfg.autoPark.thresholdTokens}
+      export AUTOPARK_REASK_STEP=${toString cfg.autoPark.reaskStepTokens}
       export AUTOPARK_AUTOCLEAR_SECS=${toString (if cfg.autoPark.autoClear.enable then cfg.autoPark.autoClear.idleMinutes * 60 else 0)}
       export AUTOPARK_TMUX_STATE=${lib.optionalString cfg.tmuxStatus.enable "${tmuxCmdState.mkHelper { }}/bin/tmux-cmd-state"}
     '' + builtins.readFile ./autopark-hook.sh);
@@ -1226,6 +1227,18 @@ in
         starts around 100k-125k.
       '';
     };
+    reaskStepTokens = mkOption {
+      type = types.ints.positive;
+      default = 20000;
+      description = ''
+        An ignored park request repeats once the context is this many tokens
+        above its size at the previous request (not while /closesess is already
+        running). The request is also checked mid-turn (PostToolUse, and before an
+        AskUserQuestion dialog), not only at turn end. Runtime override of the
+        threshold for RUNNING sessions: write the number to
+        $XDG_RUNTIME_DIR/claude-autopark/threshold.
+      '';
+    };
     autoClear = {
       enable = mkOption {
         type = types.bool;
@@ -1848,6 +1861,23 @@ in
           (mkHook {
             matcher = "";
             command = "${autoparkHookScript} stop";
+            continueOnError = true;
+            timeout = 10;
+          })
+        ];
+        # Mid-turn check: Stop fires only when a turn ENDS.
+        PostToolUse = [
+          (mkHook {
+            matcher = "";
+            command = "${autoparkHookScript} tool";
+            continueOnError = true;
+            timeout = 10;
+          })
+        ];
+        PreToolUse = [
+          (mkHook {
+            matcher = "AskUserQuestion";
+            command = "${autoparkHookScript} tool-now";
             continueOnError = true;
             timeout = 10;
           })

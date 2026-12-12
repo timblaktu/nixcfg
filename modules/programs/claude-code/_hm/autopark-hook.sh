@@ -7,9 +7,14 @@
 #        re-assert the tmux `parked` marker (a new prompt set `running`).
 #     2. Asked already (flag for this session_id) and the reply ends with the
 #        PARKED line: write .session-state/parked + set the marker.
-#     3. Not asked yet and context >= threshold: write the flag and block ONCE
-#        with the park instruction. The flag makes a second ask impossible, so
-#        it cannot loop.
+#     3. Over the threshold and never asked, or asked and since grown by
+#        AUTOPARK_REASK_STEP: write the flag (= tokens at this ask) and block with
+#        the park instruction. Repeats are bounded: each needs +step tokens, and
+#        none while /closesess is already running for this session.
+#   autopark-hook tool | tool-now
+#                         PostToolUse / PreToolUse(AskUserQuestion). The same check
+#                         while a turn runs, injected as additionalContext.
+#                         `tool` reads the transcript at most once per 10 s.
 #   autopark-hook start   SessionStart (startup|clear): remove the parked file
 #                         and this session's flag (the marker is cleared by the
 #                         tmuxStatus SessionStart mapping).
@@ -19,7 +24,8 @@
 # context-size field to hooks as of 2.1.332). Only the transcript's tail is read.
 #
 # The Nix wrapper exports PATH (jq, coreutils) plus:
-#   AUTOPARK_THRESHOLD   tokens
+#   AUTOPARK_THRESHOLD   tokens (a number in $XDG_RUNTIME_DIR/claude-autopark/threshold overrides it at hook time)
+#   AUTOPARK_REASK_STEP  tokens above the last ask before asking again
 #   AUTOPARK_TMUX_STATE  path to the tmux-cmd-state writer ("" = no marker)
 # Any failure degrades to "do nothing" (exit 0): parking must never wedge a session.
 set -u
@@ -78,6 +84,13 @@ parked_file="$state_dir/parked"
 flag_dir="${XDG_RUNTIME_DIR:-/tmp}/claude-autopark"
 flag="$flag_dir/$sid"
 threshold="${AUTOPARK_THRESHOLD:-150000}"
+# Runtime override: a threshold change applies to RUNNING sessions (their hook
+# wrapper path, and so AUTOPARK_THRESHOLD, was fixed when they started).
+# `printf 120000 > $XDG_RUNTIME_DIR/claude-autopark/threshold`; remove to revert.
+thr_override="$(cat "$flag_dir/threshold" 2>/dev/null)"
+case "$thr_override" in '' | *[!0-9]* | 0) ;; *) threshold="$thr_override" ;; esac
+step="${AUTOPARK_REASK_STEP:-20000}"
+case "$step" in '' | *[!0-9]* | 0) step=20000 ;; esac
 park_line='PARKED - owner: /clear then /next-task'
 
 marker() {
@@ -87,7 +100,7 @@ marker() {
 context_tokens() {
   tp="$(field transcript_path)"
   [ -r "$tp" ] || return 0
-  tail -n 2000 -- "$tp" 2>/dev/null | jq -Rr '
+  tail -n "${1:-2000}" -- "$tp" 2>/dev/null | jq -Rr '
     fromjson?
     | select(.type == "assistant" and (.isSidechain | not) and (.message.usage | type) == "object")
     | .message.usage
@@ -95,9 +108,64 @@ context_tokens() {
   ' 2>/dev/null | tail -n 1
 }
 
+is_parked() {
+  [ -f "$parked_file" ] && [ "$(jq -r '.session_id // empty' "$parked_file" 2>/dev/null)" = "$sid" ]
+}
+
+# ask_needed TOKENS: 0 = ask now. First crossing of the threshold, or a REPEAT
+# once the context is `step` tokens above the size at the last ask (an ignored
+# ask is not final). No repeat while the close-out is under way: /closesess
+# stamps .session-state/closesess-ran with the session id, newer than the flag.
+ask_needed() {
+  [ "$1" -ge "$threshold" ] || return 1
+  [ -f "$flag" ] || return 0
+  prev="$(cat "$flag" 2>/dev/null)"
+  case "$prev" in '' | *[!0-9]*) prev=0 ;; esac
+  [ "$1" -ge $((prev + step)) ] || return 1
+  if [ "$(cat "$state_dir/closesess-ran" 2>/dev/null)" = "$sid" ] && [ "$state_dir/closesess-ran" -nt "$flag" ]; then
+    return 1
+  fi
+  return 0
+}
+
+# ask_text TOKENS: the instruction, firmer on a repeat. Call BEFORE the flag is rewritten.
+ask_text() {
+  if [ -f "$flag" ]; then
+    printf 'REMINDER: context is now %s tokens (park threshold %s) and you were already asked to park at %s. Stop starting new work. Finish or checkpoint the current step (do not abandon a running pipeline watch without recording it), run /closesess, then end your reply with one line: %s' \
+      "$1" "$threshold" "$(cat "$flag" 2>/dev/null)" "$park_line"
+  else
+    printf 'Context is %s tokens (park threshold %s). At the next safe point (finish or checkpoint the current step; do not abandon a running pipeline watch without recording it), run /closesess, then end your reply with one line: %s' \
+      "$1" "$threshold" "$park_line"
+  fi
+}
+
 case "$mode" in
   start)
-    rm -f -- "$parked_file" "$flag"
+    rm -f -- "$parked_file" "$flag" "$flag.chk"
+    ;;
+
+  # PostToolUse / PreToolUse(AskUserQuestion): the same check while a turn is
+  # still running (Stop only fires when a turn ENDS, so a long autonomous turn or
+  # a turn parked on a dialog crossed the threshold unnoticed). Injects the ask as
+  # additionalContext. `tool` is throttled to one transcript read per 10 s;
+  # `tool-now` (the pre-dialog hook) always checks. A session ALREADY sitting in a
+  # dialog runs no hook: that case needs an outside watcher.
+  tool | tool-now)
+    is_parked && exit 0
+    if [ "$mode" = tool ]; then
+      now="$(date +%s)"
+      last_chk="$(stat -c %Y -- "$flag.chk" 2>/dev/null || echo 0)"
+      [ $((now - last_chk)) -ge 10 ] || exit 0
+      mkdir -p "$flag_dir" && : >"$flag.chk" || exit 0
+    fi
+    tokens="$(context_tokens 400)"
+    case "$tokens" in '' | *[!0-9]*) exit 0 ;; esac
+    ask_needed "$tokens" || exit 0
+    reason="$(ask_text "$tokens")"
+    mkdir -p "$flag_dir" && printf '%s\n' "$tokens" >"$flag" || exit 0
+    ev="$(field hook_event_name)"
+    case "$ev" in PreToolUse | PostToolUse) ;; *) ev=PostToolUse ;; esac
+    jq -cn --arg e "$ev" --arg r "$reason" '{hookSpecificOutput: {hookEventName: $e, additionalContext: $r}}'
     ;;
 
   stop)
@@ -126,17 +194,17 @@ case "$mode" in
             setsid -f "$0" autoclear "$TMUX_PANE" "$sid" "$root" "$(field transcript_path)" \
               "$AUTOPARK_AUTOCLEAR_SECS" </dev/null >/dev/null 2>&1 || true
           fi
+          exit 0
           ;;
       esac
-      exit 0
     fi
 
-    # 3. First crossing: ask once.
+    # 3. Over the threshold and asked never (or ignored, +step since): block with the ask.
     tokens="$(context_tokens)"
     case "$tokens" in '' | *[!0-9]*) exit 0 ;; esac
-    [ "$tokens" -ge "$threshold" ] || exit 0
+    ask_needed "$tokens" || exit 0
+    reason="$(ask_text "$tokens")"
     mkdir -p "$flag_dir" && printf '%s\n' "$tokens" >"$flag" || exit 0
-    reason="Context is $tokens tokens (park threshold $threshold). At the next safe point (finish or checkpoint the current step; do not abandon a running pipeline watch without recording it), run /closesess, then end your reply with one line: $park_line"
     jq -cn --arg r "$reason" '{decision: "block", reason: $r}'
     ;;
 esac
