@@ -43,12 +43,17 @@ if [ "$mode" = autoclear ]; then
   t="$(command -v tmux 2>/dev/null)" || { say "SKIP no tmux"; exit 0; }
   parked_file="$root/.session-state/parked"
   sig() { stat -c '%s:%Y' -- "$tp" 2>/dev/null; }
+  # Settle: this job starts inside the Stop hook, before the turn has ended and
+  # the transcript has its last writes. Take the baseline only after it.
+  sleep 2
   before="$(sig)"
-  sleep "$secs"
+  [ "$secs" -le 0 ] || sleep "$secs"
   # Guard 1: still parked, by this session.
   [ "$(jq -r '.session_id // empty' "$parked_file" 2>/dev/null)" = "$sid" ] || { say "SKIP not parked any more"; exit 0; }
-  # Guard 2: nobody is looking at the pane (active pane of the active window of an attached session).
-  [ "$("$t" display -p -t "$pane" '#{pane_active}#{window_active}#{session_attached}' 2>/dev/null)" != 111 ] || { say "SKIP pane is in view"; exit 0; }
+  # Guard 2 (AUTOPARK_AUTOCLEAR_SKIP_INVIEW=1 only): nobody is looking at the pane.
+  if [ "${AUTOPARK_AUTOCLEAR_SKIP_INVIEW:-0}" = 1 ]; then
+    [ "$("$t" display -p -t "$pane" '#{pane_active}#{window_active}#{session_attached}' 2>/dev/null)" != 111 ] || { say "SKIP pane is in view"; exit 0; }
+  fi
   # Guard 3: the session did nothing since parking.
   [ "$(sig)" = "$before" ] || { say "SKIP transcript changed"; exit 0; }
   # Guard 4: empty input box and no dialog. Claude Code draws the input as a
@@ -58,12 +63,19 @@ if [ "$mode" = autoclear ]; then
     case "$screen" in *"Do you want"* | *"❯ 1."*) return 1 ;; esac
     printf '%s\n' "$screen" | sed 's/\xc2\xa0/ /g' | grep -qx '❯ *'
   }
-  idle_input || { say "SKIP input not empty or a prompt is showing"; exit 0; }
+  # The turn that parked may still be finishing: retry for up to 20 s.
+  i=0
+  until idle_input; do
+    i=$((i + 1))
+    [ "$i" -lt 20 ] || { say "SKIP input not empty or a prompt is showing"; exit 0; }
+    sleep 1
+  done
   "$t" send-keys -t "$pane" -l '/clear' && "$t" send-keys -t "$pane" Enter || { say "FAIL send /clear"; exit 0; }
-  # Wait for SessionStart(clear) to remove the parked file, then resume.
+  # Wait for SessionStart(clear) to remove the parked file.
   i=0
   while [ -f "$parked_file" ] && [ "$i" -lt 60 ]; do sleep 1; i=$((i + 1)); done
   [ ! -f "$parked_file" ] || { say "STOP /clear sent but parked file remained"; exit 0; }
+  if [ "${AUTOPARK_AUTOCLEAR_RESUME:-0}" != 1 ]; then say "OK sent /clear"; exit 0; fi
   sleep 2
   idle_input || { say "STOP after /clear: input not idle"; exit 0; }
   "$t" send-keys -t "$pane" -l '/next-task' && "$t" send-keys -t "$pane" Enter || { say "FAIL send /next-task"; exit 0; }
@@ -190,9 +202,9 @@ case "$mode" in
             mv -f -- "$tmp" "$parked_file"
           marker parked
           # Phase 2 (opt-in): schedule this pane's own guarded /clear + /next-task.
-          if [ "${AUTOPARK_AUTOCLEAR_SECS:-0}" -gt 0 ] && [ -n "${TMUX_PANE:-}" ]; then
+          if [ "${AUTOPARK_AUTOCLEAR:-0}" = 1 ] && [ -n "${TMUX_PANE:-}" ]; then
             setsid -f "$0" autoclear "$TMUX_PANE" "$sid" "$root" "$(field transcript_path)" \
-              "$AUTOPARK_AUTOCLEAR_SECS" </dev/null >/dev/null 2>&1 || true
+              "${AUTOPARK_AUTOCLEAR_SECS:-0}" </dev/null >/dev/null 2>&1 || true
           fi
           exit 0
           ;;
