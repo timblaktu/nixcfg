@@ -1214,8 +1214,12 @@ in
         with "PARKED - owner: /clear then /next-task". When that reply arrives,
         the session writes `.session-state/parked` (JSON: worktree, session_id,
         context_tokens, threshold, parked_at; fields are only ever added) and its
-        tmux pane shows the blue `parked` marker until /clear. Then /clear +
-        /next-task resume it from its handoff. Nothing is compacted and the
+        tmux pane shows the blue `parked` marker. Then /clear +
+        /next-task resume it from its handoff. Between the /clear and the
+        owner's next prompt the session stays visibly waiting:
+        `.session-state/resume-pending` (the parked JSON + cleared_at) exists,
+        the blue marker is re-set, and the powerline status line shows
+        "PARKED - type /next-task". Nothing is compacted and the
         process never exits. Every turn re-sends the whole context, so frequent
         parking is the intended behaviour: lower the threshold freely, and do not
         add logic that delays parking.
@@ -1223,11 +1227,12 @@ in
     };
     thresholdTokens = mkOption {
       type = types.ints.positive;
-      default = 150000;
+      default = 100000;
       description = ''
         Context size (input + cache read + cache creation tokens of the last
         assistant turn) at which a session is asked to park. A fresh session
-        starts around 100k-125k.
+        with project context and /next-task loaded starts below 70k, and
+        /closesess itself uses context, so 100k parks after one or two rounds.
       '';
     };
     reaskStepTokens = mkOption {
@@ -1901,6 +1906,15 @@ in
           (mkHook {
             matcher = "startup|clear";
             command = "${autoparkHookScript} start";
+            continueOnError = true;
+            timeout = 5;
+          })
+        ];
+        # The owner typed: drop the "waiting for /next-task" state.
+        UserPromptSubmit = [
+          (mkHook {
+            matcher = "";
+            command = "${autoparkHookScript} prompt";
             continueOnError = true;
             timeout = 5;
           })

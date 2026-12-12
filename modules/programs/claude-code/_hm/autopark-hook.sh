@@ -16,8 +16,11 @@
 #                         while a turn runs, injected as additionalContext.
 #                         `tool` reads the transcript at most once per 10 s.
 #   autopark-hook start   SessionStart (startup|clear): remove the parked file
-#                         and this session's flag (the marker is cleared by the
-#                         tmuxStatus SessionStart mapping).
+#                         and this session's flag. If it was parked, write
+#                         .session-state/resume-pending and re-set the blue
+#                         marker, so the session stays visibly "waiting for
+#                         /next-task" (a /clear wipes the screen and token gauge).
+#   autopark-hook prompt  UserPromptSubmit: remove resume-pending.
 #
 # Context size = input + cache_read + cache_creation tokens of the LAST
 # non-sidechain assistant entry in the transcript (Claude Code passes no
@@ -96,7 +99,7 @@ state_dir="$root/.session-state"
 parked_file="$state_dir/parked"
 flag_dir="${XDG_RUNTIME_DIR:-/tmp}/claude-autopark"
 flag="$flag_dir/$sid"
-threshold="${AUTOPARK_THRESHOLD:-150000}"
+threshold="${AUTOPARK_THRESHOLD:-100000}"
 # Runtime override: a threshold change applies to RUNNING sessions (their hook
 # wrapper path, and so AUTOPARK_THRESHOLD, was fixed when they started).
 # `printf 120000 > $XDG_RUNTIME_DIR/claude-autopark/threshold`; remove to revert.
@@ -158,7 +161,28 @@ ask_text() {
 
 case "$mode" in
   start)
+    # A parked session being cleared (or relaunched) still waits for the owner's
+    # /next-task. Keep that visible: resume-pending (the parked JSON + cleared_at)
+    # drives the status line segment, and the blue marker is re-set after the
+    # tmuxStatus SessionStart `clear` (hooks of one event run in parallel, so
+    # wait it out in a detached job). The next UserPromptSubmit removes both.
+    if [ -f "$parked_file" ]; then
+      jq --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '. + {cleared_at: $at}' "$parked_file" \
+        >"$state_dir/.resume-pending.$$" 2>/dev/null &&
+        mv -f -- "$state_dir/.resume-pending.$$" "$state_dir/resume-pending"
+      rm -f -- "$state_dir/.resume-pending.$$"
+      if [ -n "${AUTOPARK_TMUX_STATE:-}" ] && [ -f "$state_dir/resume-pending" ]; then
+        setsid -f sh -c 'sleep 2; [ -f "$1" ] && "$2" parked' _ "$state_dir/resume-pending" "$AUTOPARK_TMUX_STATE" \
+          </dev/null >/dev/null 2>&1 || true
+      fi
+    fi
     rm -f -- "$parked_file" "$flag" "$flag.chk"
+    ;;
+
+  # UserPromptSubmit: the owner typed into the session (normally /next-task), so
+  # it no longer waits. tmuxStatus maps the same event to `running`.
+  prompt)
+    rm -f -- "$state_dir/resume-pending"
     ;;
 
   # PostToolUse / PreToolUse(AskUserQuestion): the same check while a turn is
