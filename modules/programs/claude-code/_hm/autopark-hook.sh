@@ -30,6 +30,8 @@
 #   AUTOPARK_THRESHOLD   tokens (a number in $XDG_RUNTIME_DIR/claude-autopark/threshold overrides it at
 #                        hook time host-wide; <worktree>/.session-state/autopark-threshold for one worktree)
 #   AUTOPARK_REASK_STEP  tokens above the last ask before asking again
+#   AUTOPARK_STOP_MARGIN at END OF TURN also ask from (threshold - margin) tokens
+#                        ($XDG_RUNTIME_DIR/claude-autopark/stop-margin overrides it)
 #   AUTOPARK_TMUX_STATE  path to the tmux-cmd-state writer ("" = no marker)
 # Any failure degrades to "do nothing" (exit 0): parking must never wedge a session.
 set -u
@@ -119,6 +121,17 @@ thr_override="$(cat "$state_dir/autopark-threshold" 2>/dev/null)"
 case "$thr_override" in '' | *[!0-9]* | 0) ;; *) threshold="$thr_override" ;; esac
 step="${AUTOPARK_REASK_STEP:-20000}"
 case "$step" in '' | *[!0-9]* | 0) step=20000 ;; esac
+# Near-limit margin, END OF TURN only: a turn that stops within `margin` of the
+# threshold is asked to park too, because the next prompt would cross it at once
+# and leave room for nothing but /closesess. Mid-turn checks keep the full
+# threshold (the session is still working). Runtime override as for the
+# threshold: $XDG_RUNTIME_DIR/claude-autopark/stop-margin (0 = no margin).
+margin="${AUTOPARK_STOP_MARGIN:-10000}"
+m_override="$(cat "$flag_dir/stop-margin" 2>/dev/null)"
+case "$m_override" in '' | *[!0-9]*) ;; *) margin="$m_override" ;; esac
+case "$margin" in '' | *[!0-9]*) margin=0 ;; esac
+[ "$margin" -lt "$threshold" ] || margin=0
+stop_limit=$((threshold - margin))
 park_line='PARKED - owner: /clear then /next-task'
 
 marker() {
@@ -140,12 +153,13 @@ is_parked() {
   [ -f "$parked_file" ] && [ "$(jq -r '.session_id // empty' "$parked_file" 2>/dev/null)" = "$sid" ]
 }
 
-# ask_needed TOKENS: 0 = ask now. First crossing of the threshold, or a REPEAT
-# once the context is `step` tokens above the size at the last ask (an ignored
-# ask is not final). No repeat while the close-out is under way: /closesess
-# stamps .session-state/closesess-ran with the session id, newer than the flag.
+# ask_needed TOKENS [LIMIT]: 0 = ask now. First crossing of LIMIT (default the
+# threshold), or a REPEAT once the context is `step` tokens above the size at
+# the last ask (an ignored ask is not final). No repeat while the close-out is
+# under way: /closesess stamps .session-state/closesess-ran with the session
+# id, newer than the flag.
 ask_needed() {
-  [ "$1" -ge "$threshold" ] || return 1
+  [ "$1" -ge "${2:-$threshold}" ] || return 1
   [ -f "$flag" ] || return 0
   prev="$(cat "$flag" 2>/dev/null)"
   case "$prev" in '' | *[!0-9]*) prev=0 ;; esac
@@ -161,6 +175,9 @@ ask_text() {
   if [ -f "$flag" ]; then
     printf 'REMINDER: context is now %s tokens (park threshold %s) and you were already asked to park at %s. Stop starting new work. Finish or checkpoint the current step (do not abandon a running pipeline watch without recording it), run /closesess, then end your reply with one line: %s' \
       "$1" "$threshold" "$(cat "$flag" 2>/dev/null)" "$park_line"
+  elif [ "$1" -lt "$threshold" ]; then
+    printf 'Context is %s tokens, within %s of the park threshold %s: the next prompt would cross it and leave room for nothing but the close-out. Close out now instead: finish or checkpoint the current step (do not abandon a running pipeline watch without recording it), run /closesess, then end your reply with one line: %s' \
+      "$1" "$margin" "$threshold" "$park_line"
   else
     printf 'Context is %s tokens (park threshold %s). At the next safe point (finish or checkpoint the current step; do not abandon a running pipeline watch without recording it), run /closesess, then end your reply with one line: %s' \
       "$1" "$threshold" "$park_line"
@@ -248,10 +265,11 @@ case "$mode" in
       esac
     fi
 
-    # 3. Over the threshold and asked never (or ignored, +step since): block with the ask.
+    # 3. Over the threshold, or within the margin of it (a turn ending here leaves
+    #    the next one no room), and asked never (or ignored, +step since): block with the ask.
     tokens="$(context_tokens)"
     case "$tokens" in '' | *[!0-9]*) exit 0 ;; esac
-    ask_needed "$tokens" || exit 0
+    ask_needed "$tokens" "$stop_limit" || exit 0
     reason="$(ask_text "$tokens")"
     mkdir -p "$flag_dir" && printf '%s\n' "$tokens" >"$flag" || exit 0
     jq -cn --arg r "$reason" '{decision: "block", reason: $r}'
