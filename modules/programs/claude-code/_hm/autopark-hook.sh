@@ -107,7 +107,7 @@ state_dir="$root/.session-state"
 parked_file="$state_dir/parked"
 flag_dir="${XDG_RUNTIME_DIR:-/tmp}/claude-autopark"
 flag="$flag_dir/$sid"
-threshold="${AUTOPARK_THRESHOLD:-100000}"
+threshold="${AUTOPARK_THRESHOLD:-150000}"
 # Runtime override: a threshold change applies to RUNNING sessions (their hook
 # wrapper path, and so AUTOPARK_THRESHOLD, was fixed when they started).
 # `printf 120000 > $XDG_RUNTIME_DIR/claude-autopark/threshold`; remove to revert.

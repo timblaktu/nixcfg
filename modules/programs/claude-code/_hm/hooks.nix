@@ -1361,12 +1361,13 @@ in
     };
     thresholdTokens = mkOption {
       type = types.ints.positive;
-      default = 100000;
+      default = 150000;
       description = ''
         Context size (input + cache read + cache creation tokens of the last
-        assistant turn) at which a session is asked to park. A fresh session
-        with project context and /next-task loaded starts below 70k, and
-        /closesess itself uses context, so 100k parks after one or two rounds.
+        assistant turn) at which a session is asked to park. Sessions often
+        start near 75k once project context and /next-task are loaded, and
+        /closesess itself uses context, so a 100k limit left room for only
+        about one turn; 150k leaves several.
       '';
     };
     reaskStepTokens = mkOption {
