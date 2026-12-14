@@ -232,6 +232,7 @@ let
       export PATH=${makeBinPath [ pkgs.jq pkgs.coreutils pkgs.util-linux pkgs.gnused pkgs.gnugrep ]}:$PATH
       export AUTOPARK_THRESHOLD=${toString cfg.autoPark.thresholdTokens}
       export AUTOPARK_REASK_STEP=${toString cfg.autoPark.reaskStepTokens}
+      export AUTOPARK_STOP_MARGIN=${toString cfg.autoPark.stopMarginTokens}
       export AUTOPARK_AUTOCLEAR=${if cfg.autoPark.autoClear.enable then "1" else "0"}
       export AUTOPARK_AUTOCLEAR_SECS=${toString cfg.autoPark.autoClear.delaySeconds}
       export AUTOPARK_AUTOCLEAR_RESUME=${if cfg.autoPark.autoClear.resume then "1" else "0"}
@@ -1234,6 +1235,16 @@ in
         start near 75k once project context and /next-task are loaded, and
         /closesess itself uses context, so a 100k limit left room for only
         about one turn; 150k leaves several.
+      '';
+    };
+    stopMarginTokens = mkOption {
+      type = types.ints.unsigned;
+      default = 10000;
+      description = ''
+        At the END of a turn, also ask the session to park once its context is
+        within this many tokens of `thresholdTokens`: the next prompt would
+        cross the threshold at once and leave room for nothing but /closesess.
+        Checks during a turn keep the full threshold. 0 disables the margin.
       '';
     };
     reaskStepTokens = mkOption {
