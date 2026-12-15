@@ -1373,11 +1373,12 @@ in
     };
     stopMarginTokens = mkOption {
       type = types.ints.unsigned;
-      default = 10000;
+      default = 25000;
       description = ''
         At the END of a turn, also ask the session to park once its context is
         within this many tokens of `thresholdTokens`: the next prompt would
-        cross the threshold at once and leave room for nothing but /closesess.
+        cross the threshold at once and leave room for nothing but /closesess
+        (a close-out was seen to add ~25k tokens).
         Checks during a turn keep the full threshold. 0 disables the margin.
       '';
     };
