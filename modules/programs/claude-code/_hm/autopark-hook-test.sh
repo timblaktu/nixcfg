@@ -1,0 +1,118 @@
+# Fixture test for autopark-hook.sh (run by the flake check `autopark-hook`).
+#   bash autopark-hook-test.sh <hook>
+# Drives the real hook with fixture transcripts and a fake tmux that records
+# every keystroke, so a busy session (the turn went on after the PARKED reply)
+# must log SKIP and type nothing, while a normal park still gets /clear.
+set -eu
+hook="$1"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+fails=0
+pass() { printf 'ok   %s\n' "$1"; }
+fail() { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
+
+export XDG_RUNTIME_DIR="$work/run"
+mkdir -p "$XDG_RUNTIME_DIR" "$work/bin"
+log="$XDG_RUNTIME_DIR/claude-autopark/autoclear.log"
+keys="$work/keys"
+
+# Fake tmux: an idle Claude Code input box; send-keys is recorded, and Enter
+# stands in for SessionStart(clear) by removing the parked file. The shebang is
+# this bash's own path: the Nix build sandbox has no /usr/bin/env.
+{ printf '#!%s\n' "$BASH"; cat <<'EOF'; } >"$work/bin/tmux"
+case "$1" in
+  capture-pane) printf '%s\n' 'some output' '----' '❯ ' '----' ;;
+  display) printf '000\n' ;;
+  send-keys)
+    printf '%s\n' "$*" >>"$FAKE_KEYS"
+    [ "${!#}" != Enter ] || rm -f "$FAKE_PARKED" ;;
+esac
+EOF
+chmod +x "$work/bin/tmux"
+export PATH="$work/bin:$PATH" FAKE_KEYS="$keys"
+export AUTOPARK_AUTOCLEAR_SETTLE=0 AUTOPARK_TMUX_STATE='' AUTOPARK_THRESHOLD=150000 AUTOPARK_STOP_MARGIN=0 AUTOPARK_REASK_STEP=20000
+
+P='PARKED - owner: /clear then /next-task'
+u() { jq -cn --arg t "$1" '{type: "user", isSidechain: false, message: {role: "user", content: $t}}'; }
+a() { jq -cn --arg t "$1" --argjson n "${2:-1000}" '{type: "assistant", isSidechain: false, message: {role: "assistant", content: [{type: "text", text: $t}], usage: {input_tokens: 10, cache_read_input_tokens: ($n - 10), cache_creation_input_tokens: 0}}}'; }
+q() { jq -cn --arg o "$1" --arg c "${2:-}" '{type: "queue-operation", operation: $o, content: $c}'; }
+s() { jq -cn --arg s "$1" '{type: "system", subtype: $s, isSidechain: false}'; }
+
+# setup NAME: a fresh worktree root + parked file for session NAME.
+setup() {
+  sid="$1" root="$work/$1"
+  mkdir -p "$root/.session-state"
+  jq -n --arg s "$sid" --arg w "$root" '{worktree: $w, session_id: $s, context_tokens: 150000}' >"$root/.session-state/parked"
+  tp="$root/transcript.jsonl"
+  export FAKE_PARKED="$root/.session-state/parked"
+  : >"$keys"
+}
+job() { "$hook" autoclear %9 "$sid" "$root" "$tp" 0; }
+logged() { grep -F " $sid " "$log" 2>/dev/null | grep -qF "$1"; }
+
+# 1. Normal park (a lone end-of-turn dequeue after the reply is fine): /clear.
+setup normal
+{ u 'do the thing'; a "done. $P" 150000; q dequeue; s stop_hook_summary; s turn_duration; } >"$tp"
+job
+if logged 'OK sent /clear' && grep -qx -- 'send-keys -t %9 -l /clear' "$keys"; then pass 'normal park is cleared'; else fail 'normal park is cleared'; fi
+
+# 2. The 95c0e1a6 sequence: a <task-notification> queued during the turn, the
+#    PARKED reply, then the queued input starts a new turn.
+setup notif
+{ u 'work'; q enqueue '<task-notification>x</task-notification>'; a "$P" 150000; q dequeue; s stop_hook_summary; u '<task-notification>x</task-notification>'; } >"$tp"
+job
+if logged 'SKIP session busy again: a new turn started' && [ ! -s "$keys" ]; then pass '95c0e1a6: new turn after park -> SKIP, nothing typed'; else fail '95c0e1a6: new turn after park -> SKIP, nothing typed'; fi
+if [ ! -d "$XDG_RUNTIME_DIR/claude-autopark/notif.clearing" ]; then pass 'busy skip releases the job lock'; else fail 'busy skip releases the job lock'; fi
+
+# 3. Same, caught at the instant of the park (input still pending, no new turn yet).
+setup pending
+{ u 'work'; q enqueue '<task-notification>x</task-notification>'; a "$P" 150000; } >"$tp"
+job
+if logged 'SKIP session busy again: input was queued when it parked' && [ ! -s "$keys" ]; then pass 'pending queued input -> SKIP'; else fail 'pending queued input -> SKIP'; fi
+
+# 4. Another Stop hook blocked the turn after the PARKED reply.
+setup blocked
+{ u 'work'; a "$P" 150000; s stop_hook_summary; u 'Stop hook feedback: deliver the file'; a 'sending it' 151000; } >"$tp"
+job
+if logged 'SKIP session busy again: the last reply is not the PARKED reply' && [ ! -s "$keys" ]; then pass 'blocked stop -> SKIP'; else fail 'blocked stop -> SKIP'; fi
+
+# 5. Input typed after the park (enqueued, not yet a turn).
+setup typed
+{ u 'work'; a "$P" 150000; s stop_hook_summary; q enqueue 'one more thing'; } >"$tp"
+job
+if logged 'SKIP session busy again: input queued after the park' && [ ! -s "$keys" ]; then pass 'input queued after park -> SKIP'; else fail 'input queued after park -> SKIP'; fi
+
+# 6. Stop hook: the first ask's size is kept for the parked JSON across a re-ask.
+export AUTOPARK_AUTOCLEAR=0
+sid=asks root="$work/asks" tp="$work/asks/transcript.jsonl"
+mkdir -p "$root"
+stop() { jq -cn --arg s "$sid" --arg c "$root" --arg t "$tp" --arg m "$1" \
+  '{session_id: $s, cwd: $c, transcript_path: $t, last_assistant_message: $m}' | CLAUDE_PROJECT_DIR="$root" "$hook" stop; }
+{ u 'work'; a 'step' 160000; } >"$tp"
+out1="$(stop step)"
+{ u 'work'; a 'more' 185000; } >"$tp"
+out2="$(stop more)"
+stop "$P" >/dev/null
+pj="$root/.session-state/parked"
+if printf '%s\n' "$out1" "$out2" | grep -c '"decision":"block"' | grep -qx 2 &&
+  [ "$(jq -r '.first_ask_tokens' "$pj" 2>/dev/null)" = 160000 ] &&
+  [ "$(jq -r '.context_tokens' "$pj" 2>/dev/null)" = 185000 ]; then
+  pass 'parked JSON keeps first_ask_tokens (160000) and last ask (185000)'
+else
+  fail "parked JSON first/last ask: $(cat "$pj" 2>/dev/null)"
+fi
+
+# 7. Already parked, and a woken turn ends on the PARKED line again: a new job
+#    is started (its earlier busy skip released the lock) and clears.
+export AUTOPARK_AUTOCLEAR=1 TMUX_PANE=%9
+setup again
+{ u 'work'; a "$P" 150000; u '<task-notification>x</task-notification>'; a "noted. $P" 152000; s stop_hook_summary; } >"$tp"
+jq -cn --arg s "$sid" --arg c "$root" --arg t "$tp" --arg m "noted. $P" \
+  '{session_id: $s, cwd: $c, transcript_path: $t, last_assistant_message: $m}' | CLAUDE_PROJECT_DIR="$root" "$hook" stop
+i=0
+until logged 'OK sent /clear' || [ "$i" -ge 100 ]; do sleep 0.1; i=$((i + 1)); done
+if logged 'OK sent /clear' && grep -qx -- 'send-keys -t %9 -l /clear' "$keys"; then pass 're-parked turn starts a new job that clears'; else fail 're-parked turn starts a new job that clears'; fi
+
+printf -- '--- log\n'; cat "$log" 2>/dev/null || true
+[ "$fails" -eq 0 ] || { printf '%s test(s) failed\n' "$fails"; exit 1; }
+printf 'all autopark-hook tests passed\n'
