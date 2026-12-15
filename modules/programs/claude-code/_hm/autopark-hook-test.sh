@@ -113,6 +113,33 @@ i=0
 until logged 'OK sent /clear' || [ "$i" -ge 100 ]; do sleep 0.1; i=$((i + 1)); done
 if logged 'OK sent /clear' && grep -qx -- 'send-keys -t %9 -l /clear' "$keys"; then pass 're-parked turn starts a new job that clears'; else fail 're-parked turn starts a new job that clears'; fi
 
+# 8-10. Resume: /next-task follows /clear only with an existing active plan and
+#    this session's close-out stamp; otherwise it stops at /clear and says why.
+export AUTOPARK_AUTOCLEAR_RESUME=1 AUTOPARK_RESUME_SETTLE=0
+setup resume
+{ u 'work'; a "$P" 150000; s stop_hook_summary; } >"$tp"
+printf 'user-plans/001-x.md\n' >"$root/.session-state/active-plan"
+mkdir -p "$root/user-plans" && : >"$root/user-plans/001-x.md"
+printf '%s\n' "$sid" >"$root/.session-state/closesess-ran"
+job
+if logged 'OK sent /clear + /next-task' && [ "$(grep -c -- '-l /' "$keys")" = 2 ] && tail -n 2 "$keys" | grep -qx -- 'send-keys -t %9 -l /next-task'; then
+  pass 'resume: /clear then /next-task'
+else fail "resume: /clear then /next-task ($(tr '\n' '|' <"$keys"))"; fi
+
+setup noplan
+{ u 'work'; a "$P" 150000; } >"$tp"
+printf '%s\n' "$sid" >"$root/.session-state/closesess-ran"
+job
+if logged 'SKIP no plan to resume: no active-plan pointer' && ! grep -q /next-task "$keys" && grep -q -- '-l /clear' "$keys"; then pass 'resume: no plan -> clear only'; else fail 'resume: no plan -> clear only'; fi
+
+setup nocloseout
+{ u 'work'; a "$P" 150000; } >"$tp"
+printf '%s\n' "$root/plan.md" >"$root/.session-state/active-plan"; : >"$root/plan.md"
+printf 'other-session\n' >"$root/.session-state/closesess-ran"
+job
+if logged 'SKIP no plan to resume: no close-out by this session' && ! grep -q /next-task "$keys"; then pass 'resume: stale close-out -> clear only'; else fail 'resume: stale close-out -> clear only'; fi
+export AUTOPARK_AUTOCLEAR_RESUME=0
+
 printf -- '--- log\n'; cat "$log" 2>/dev/null || true
 [ "$fails" -eq 0 ] || { printf '%s test(s) failed\n' "$fails"; exit 1; }
 printf 'all autopark-hook tests passed\n'

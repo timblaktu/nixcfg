@@ -1273,7 +1273,7 @@ in
           transcript has not changed, the input box is empty and no dialog is
           showing (retrying for up to 20 s while the parking turn finishes); only
           then it types /clear. Any failed check leaves the PARKED marker for the
-          owner. It never exits, relaunches or resumes a session.
+          owner. It never exits or relaunches a session; see `resume` for /next-task.
           Log: $XDG_RUNTIME_DIR/claude-autopark/autoclear.log.
         '';
       };
@@ -1284,8 +1284,15 @@ in
       };
       resume = mkOption {
         type = types.bool;
-        default = false;
-        description = "Also type /next-task after /clear. Off: the owner types it.";
+        default = true;
+        description = ''
+          Also type /next-task after /clear, so a parked session picks up its plan's
+          next task by itself. Only when the worktree's .session-state/active-plan
+          names an existing plan and .session-state/closesess-ran holds the parked
+          session's id (it wrote its handoff); otherwise it stops at /clear and logs
+          why. Typed once the cleared session's input box is idle (startup hooks
+          done). Off: the owner types /next-task.
+        '';
       };
       skipInView = mkOption {
         type = types.bool;
