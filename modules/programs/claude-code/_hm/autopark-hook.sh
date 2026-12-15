@@ -116,6 +116,20 @@ if [ "$mode" = autoclear ]; then
     [ "$i" -lt 20 ] || { say "SKIP input not empty or a prompt is showing"; exit 0; }
     sleep 1
   done
+  # Resume (/next-task after /clear) only when there is a plan to resume and
+  # this session wrote its close-out (a fresh handoff): the active-plan pointer
+  # (absolute, or relative to the worktree root) names an existing file, and
+  # closesess-ran holds this session's id. Decided before /clear, while the
+  # session's state is still the one that parked.
+  resume=no
+  if [ "${AUTOPARK_AUTOCLEAR_RESUME:-0}" = 1 ]; then
+    ap="$(head -n 1 -- "$root/.session-state/active-plan" 2>/dev/null)"
+    case "$ap" in '' | /*) ;; *) ap="$root/$ap" ;; esac
+    if [ -z "$ap" ]; then resume_skip="no active-plan pointer"
+    elif [ ! -f "$ap" ]; then resume_skip="active plan $ap missing"
+    elif [ "$(cat "$root/.session-state/closesess-ran" 2>/dev/null)" != "$sid" ]; then resume_skip="no close-out by this session"
+    else resume=yes; fi
+  fi
   # Re-check right before typing: the retry loop above can take seconds.
   [ "$(jq -r '.session_id // empty' "$parked_file" 2>/dev/null)" = "$sid" ] || { say "SKIP not parked any more"; exit 0; }
   why="$(busy_reason)"
@@ -126,8 +140,20 @@ if [ "$mode" = autoclear ]; then
   while [ -f "$parked_file" ] && [ "$i" -lt 60 ]; do sleep 1; i=$((i + 1)); done
   [ ! -f "$parked_file" ] || { say "STOP /clear sent but parked file remained"; exit 0; }
   if [ "${AUTOPARK_AUTOCLEAR_RESUME:-0}" != 1 ]; then say "OK sent /clear"; exit 0; fi
-  sleep 2
-  idle_input || { say "STOP after /clear: input not idle"; exit 0; }
+  [ "$resume" = yes ] || { say "OK sent /clear; SKIP no plan to resume: $resume_skip"; exit 0; }
+  # The SessionStart hooks of the cleared session (resume context, startup
+  # checks) can take several seconds, and the input box is drawn before they
+  # finish. Type only once the box has been empty, with no dialog, on two checks
+  # in a row a second apart, after a settle; give up after 60 s.
+  sleep "${AUTOPARK_RESUME_SETTLE:-3}"
+  i=0 ok=0
+  while [ "$ok" -lt 2 ]; do
+    if idle_input; then ok=$((ok + 1)); else ok=0; fi
+    [ "$ok" -ge 2 ] && break
+    i=$((i + 1))
+    [ "$i" -lt 60 ] || { say "STOP after /clear: input not idle"; exit 0; }
+    sleep 1
+  done
   "$t" send-keys -t "$pane" -l '/next-task' && "$t" send-keys -t "$pane" Enter || { say "FAIL send /next-task"; exit 0; }
   say "OK sent /clear + /next-task"
   exit 0
