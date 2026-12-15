@@ -126,7 +126,7 @@ case "$step" in '' | *[!0-9]* | 0) step=20000 ;; esac
 # and leave room for nothing but /closesess. Mid-turn checks keep the full
 # threshold (the session is still working). Runtime override as for the
 # threshold: $XDG_RUNTIME_DIR/claude-autopark/stop-margin (0 = no margin).
-margin="${AUTOPARK_STOP_MARGIN:-10000}"
+margin="${AUTOPARK_STOP_MARGIN:-25000}"
 m_override="$(cat "$flag_dir/stop-margin" 2>/dev/null)"
 case "$m_override" in '' | *[!0-9]*) ;; *) margin="$m_override" ;; esac
 case "$margin" in '' | *[!0-9]*) margin=0 ;; esac
