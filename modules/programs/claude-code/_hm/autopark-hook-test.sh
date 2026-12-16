@@ -138,6 +138,27 @@ printf '%s\n' "$root/plan.md" >"$root/.session-state/active-plan"; : >"$root/pla
 printf 'other-session\n' >"$root/.session-state/closesess-ran"
 job
 if logged 'SKIP no plan to resume: no close-out by this session' && ! grep -q /next-task "$keys"; then pass 'resume: stale close-out -> clear only'; else fail 'resume: stale close-out -> clear only'; fi
+
+# 11-12. A hand-written HANDOFF.md newer than the first park ask counts as the
+#    close-out (the session skipped /closesess for lack of tokens); an older one does not.
+flags="$XDG_RUNTIME_DIR/claude-autopark"
+setup handoff
+{ u 'work'; a "$P" 150000; } >"$tp"
+printf '%s\n' "$root/plan.md" >"$root/.session-state/active-plan"; : >"$root/plan.md"
+printf 'other-session\n' >"$root/.session-state/closesess-ran"
+mkdir -p "$flags"; printf '150000\n' >"$flags/$sid.first"; touch -d '-1 minute' "$flags/$sid.first"
+: >"$root/.session-state/HANDOFF.md"
+job
+if logged 'OK sent /clear + /next-task' && tail -n 2 "$keys" | grep -qx -- 'send-keys -t %9 -l /next-task'; then pass 'resume: fresh hand-written HANDOFF.md -> /next-task'; else fail 'resume: fresh hand-written HANDOFF.md -> /next-task'; fi
+
+setup oldhandoff
+{ u 'work'; a "$P" 150000; } >"$tp"
+printf '%s\n' "$root/plan.md" >"$root/.session-state/active-plan"; : >"$root/plan.md"
+printf 'other-session\n' >"$root/.session-state/closesess-ran"
+: >"$root/.session-state/HANDOFF.md"; touch -d '-2 minutes' "$root/.session-state/HANDOFF.md"
+printf '150000\n' >"$flags/$sid.first"; touch -d '-1 minute' "$flags/$sid.first"
+job
+if logged 'SKIP no plan to resume: no close-out by this session' && ! grep -q /next-task "$keys"; then pass 'resume: HANDOFF.md older than the park ask -> clear only'; else fail 'resume: HANDOFF.md older than the park ask -> clear only'; fi
 export AUTOPARK_AUTOCLEAR_RESUME=0
 
 printf -- '--- log\n'; cat "$log" 2>/dev/null || true
