@@ -239,6 +239,14 @@ let
       export AUTOPARK_AUTOCLEAR_SKIP_INVIEW=${if cfg.autoPark.autoClear.skipInView then "1" else "0"}
       export AUTOPARK_TMUX_STATE=${lib.optionalString cfg.tmuxStatus.enable "${tmuxCmdState.mkHelper { }}/bin/tmux-cmd-state"}
     '' + builtins.readFile ./autopark-hook.sh);
+  # settings.json invokes the hook through this STABLE path, never the store
+  # path: a session started before a switch keeps its loaded hook entries, so a
+  # store path there would keep running the OLD hook until the process restarts.
+  # home-manager re-points the symlink on every switch, so running sessions pick
+  # up the current hook. The hook is module-global (cfg.autoPark is not per
+  # account), so one path serves every account.
+  autoparkHookRelPath = ".local/share/claude-code/hooks/claude-autopark-hook";
+  autoparkHookPath = "${config.home.homeDirectory}/${autoparkHookRelPath}";
 
   # Plan 046 T11 — RTK-Tokensave PreToolUse Bash hook (graceful pass-through).
   # RTK (`rtk hook claude`) reads the Bash tool-call JSON on stdin and emits a
@@ -1365,6 +1373,9 @@ in
   # Plan 072 T5: claude-closeout / claude-continuity-check / claude-memcheck on
   # PATH (the /closesess command depends on them; module-global like the hooks).
   config.home.packages = lib.mkIf cfg.enable sessionToolPackages;
+  config.home.file = lib.mkIf (cfg.enable && cfg.autoPark.enable) {
+    ${autoparkHookRelPath}.source = autoparkHookScript;
+  };
 
   config.programs.claude-code._internal.hooks =
     let
@@ -1900,7 +1911,7 @@ in
         Stop = [
           (mkHook {
             matcher = "";
-            command = "${autoparkHookScript} stop";
+            command = "${autoparkHookPath} stop";
             continueOnError = true;
             timeout = 10;
           })
@@ -1909,7 +1920,7 @@ in
         PostToolUse = [
           (mkHook {
             matcher = "";
-            command = "${autoparkHookScript} tool";
+            command = "${autoparkHookPath} tool";
             continueOnError = true;
             timeout = 10;
           })
@@ -1917,7 +1928,7 @@ in
         PreToolUse = [
           (mkHook {
             matcher = "AskUserQuestion";
-            command = "${autoparkHookScript} tool-now";
+            command = "${autoparkHookPath} tool-now";
             continueOnError = true;
             timeout = 10;
           })
@@ -1925,7 +1936,7 @@ in
         SessionStart = [
           (mkHook {
             matcher = "startup|clear";
-            command = "${autoparkHookScript} start";
+            command = "${autoparkHookPath} start";
             continueOnError = true;
             timeout = 5;
           })
@@ -1934,7 +1945,7 @@ in
         UserPromptSubmit = [
           (mkHook {
             matcher = "";
-            command = "${autoparkHookScript} prompt";
+            command = "${autoparkHookPath} prompt";
             continueOnError = true;
             timeout = 5;
           })
