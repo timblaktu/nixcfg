@@ -119,16 +119,22 @@ if [ "$mode" = autoclear ]; then
   # Resume (/next-task after /clear) only when there is a plan to resume and
   # this session wrote its close-out (a fresh handoff): the active-plan pointer
   # (absolute, or relative to the worktree root) names an existing file, and
-  # closesess-ran holds this session's id. Decided before /clear, while the
-  # session's state is still the one that parked.
+  # either closesess-ran holds this session's id, or HANDOFF.md was written
+  # after this session's first park ask (a session short on tokens may write the
+  # handoff by hand instead of running /closesess). Decided before /clear, while
+  # the session's state is still the one that parked (SessionStart(clear) removes
+  # the ask flags).
   resume=no
   if [ "${AUTOPARK_AUTOCLEAR_RESUME:-0}" = 1 ]; then
     ap="$(head -n 1 -- "$root/.session-state/active-plan" 2>/dev/null)"
     case "$ap" in '' | /*) ;; *) ap="$root/$ap" ;; esac
+    ask_ref="${log%/*}/$sid.first"
+    [ -f "$ask_ref" ] || ask_ref="${log%/*}/$sid"
     if [ -z "$ap" ]; then resume_skip="no active-plan pointer"
     elif [ ! -f "$ap" ]; then resume_skip="active plan $ap missing"
-    elif [ "$(cat "$root/.session-state/closesess-ran" 2>/dev/null)" != "$sid" ]; then resume_skip="no close-out by this session"
-    else resume=yes; fi
+    elif [ "$(cat "$root/.session-state/closesess-ran" 2>/dev/null)" = "$sid" ]; then resume=yes
+    elif [ -f "$ask_ref" ] && [ "$root/.session-state/HANDOFF.md" -nt "$ask_ref" ]; then resume=yes
+    else resume_skip="no close-out by this session (no closesess-ran stamp, no HANDOFF.md newer than the park ask)"; fi
   fi
   # Re-check right before typing: the retry loop above can take seconds.
   [ "$(jq -r '.session_id // empty' "$parked_file" 2>/dev/null)" = "$sid" ] || { say "SKIP not parked any more"; exit 0; }
@@ -250,13 +256,13 @@ ask_needed() {
 # ask_text TOKENS: the instruction, firmer on a repeat. Call BEFORE the flag is rewritten.
 ask_text() {
   if [ -f "$flag" ]; then
-    printf 'REMINDER: context is now %s tokens (park threshold %s) and you were already asked to park at %s. Stop starting new work. Finish or checkpoint the current step (do not abandon a running pipeline watch without recording it), run /closesess, then end your reply with one line: %s' \
+    printf 'REMINDER: context is now %s tokens (park threshold %s) and you were already asked to park at %s. Stop starting new work. Finish or checkpoint the current step (do not abandon a running pipeline watch without recording it), run /closesess (the cheap mode is fine if context is tight; at minimum write .session-state/HANDOFF.md, since auto-resume after /clear needs one of the two), then end your reply with one line: %s' \
       "$1" "$threshold" "$(cat "$flag" 2>/dev/null)" "$park_line"
   elif [ "$1" -lt "$threshold" ]; then
-    printf 'Context is %s tokens, within %s of the park threshold %s: the next prompt would cross it and leave room for nothing but the close-out. Close out now instead: finish or checkpoint the current step (do not abandon a running pipeline watch without recording it), run /closesess, then end your reply with one line: %s' \
+    printf 'Context is %s tokens, within %s of the park threshold %s: the next prompt would cross it and leave room for nothing but the close-out. Close out now instead: finish or checkpoint the current step (do not abandon a running pipeline watch without recording it), run /closesess (the cheap mode is fine if context is tight; at minimum write .session-state/HANDOFF.md, since auto-resume after /clear needs one of the two), then end your reply with one line: %s' \
       "$1" "$margin" "$threshold" "$park_line"
   else
-    printf 'Context is %s tokens (park threshold %s). At the next safe point (finish or checkpoint the current step; do not abandon a running pipeline watch without recording it), run /closesess, then end your reply with one line: %s' \
+    printf 'Context is %s tokens (park threshold %s). At the next safe point (finish or checkpoint the current step; do not abandon a running pipeline watch without recording it), run /closesess (the cheap mode is fine if context is tight; at minimum write .session-state/HANDOFF.md, since auto-resume after /clear needs one of the two), then end your reply with one line: %s' \
       "$1" "$threshold" "$park_line"
   fi
 }
