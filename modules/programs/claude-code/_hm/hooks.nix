@@ -117,6 +117,11 @@ let
       export PATH=${makeBinPath [ pkgs.bash pkgs.jq pkgs.fd pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.git pkgs.findutils ]}:$PATH
       export INBOX_LIB=${./inbox-lib.sh}
     '' + builtins.readFile ./resume-hook.sh);
+  # Stable path, same reason as autoparkHookRelPath below: a session started
+  # before a switch keeps running whatever path its settings.json named, so a
+  # store path would inject the OLD resume context until the process restarts.
+  resumeHookRelPath = ".local/share/claude-code/hooks/claude-resume-hook";
+  resumeHookPath = "${config.home.homeDirectory}/${resumeHookRelPath}";
 
   # Plan 072 T7 - mid-session inbox notice (Stop + UserPromptSubmit). Shares
   # inbox-lib.sh with resume-hook part I, so the scan exists once.
@@ -1475,9 +1480,15 @@ in
   # Plan 072 T5: claude-closeout / claude-continuity-check / claude-memcheck on
   # PATH (the /closesess command depends on them; module-global like the hooks).
   config.home.packages = lib.mkIf cfg.enable sessionToolPackages;
-  config.home.file = lib.mkIf (cfg.enable && cfg.autoPark.enable) {
-    ${autoparkHookRelPath}.source = autoparkHookScript;
-  };
+  config.home.file = lib.mkIf cfg.enable (
+    lib.optionalAttrs cfg.autoPark.enable
+      {
+        ${autoparkHookRelPath}.source = autoparkHookScript;
+      }
+    // lib.optionalAttrs cfg.hooks.resume.enable {
+      ${resumeHookRelPath}.source = resumeHookScript;
+    }
+  );
 
   config.programs.claude-code._internal.hooks =
     let
@@ -2059,7 +2070,7 @@ in
         SessionStart = [
           (mkHook {
             matcher = "startup|resume|clear|compact";
-            command = "${resumeHookScript}";
+            command = resumeHookPath;
             continueOnError = true;
             timeout = 10;
           })
