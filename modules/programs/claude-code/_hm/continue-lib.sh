@@ -251,8 +251,9 @@ _continue_put_section() {
 }
 
 # continue_owner_entry TEXT -> one "## Owner said (latest)" line, or nothing
-# (exit 1) when TEXT is not worth keeping: empty, a slash command, or a long
-# paste (over CONTINUE_OWNER_PASTE chars). Whitespace collapses to one line,
+# (exit 1) when TEXT is not worth keeping: empty, a slash command, a
+# harness-injected event (<task-notification>, <cross-session-message>, ...)
+# or a long paste (over CONTINUE_OWNER_PASTE chars). Whitespace collapses to one line,
 # the text is cut at CONTINUE_OWNER_CHARS, and "<!--" is defused so the
 # trailing o:EPOCH marker stays the only comment on the line.
 continue_owner_entry() {
@@ -260,6 +261,14 @@ continue_owner_entry() {
   t="$(printf '%s' "$t" | tr '\n\r\t' '   ' | sed -e 's/  */ /g' -e 's/^ //' -e 's/ $//')"
   [ -n "$t" ] || return 1
   case "$t" in /*) return 1 ;; esac
+  # Harness-injected events reach UserPromptSubmit too, but they are not the
+  # owner speaking: background-task and subagent results, peer-session
+  # messages, local-command echoes.
+  case "$t" in
+    '<task-notification'* | '<cross-session-message'* | '<agent-message'* | \
+      '<local-command-'* | '<command-name'* | '<command-message'* | \
+      '<system-reminder'* | '<bash-input'* | '<bash-stdout'* | '<bash-stderr'*) return 1 ;;
+  esac
   [ "${#t}" -le "$CONTINUE_OWNER_PASTE" ] || return 1
   [ "${#t}" -le "$CONTINUE_OWNER_CHARS" ] || t="${t:0:$CONTINUE_OWNER_CHARS} [...]"
   t="$(printf '%s' "$t" | sed 's/<!--/< !--/g')"

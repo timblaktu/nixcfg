@@ -64,8 +64,11 @@ expect "file untouched after refusals" '[ "$(cat "$cf")" = "$before" ]'
 expect "no temp files left" '[ -z "$(ls -A "$st" | grep -v -e "^CONTINUE.md$" -e "^CONTINUE.md.lock$")" ]'
 (unset CLAUDE_CODE_SESSION_ID; body x | "$cli" continue write - >"$work/e" 2>&1)
 expect "no sid refused" '[ $? != 0 ] && grep -q "CLAUDE_CODE_SESSION_ID" "$work/e"'
+# CC sets CLAUDE_CODE_CHILD_SESSION=1 in the MAIN session's Bash env too, so it
+# must not refuse (subagents are refused by the decision-hook guard instead).
 (export CLAUDE_CODE_CHILD_SESSION=1; body x | "$cli" continue write - >"$work/e" 2>&1)
-expect "subagent refused" '[ $? != 0 ] && grep -q "subagent" "$work/e"'
+expect "CLAUDE_CODE_CHILD_SESSION does not refuse" '[ $? = 0 ] && ! grep -q "subagent" "$work/e"'
+printf '%s\n' "$before" >"$cf"
 
 # 3. decisions: captured entry survives a body without the section and a body
 #    with the section that omits it; other sessions' entries are prunable.

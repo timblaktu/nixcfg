@@ -2118,6 +2118,16 @@ in
       };
 
       decisionCaptureHooks = lib.optionalAttrs cfg.hooks.decisionCapture.enable {
+        # Refuses `claude-closeout continue write` inside a subagent (hook
+        # JSON agent_id); the only decision-hook mode that blocks.
+        PreToolUse = [
+          (mkHook {
+            matcher = "Bash";
+            command = "${decisionHookPath} guard";
+            continueOnError = true;
+            timeout = 10;
+          })
+        ];
         PostToolUse = [
           (mkHook {
             matcher = "AskUserQuestion";

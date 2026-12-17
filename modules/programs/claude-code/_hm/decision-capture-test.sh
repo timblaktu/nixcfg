@@ -134,6 +134,35 @@ expect "prompt: skipped in burndown" '! grep -q "unattended" "$cf"'
 rm -f "$cf"
 prompt_json "first words" | "$hook" prompt
 expect "prompt: creates a by=hook file" 'head -n1 "$cf" | grep -q " by=hook -->$" && owner | grep -q "\] first words <!--"'
+# Harness-injected events arrive through UserPromptSubmit too; not the owner.
+for ev in '<task-notification> <task-id>b1</task-id> <status>completed</status>' \
+  '<cross-session-message from="uds:/x.sock" from-name="peer"> hello </cross-session-message>' \
+  '<agent-message from="a1"> report </agent-message>' \
+  '<local-command-caveat>Caveat</local-command-caveat>' \
+  '<command-name>/clear</command-name>' \
+  '  <system-reminder>x</system-reminder>'; do
+  prompt_json "$ev" | "$hook" prompt
+done
+expect "prompt: harness events skipped" '[ "$(owner | wc -l)" = 1 ] && ! grep -qE "task-notification|cross-session|agent-message|local-command|command-name|system-reminder" "$cf"'
+prompt_json "why did the <task-notification> land here?" | "$hook" prompt
+expect "prompt: owner text mentioning a tag kept" 'owner | head -n1 | grep -q "why did the"'
+
+# 7c. guard (PreToolUse Bash): refuse `continue write` only inside a subagent.
+guard_json() { # guard_json COMMAND [AGENT_ID]
+  jq -cn --arg c "$1" --arg a "${2:-}" --arg sid "$sid" \
+    '{hook_event_name: "PreToolUse", session_id: $sid, tool_name: "Bash", tool_input: {command: $c}}
+     + (if $a == "" then {} else {agent_id: $a, agent_type: "general-purpose"} end)'
+}
+guard_json "claude-closeout continue write -" | "$hook" guard 2>"$work/g"; rc=$?
+expect "guard: main session allowed" '[ $rc = 0 ] && [ ! -s "$work/g" ]'
+guard_json "printf x | claude-closeout  continue write -" agent-123 | "$hook" guard 2>"$work/g"; rc=$?
+expect "guard: subagent blocked with exit 2" '[ $rc = 2 ] && grep -q "refused in a subagent" "$work/g"'
+guard_json "claude-closeout continue show" agent-123 | "$hook" guard 2>"$work/g"; rc=$?
+expect "guard: other commands in a subagent allowed" '[ $rc = 0 ]'
+guard_json "claude-closeout continue write -" agent-123 | CLAUDE_HOOKS_BYPASS=1 "$hook" guard; rc=$?
+expect "guard: CLAUDE_HOOKS_BYPASS skips it" '[ $rc = 0 ]'
+printf 'not json' | "$hook" guard; rc=$?
+expect "guard: bad input never blocks" '[ $rc = 0 ]'
 
 # 8. outside a git repo with no .session-state: nothing is created.
 plain="$work/plain"; mkdir -p "$plain"

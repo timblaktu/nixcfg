@@ -103,7 +103,7 @@ sequenceDiagram
 
 ### Close-out
 
-[`/closesess`](../modules/programs/claude-code/_hm/commands/closesess.md) step 5 has the model write `.session-state/CONTINUE.draft.md` with the model-owned headings, then run `claude-closeout continue write`. That command validates the headings, enforces the cap, keeps the captured decisions (a draft without `## Decisions + why` keeps the file's; a draft with it is authoritative, but this session's own captured entries are re-added if missing: only those captured at or after the close-out start mark that `claude-closeout snapshot` wrote, so a close-out can prune its own older entries; without a mark, all of them), always keeps the file's `## Owner said (latest)`, stamps sid, time, git HEAD, branch and transcript path, and deletes the draft. It refuses inside a subagent (`CLAUDE_CODE_CHILD_SESSION`) and without a session id.
+[`/closesess`](../modules/programs/claude-code/_hm/commands/closesess.md) step 5 has the model write `.session-state/CONTINUE.draft.md` with the model-owned headings, then run `claude-closeout continue write`. That command validates the headings, enforces the cap, keeps the captured decisions (a draft without `## Decisions + why` keeps the file's; a draft with it is authoritative, but this session's own captured entries are re-added if missing: only those captured at or after the close-out start mark that `claude-closeout snapshot` wrote, so a close-out can prune its own older entries; without a mark, all of them), always keeps the file's `## Owner said (latest)`, stamps sid, time, git HEAD, branch and transcript path, and deletes the draft. It refuses without a session id, and a PreToolUse Bash hook (`claude-decision-hook guard`) refuses it inside a subagent, recognized by the `agent_id` field that Claude Code puts in the hook input only there. No environment variable can tell a subagent apart: `CLAUDE_CODE_CHILD_SESSION=1` is set in the main session's Bash environment too.
 
 The close-out also promotes the real decisions from Owner said into Decisions + why, with the reason.
 
@@ -113,7 +113,7 @@ A [PostToolUse](https://code.claude.com/docs/en/hooks#posttooluse) hook on [`Ask
 
 ### Owner-prompt capture
 
-A [UserPromptSubmit](https://code.claude.com/docs/en/hooks#userpromptsubmit) hook keeps your last 5 typed prompts in `## Owner said (latest)`, each on one line, cut at 300 chars, timestamped, ending in `<!-- o:EPOCH -->`. It skips slash commands (so the `/clear` and `/next-task` that auto-park types are not recorded), pastes over 1500 chars, and unattended runs (`CLAUDE_BURNDOWN=1`). This is what keeps plain-prompt steering ("stop that, first do X") alive across a `/clear` or a closed pane that had no close-out.
+A [UserPromptSubmit](https://code.claude.com/docs/en/hooks#userpromptsubmit) hook keeps your last 5 typed prompts in `## Owner said (latest)`, each on one line, cut at 300 chars, timestamped, ending in `<!-- o:EPOCH -->`. It skips slash commands (so the `/clear` and `/next-task` that auto-park types are not recorded), pastes over 1500 chars, unattended runs (`CLAUDE_BURNDOWN=1`), and events the harness injects through the same hook (`<task-notification>`, `<cross-session-message>`, `<agent-message>`, `<local-command-...>`, `<command-name>`, `<system-reminder>`), which are not you speaking. This is what keeps plain-prompt steering ("stop that, first do X") alive across a `/clear` or a closed pane that had no close-out.
 
 ## Who reads it
 

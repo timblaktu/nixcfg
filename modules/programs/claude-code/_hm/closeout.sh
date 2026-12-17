@@ -306,7 +306,9 @@ case "$cmd" in
     sub="${1:-}"; [ $# -gt 0 ] && shift
     case "$sub" in
       write)
-        [ -z "${CLAUDE_CODE_CHILD_SESSION:-}" ] || die "continue write: refused in a subagent (CLAUDE_CODE_CHILD_SESSION is set); the main session writes CONTINUE.md"
+        # A subagent is refused by the decision-hook guard (PreToolUse Bash,
+        # hook JSON agent_id). No env var can tell: CLAUDE_CODE_CHILD_SESSION
+        # is set in the main session's Bash env too (CC 2.1.332).
         [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] || die "CLAUDE_CODE_SESSION_ID is not set (run this from a Claude Code Bash tool call)"
         [ "${1:-}" = --force ] && { export CONTINUE_FORCE=1; shift; }
         src="${1:-$state_dir/CONTINUE.draft.md}"

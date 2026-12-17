@@ -16,7 +16,16 @@
 #                        (latest)" section, so steering that is not an
 #                        AskUserQuestion answer survives a /clear or a closed
 #                        pane without a close-out. Skips slash commands, long
-#                        pastes and unattended runs (CLAUDE_BURNDOWN=1).
+#                        pastes, unattended runs (CLAUDE_BURNDOWN=1) and
+#                        harness-injected events (<task-notification>,
+#                        <cross-session-message>, ...), which are not the owner.
+#   decision-hook guard  PreToolUse(Bash). Blocks (exit 2) a
+#                        `claude-closeout continue write` issued from inside a
+#                        subagent: the hook JSON carries agent_id only there.
+#                        No env var can tell: a subagent's Bash env is the same
+#                        as the main session's (CLAUDE_CODE_CHILD_SESSION=1 is
+#                        set in both, verified on CC 2.1.332). The only mode
+#                        that can block; CLAUDE_HOOKS_BYPASS=1 skips it.
 #
 # Entry ids: the tool_use_id for the first question of a call, "<id>-N" for the
 # N-th (N >= 2). Each captured id is appended to .session-state/decisions-seen,
@@ -26,14 +35,25 @@
 #
 # Writes only through continue-lib.sh (continue_add_decision: short flock,
 # atomic rename, by=hook stamp when it has to create the file, which never
-# counts as a close-out). Never blocks: every failure exits 0 silently.
+# counts as a close-out). Never blocks (except guard's deliberate exit 2):
+# every failure exits 0 silently.
 #
 # The Nix wrapper exports PATH (jq, gawk, git, coreutils, gnused, util-linux) and
 # CONTINUE_LIB. DECISION_SWEEP_BYTES (default 4 MB) bounds the transcript tail.
 set -u
 mode="${1:-}"
-case "$mode" in post | stop | prompt) ;; *) exit 0 ;; esac
+case "$mode" in post | stop | prompt | guard) ;; *) exit 0 ;; esac
 export LC_ALL=C.UTF-8 2>/dev/null || true
+if [ "$mode" = guard ]; then
+  [ -n "${CLAUDE_HOOKS_BYPASS:-}" ] && exit 0
+  input="$(cat)" || exit 0
+  aid="$(printf '%s' "$input" | jq -r '.agent_id // empty' 2>/dev/null)"
+  [ -n "$aid" ] || exit 0
+  cmd="$(printf '%s' "$input" | jq -r '.tool_input.command // empty' 2>/dev/null)"
+  printf '%s' "$cmd" | grep -Eq 'claude-closeout[[:space:]]+continue[[:space:]]+write' || exit 0
+  printf '%s\n' "continue write: refused in a subagent (hook input carries agent_id $aid); the main session writes CONTINUE.md. Report what the next step is to the main session instead." >&2
+  exit 2
+fi
 [ -n "${CONTINUE_LIB:-}" ] && [ -f "$CONTINUE_LIB" ] || exit 0
 # shellcheck source=/dev/null
 . "$CONTINUE_LIB" || exit 0
