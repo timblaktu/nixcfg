@@ -116,6 +116,7 @@ let
     (''
       export PATH=${makeBinPath [ pkgs.bash pkgs.jq pkgs.fd pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.git pkgs.findutils ]}:$PATH
       export INBOX_LIB=${./inbox-lib.sh}
+      export CONTINUE_LIB=${./continue-lib.sh}
     '' + builtins.readFile ./resume-hook.sh);
   # Stable path, same reason as autoparkHookRelPath below: a session started
   # before a switch keeps running whatever path its settings.json named, so a
@@ -940,14 +941,13 @@ in
         type = types.bool;
         default = true;
         description = ''
-          Enable the SessionStart plan-rehydration hook (plan 044, plan 072).
-          On startup/resume/clear/compact it surfaces the active plan's
-          current task (.session-state/active-plan) AND
-          .session-state/HANDOFF.md together; only when neither
-          plan task nor handoff exists does it fall back to the latest prior
-          per-cwd transcript's last assistant message. The PUSH half of a
-          dual-channel resume design; the next-task skill and the readable
-          handoff files are the PULL backstop.
+          Enable the SessionStart continuation hook (plans 044, 072, 074).
+          On startup/resume/clear/compact it injects .session-state/CONTINUE.md
+          with a computed header (age, commits since, branch change, stale
+          flag), after any unread inbox notice. During the plan 074 crossover
+          it also shows HANDOFF.md "## Next" when that file is newer than the
+          CONTINUE.md close-out stamp. The PUSH half of a dual-channel design;
+          /next-task reading CONTINUE.md is the PULL backstop.
         '';
       };
     };

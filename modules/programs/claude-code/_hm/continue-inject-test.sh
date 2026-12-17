@@ -1,0 +1,122 @@
+# Fixture test for the SessionStart continuation hook (flake check `continue-inject`).
+#   bash continue-inject-test.sh <resume-hook>
+# Drives the real resume-hook.sh with SessionStart JSON per source in a temp git
+# repo: CONTINUE.md header (age, commits since, rebased head, branch change,
+# stale), compact/resume note, inbox first, crossover shim S-A, bounds.
+set -u
+hook="$1"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+fails=0
+pass() { printf 'ok   %s\n' "$1"; }
+fail() { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
+expect() { if eval "$2"; then pass "$1"; else fail "$1"; fi; }
+
+export HOME="$work/home" XDG_RUNTIME_DIR="$work/run"
+mkdir -p "$HOME" "$XDG_RUNTIME_DIR"
+unset CLAUDE_BURNDOWN CONTINUE_NOW
+gc() { git -C "$repo" -c user.name=t -c user.email=t@t "$@"; }
+repo="$work/repo"
+git init -q -b main "$repo"
+gc commit -q --allow-empty -m base
+export CLAUDE_PROJECT_DIR="$repo"
+st="$repo/.session-state"; cf="$st/CONTINUE.md"
+sid="dddddddd-1111-2222-3333-444444444444"
+
+# run SOURCE -> the injected context ("" when the hook printed nothing)
+run() {
+  out="$(jq -cn --arg s "$1" --arg sid "$sid" '{hook_event_name: "SessionStart", source: $s, session_id: $sid}' | "$hook")"
+  rc=$?
+  ctx="$(printf '%s' "$out" | jq -r '.hookSpecificOutput.additionalContext // empty' 2>/dev/null)"
+}
+has() { printf '%s' "$ctx" | grep -qF -- "$1"; }
+
+# 1. nothing at all -> silent.
+run startup
+expect "no state dir -> no output" '[ $rc = 0 ] && [ -z "$out" ]'
+mkdir -p "$st"
+run startup
+expect "state dir, no file -> none-yet line" 'has "No CONTINUE.md in this worktree yet"'
+
+# write_continue HEAD BRANCH EPOCH [BODY_EXTRA] - a close-out-stamped file.
+write_continue() {
+  { printf '<!-- continue v1 written=x epoch=%s sid=%s head=%s branch=%s transcript=/t/%s.jsonl -->\n' "$3" "$sid" "$1" "$2" "$sid"
+    printf '# CONTINUE - repo\n\nWritten ... by session dddddddd.\n\n## Now\nbuilding S5\n\n## Next\nrun the inject check\n\n'
+    printf '## Where\n- Worktree: %s (branch main)\n\n## Decisions + why\n- d1 <!-- d:x -->\n\n## Open threads\n%s\n\n## Proven vs claimed\nnone\n' "$repo" "${4:-none}"
+  } >"$cf"
+}
+base="$(git -C "$repo" rev-parse HEAD)"
+ep=$(( $(date +%s) - 1000 ))
+write_continue "$base" main "$ep"
+for i in 1 2 3; do gc commit -q --allow-empty -m "change $i"; done
+printf 'x\n' >"$repo/dirty.txt"
+
+# 2. header: age, commits since, dirty count, previous transcript, body.
+export CONTINUE_NOW=$((ep + 8040))
+run clear
+expect "clear: exit 0, valid JSON" '[ $rc = 0 ] && printf "%s" "$out" | jq -e ".hookSpecificOutput.hookEventName == \"SessionStart\"" >/dev/null'
+expect "age rendered" 'has "written 2 h 14 min ago by session dddddddd on main at ${base:0:7}"'
+expect "commits since" 'has "Since then: 3 commits (" && has "change 3"'
+expect "dirty count" 'has "files dirty, branch now main." && printf "%s" "$ctx" | grep -q "), 2 files dirty"'
+expect "previous transcript named" 'has "Previous conversation: /t/$sid.jsonl"'
+expect "body without stamp" 'has "## Next" && has "run the inject check" && ! has "<!-- continue v1"'
+expect "no compact note on clear" '! has "conversation may be newer"'
+expect "no stale flag when fresh" '! has "STALE"'
+expect "no close-out nag" '! has "ended without close-out" && ! has "from-last"'
+expect "no plan-pointer or transcript-guess parts" '! has "active plan for this worktree" && ! has "most recent prior session"'
+
+# 3. per source.
+run startup; expect "startup: injected, no note" 'has "run the inject check" && ! has "may be newer"'
+run compact; expect "compact: note" 'has "[compact: your conversation may be newer than this file.]"'
+run resume; expect "resume: note" 'has "[resume: your conversation may be newer than this file.]"'
+
+# 4. branch change, stale, rebased head.
+write_continue "$base" feature "$ep"
+run clear; expect "branch changed line" 'has "[BRANCH CHANGED: written on feature, now on main.]"'
+export CONTINUE_NOW=$((ep + 4 * 86400))
+run clear; expect "stale after 3 days" 'has "[STALE: written 4 days ago"'
+export CONTINUE_NOW=$((ep + 60))
+orphan="$(gc commit-tree -m orphan "$(git -C "$repo" rev-parse HEAD^{tree})")"
+write_continue "$orphan" main "$ep"
+run clear; expect "rebased head named" 'has "head ${orphan:0:7} is no longer in this branch'"'"'s history"'
+
+# 5. inbox leads.
+mkdir -p "$st/inbox/from-peer"; printf 'hi\n' >"$st/inbox/from-peer/001-hello.md"
+run clear
+expect "inbox first" 'printf "%s" "$ctx" | head -n1 | grep -q "^INBOX: you have 1 unread" && has "run the inject check"'
+rm -rf "$st/inbox"
+
+# 6. crossover shim S-A.
+printf '# Handoff\n\n## Done\nold\n\n## Next\nold-style next step\n\n## Notes\nx\n' >"$st/HANDOFF.md"
+touch -d "@$((ep - 500))" "$st/HANDOFF.md"
+run clear
+expect "HANDOFF older than stamp -> not shown" '! has "CROSSOVER FALLBACK" && ! has "old-style next step"'
+touch -d "@$((ep + 500))" "$st/HANDOFF.md"
+: >"$XDG_RUNTIME_DIR/claude-continuity-compat.log"
+run clear
+expect "HANDOFF newer than stamp -> shown after CONTINUE" 'has "CROSSOVER FALLBACK" && has "old-style next step" && ! has "## Notes" \
+  && [ "$(printf "%s" "$ctx" | grep -n "CROSSOVER" | cut -d: -f1)" -gt "$(printf "%s" "$ctx" | grep -n "run the inject check" | cut -d: -f1)" ]'
+expect "S-A use logged" 'grep -q " S-A $repo $sid\$" "$XDG_RUNTIME_DIR/claude-continuity-compat.log"'
+rm -f "$cf"
+run startup
+expect "no CONTINUE + HANDOFF -> fallback, none-yet line" 'has "CROSSOVER FALLBACK" && has "no CONTINUE.md close-out yet" && has "No CONTINUE.md in this worktree yet"'
+printf '<!-- continue v1 written= sid= by=hook -->\n# CONTINUE - repo\n\n## Now\n\n## Next\n\n## Where\n\n## Decisions + why\n- d <!-- d:y -->\n\n## Open threads\n\n## Proven vs claimed\n' >"$cf"
+run startup
+expect "hook-only CONTINUE + HANDOFF -> both shown" 'has "holds only captured decisions" && has "old-style next step"'
+rm -f "$st/HANDOFF.md"
+
+# 7. bounded output.
+big="$(head -c 9000 /dev/zero | tr '\0' 'z')"
+write_continue "$base" main "$ep" "$big"
+printf '# H\n## Next\n%s\n' "$big" >"$st/HANDOFF.md"
+run clear
+expect "truncated with pointer" 'has "[... truncated; read the full file at $cf]"'
+expect "output under the hook cap" '[ "${#ctx}" -lt 9500 ]'
+rm -f "$st/HANDOFF.md"
+
+# 8. headless burndown driver -> silent.
+CLAUDE_BURNDOWN=1 run clear
+expect "CLAUDE_BURNDOWN=1 -> no output" '[ -z "$out" ]'
+
+if [ "$fails" -gt 0 ]; then printf '%s FAILED\n' "$fails"; exit 1; fi
+printf 'all continue-inject cases passed\n'

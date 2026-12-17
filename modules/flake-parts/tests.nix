@@ -188,6 +188,27 @@ in
             touch $out
           '';
 
+        # SessionStart continuation hook (resume-hook.sh): CONTINUE.md rendered
+        # per source with age / commits since / branch change / stale flag,
+        # inbox first, crossover shim S-A, bounded output.
+        continue-inject =
+          let
+            hook = pkgs.writeShellScript "resume-hook-under-test"
+              (''
+                export PATH=${lib.makeBinPath [ pkgs.bash pkgs.jq pkgs.fd pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.git pkgs.findutils ]}:$PATH
+                export INBOX_LIB=${../programs/claude-code/_hm/inbox-lib.sh}
+                export CONTINUE_LIB=${../programs/claude-code/_hm/continue-lib.sh}
+              '' + builtins.readFile ../programs/claude-code/_hm/resume-hook.sh);
+          in
+          pkgs.runCommand "continue-inject"
+            {
+              meta = { description = "SessionStart hook: CONTINUE.md injection per source"; timeout = 60; };
+              nativeBuildInputs = [ pkgs.bash pkgs.jq pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.gnused pkgs.git ];
+            } ''
+            bash ${../programs/claude-code/_hm/continue-inject-test.sh} ${hook}
+            touch $out
+          '';
+
         # === DOC MODULE-COUNT SSOT GUARD (Plan 069 T1) ===
         # The exported-module counts are asserted in several prose docs. Those
         # numbers drift silently when a module is added/removed and a doc isn't
