@@ -637,7 +637,8 @@ in
           [ ! -s "$log" ] || fail "d: stub called"
           echo "ok: (d) CLAUDE_OPEN_LOCAL=0 and CLAUDE_BURNDOWN=1 skip"
 
-          # (e) slow opener -> hook returns after the wait, says still opening
+          # (e) slow opener (cold open) -> hook returns after the wait and says
+          #     the open continues in the background, not a failure
           cat > "$t/slow" <<EOF
           #!${pkgs.runtimeShell}
           sleep 20
@@ -646,8 +647,10 @@ in
           s=$(date +%s)
           res=$(CLAUDE_OPEN_LOCAL_CMD="$t/slow" CLAUDE_OPEN_LOCAL_WAIT=1 hook "[\"$t/proj/doc.md\"]" render)
           [ $(( $(date +%s) - s )) -lt 8 ] || fail "e: hook blocked on a slow opener"
-          printf '%s' "$res" | grep -q 'still opening' || fail "e: no still-opening note: $res"
-          echo "ok: (e) slow opener does not block the hook"
+          printf '%s' "$res" | jq -e '.hookSpecificOutput.additionalContext | test("opening in background") and test("no action needed")' >/dev/null \
+            || fail "e: no background-open note: $res"
+          printf '%s' "$res" | grep -qE 'FAILED|still opening' && fail "e: cold open reads like a failure: $res"
+          echo "ok: (e) slow opener does not block the hook and is reported as a normal background open"
 
           # (f) detect: WSL + edge-focus on PATH -> edge-focus
           mkdir -p "$t/bin"; cp "$t/stub" "$t/bin/edge-focus"

@@ -113,8 +113,11 @@ for i in $(seq 1 "$n"); do
 - $p: FAILED (exit $rc) ${last}"
     fi
   else
+    # Not a failure: a cold open (no Edge tab for this file yet) routinely
+    # takes ~20s, longer than the wait. The opener keeps running and the tab
+    # does appear, so say so plainly rather than inviting a retry.
     msg="$msg
-- $p: still opening (no result after ${CLAUDE_OPEN_LOCAL_WAIT:-15}s)"
+- $p: opening in background (no result within ${CLAUDE_OPEN_LOCAL_WAIT:-15}s; a first open of a file can take ~20s - normal, no action needed, do not reopen)"
   fi
 done
 # Openers still running keep writing into $work; leave it for the OS temp
