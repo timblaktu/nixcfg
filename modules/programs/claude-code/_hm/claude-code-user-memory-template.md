@@ -33,17 +33,10 @@
 
 - Use `echo "${WSL_DISTRO_NAME:-$WSL_DISTRO}"` to determine WSL instance (NixOS WSL sets `WSL_DISTRO`, not `WSL_DISTRO_NAME`); access others at `/mnt/wsl/$WSL_DISTRO/`
 - **Windows executables callable directly from WSL** (e.g., `usbipd.exe list`, `powershell.exe -c "command"`). NEVER tell user to "open PowerShell" - call `.exe` directly. Windows PATH is on `$PATH` via `appendWindowsPath`.
-- **Opening content - Firefox is for MARKDOWN ONLY; EVERYTHING ELSE uses `xdg-open`**: The ONE and ONLY reason we use Firefox is the `xicilion`/docu.md Markdown Viewer (mermaid 11.x). So Firefox is used EXCLUSIVELY to render MARKDOWN the user reviews - local `.md` files AND remote `.md` URLs - and for nothing else. For ALL OTHER content - general web pages, GitLab/GitHub MR/PR pages, pipeline/CI/job URLs, dashboards, issue links, ANY non-`.md` URL - use `xdg-open "<url>"`, which opens **Edge**, the user's Windows DEFAULT browser (kept for OTHER purposes). **NEVER open a non-markdown URL in Firefox** (this was a real mistake: an MR link was sent to Firefox - MR/PR/pipeline pages are web pages, so `xdg-open`). When you DO open markdown in Firefox, call `firefox.exe` directly (NOT `xdg-open`, which would hand it to Edge and not render it). Never assume Firefox is the default.
-  - **CRITICAL (corrected 2026-10-28): `wslpath` is NOT installed in the Claude Bash-tool shell** (`command -v wslpath` => not found). The old recipe `firefox.exe "$(wslpath -w "$p")"` therefore expands to `firefox.exe ""` (EMPTY arg) and opens NOTHING - and since Firefox is already running the call still exits 0, so the failure is SILENT. DO NOT use `wslpath`. There is ONE way to open a WSL `.md` in Firefox - build a FIVE-slash `file://` URI directly and pass it as the firefox.exe argument:
-    ```
-    FF="/mnt/c/Program Files/Mozilla Firefox/firefox.exe"
-    distro="$(printf '%s' "${WSL_DISTRO_NAME:-$WSL_DISTRO}" | tr '[:upper:]' '[:lower:]')"   # nixos
-    p=/home/tim/src/<...>/doc.md          # absolute WSL path (keeps its leading /)
-    timeout 25 "$FF" "file://///wsl.localhost/${distro}${p}" >/dev/null 2>&1   # FIVE slashes after file:
-    ```
-  - **firefox.exe ARGUMENT (to actually OPEN the file): the 5-slash `file://///wsl.localhost/<distro>/<abs-path>` form.** The 2-slash `file://wsl.localhost/...` gets its authority stripped (mangled to `file:///...`) and opens nothing; the 5-slash form preserves `wsl.localhost`. (This 5-slash URL is also a valid clickable/embedded link.)
+- **Opening content - ONE browser: EDGE. NEVER Firefox.** Everything the user views on the PC opens in Edge (Work profile, which has the Markdown Viewer extension). Firefox is NOT part of the workflow: never call `firefox.exe`, never tell the user to look in a Firefox tab (tabs scattered across two browsers is exactly what the user rejected, 2026-12-10).
+  - **Local files (`.md`, `.html`, `.svg`, ...) -> `edge-focus <abs-path>`** (nixcfg `shell-utils`; works without `wslpath`, which is NOT installed in the Claude Bash-tool shell). It is find-or-open-then-focus: if a tab for that file is already open it just foregrounds it (no duplicate tab), otherwise it opens a new TAB in the Work-profile window. NEVER `msedge.exe --new-window` (sprawls a window per call, never dedupes); a separate window only when the user explicitly asks, via `edge-focus --new <abs-path>`. Run it in the FOREGROUND and check its output (`FOCUSED tab=[...]`); never `>/dev/null 2>&1 &` it, which hides failures.
+  - **Web URLs (MR/PR pages, pipelines, dashboards, issues) -> `xdg-open "<url>"`** (Edge, the Windows default).
   - **Chat clickable link (for the user to click in the terminal)**: `file://wsl.localhost/<distro>/<abs-path-without-leading-slash>` (2-slash form) - this is a DISPLAY link only, never needs opening by us. Clicking it invokes MS Terminal's OWN ShellExecute on the resolved `\\wsl.localhost\<distro>\...` UNC path (NOT Edge - it opens the OS default handler for the file type). The link form is **location-aware**: a **WSL-native** path uses the `wsl.localhost` form above; a **`/mnt/<drive>`** path (Windows DrvFs mount) MUST use the NATIVE drive form `file:///<DRIVE>:/<rest-after-mount>` instead (e.g. `/mnt/c/Users/x` -> `file:///C:/Users/x`) - the `file://wsl.localhost/<distro>/mnt/<drive>/...` form IS detected but silently fails to open (double hop Windows->9p->DrvFs). **Spaces: percent-encode as `%20`** - a literal space ends Terminal's link and surrounding quotes do nothing, but `%20` is detected and Terminal decodes it back to a real space. (Confirmed empirically + against Terminal source `703ef7f`; see `user-plans/068-wsl-clickable-file-uri-convention.md`.)
-  - If docu.md cannot read a `file://`-opened local file, serve over `http://localhost` instead.
 
 ## Nix and Git Safety
 
@@ -66,8 +59,9 @@ nix build '.#checks.x86_64-linux.TEST_NAME'  # Specific test
 ## Proactive Browser Integration
 
 The user's dev environment is Terminal + Browser. Proactively open content that would naturally need viewing, routed by TYPE (see "Opening content" under WSL Interop):
-- **MARKDOWN the user reviews -> Firefox** (call `firefox.exe` directly; docu.md renders it). WSL-native local `.md` files go via the 5-slash `file://///wsl.localhost/<distro><abs-path>` recipe in WSL Interop (`wslpath` is NOT installed - never use it); remote `.md` URLs pass straight to `firefox.exe`.
-- **EVERYTHING ELSE -> `xdg-open "<url>"`** (opens Edge, the user's default): MR/PR links after creation, pipeline/CI/job URLs, diagram images, dashboards, any non-`.md` URL the user needs next. **NEVER send a non-markdown URL to Firefox.**
+- **Local files the user reviews (markdown docs, diagrams, HTML) -> `edge-focus <abs-path>`** (Edge tab, deduped).
+- **Web URLs -> `xdg-open "<url>"`** (Edge): MR/PR links after creation, pipeline/CI/job URLs, dashboards, any URL the user needs next.
+- Never Firefox, for anything.
 
 **Always open automatically**: PR/MR links after creation, pipeline URLs, diagram files after editing, docs after substantial rewriting, URLs user needs to visit next.
 
@@ -97,17 +91,17 @@ For layered systems (runtime stacks, call paths, build pipelines), LEAD WITH a s
 
 Do NOT put copy-paste content in chat as code-fenced blocks. Instead:
 1. **clip.exe** for short content: `printf '%s' "content" | clip.exe` (use `printf`, not `echo` - see the zsh-echo rule under Critical Rules)
-2. **temp .md file opened in Firefox** for long/formatted content: `firefox.exe "file://///wsl.localhost/${distro}${f}"` (5-slash form, see WSL Interop; `wslpath` is unavailable; NOT `xdg-open`, which opens Edge)
+2. **temp .md file opened in Edge** for long/formatted content: `edge-focus "$f"` (see WSL Interop)
 
 Does NOT apply when content is sent directly via API (e.g., `glab api`).
 
-**ALWAYS print WSL paths as clickable `file://` URIs.** Any time a real filesystem path appears in a response (a temp file, plan, doc, script, artifact, memory file), render it as `file://wsl.localhost/<distro>/<abs-path-without-leading-slash>` so the user can click to open it - literal host `wsl.localhost`, distro LOWERCASE (resolve via `${WSL_DISTRO_NAME:-$WSL_DISTRO}`), forward slashes, NO leading slash, NO `\\`, NO `$`. The three-slash `file:///home/...` form is NOT clickable in MS Terminal - do not use it. **For a `/mnt/<drive>` (Windows DrvFs) path use the NATIVE drive form `file:///<DRIVE>:/<rest-after-mount>` instead** (e.g. `/mnt/c/Users/x` -> `file:///C:/Users/x`); the `file://wsl.localhost/<distro>/mnt/<drive>/...` form is detected but silently fails to open. **Spaces: percent-encode as `%20`** (a literal space ends the link; quotes do nothing) - Terminal decodes `%20` back to a real space when it opens the file. (Confirmed, see `user-plans/068-wsl-clickable-file-uri-convention.md`.) (To OPEN a file in firefox.exe, use the 5-slash `file://///wsl.localhost/<distro><abs-path>` form - see WSL Interop; `wslpath` is unavailable, and the `\\wsl.localhost\...` backslash UNC form is NOT used by us.) This is not limited to close-out - it applies to every path printed.
+**ALWAYS print WSL paths as clickable `file://` URIs.** Any time a real filesystem path appears in a response (a temp file, plan, doc, script, artifact, memory file), render it as `file://wsl.localhost/<distro>/<abs-path-without-leading-slash>` so the user can click to open it - literal host `wsl.localhost`, distro LOWERCASE (resolve via `${WSL_DISTRO_NAME:-$WSL_DISTRO}`), forward slashes, NO leading slash, NO `\\`, NO `$`. The three-slash `file:///home/...` form is NOT clickable in MS Terminal - do not use it. **For a `/mnt/<drive>` (Windows DrvFs) path use the NATIVE drive form `file:///<DRIVE>:/<rest-after-mount>` instead** (e.g. `/mnt/c/Users/x` -> `file:///C:/Users/x`); the `file://wsl.localhost/<distro>/mnt/<drive>/...` form is detected but silently fails to open. **Spaces: percent-encode as `%20`** (a literal space ends the link; quotes do nothing) - Terminal decodes `%20` back to a real space when it opens the file. (Confirmed, see `user-plans/068-wsl-clickable-file-uri-convention.md`.) (To OPEN a file yourself, use `edge-focus <abs-path>` - see WSL Interop.) This is not limited to close-out - it applies to every path printed.
 
 ## Presenting Decisions to the User (MANDATORY - single rule, supersedes any earlier decision-format guidance)
 
 When you need the user to DECIDE something, the weight of the decision picks the format. There are exactly two modes; do not invent a third, and do not mix them.
 
-**COMPLEX / CONSEQUENTIAL decisions** (a design gate, an architectural fork, a "which approach?" with real trade-offs, anything where the user must understand a mechanism to choose well): write a STANDALONE, easy-to-read markdown file and OPEN IT IN FIREFOX (call `firefox.exe` directly with the 5-slash form - `"/mnt/c/Program Files/Mozilla Firefox/firefox.exe" "file://///wsl.localhost/${distro}<abs-path>.md"`, see WSL Interop; `wslpath` is unavailable - NOT `xdg-open`, which opens Edge, the user's system default) - do NOT explain inline in chat, and NEVER bury the explanation inside the `AskUserQuestion` prompt. The document, in this order:
+**COMPLEX / CONSEQUENTIAL decisions** (a design gate, an architectural fork, a "which approach?" with real trade-offs, anything where the user must understand a mechanism to choose well): write a STANDALONE, easy-to-read markdown file and OPEN IT IN EDGE with `edge-focus <abs-path>.md` (see WSL Interop) - do NOT explain inline in chat, and NEVER bury the explanation inside the `AskUserQuestion` prompt. The document, in this order:
 1. **The problem, in plain language, lead with a concrete picture** - an ASCII sketch, a small table, or a worked example the user can grasp in seconds. Gloss every acronym on first use.
 2. **The proposed fix** - what you want to do, in one or two plain sentences.
 3. **Why THIS over the alternatives** - name the options you considered AND rejected, each with the reason. This is the part that earns trust; never hide the roads not taken.
@@ -115,7 +109,7 @@ When you need the user to DECIDE something, the weight of the decision picks the
 5. **Things to know / consequences** - side effects, blast radius, what becomes redundant, cost.
 6. **What is NOT in scope / what still gates closure** - so the decision's boundaries are explicit.
 7. **The question, last** - state it plainly, then list the options with your RECOMMENDATION FIRST and a one-line rationale each.
-Then tell the user exactly which Firefox tab to look at plus the clickable `file://wsl.localhost/<distro>/...` link (the chat-link form, NOT the exe argument), and COLLECT THE DECISION via the `AskUserQuestion` tool (short option labels - the real explanation already lives in the doc). This markdown-in-browser treatment (Firefox + docu.md, not Edge) is the standard the user explicitly called "essentially perfect"; use it for every non-trivial decision, automatically, without being asked.
+Then tell the user which Edge tab to look at (the file's name) plus the clickable `file://wsl.localhost/<distro>/...` link, and COLLECT THE DECISION via the `AskUserQuestion` tool (short option labels - the real explanation already lives in the doc). Use this markdown-doc treatment for every non-trivial decision, automatically, without being asked.
 
 **QUICK / LOW-STAKES choices** (a naming nit, an obvious default, a yes/no with no hidden trade-off): a short paragraph of context in chat followed by the `AskUserQuestion` tool is fine. Do not manufacture a document for these.
 
@@ -228,7 +222,7 @@ Invoke `/burndown-contract` skill for the full spec when authoring a burndown-el
 3. **Write `$CLAUDE_PROJECT_DIR/.session-state/HANDOFF.md`** - self-contained: worktree/branch, commits, what was NOT done, next concrete step, blockers. Never reference "previous session context".
 4. Print "Handoff written: .session-state/active-plan -> NNN-name.md, .session-state/HANDOFF.md updated".
 
-Last resort only (no `$CLAUDE_PROJECT_DIR`): `clip.exe` (short) or Firefox temp `.md` (long). NEVER on a multi-session node.
+Last resort only (no `$CLAUDE_PROJECT_DIR`): `clip.exe` (short) or a temp `.md` opened with `edge-focus` (long). NEVER on a multi-session node.
 
 ## Cross-Session Inbox Bus (how independent sessions message each other)
 
