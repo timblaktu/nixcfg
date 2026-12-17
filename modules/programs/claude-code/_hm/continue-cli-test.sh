@@ -124,6 +124,13 @@ expect "plan: S-AP fallback" '[ "$("$cli" continue plan)" = "$plan" ] && grep -q
 rm -f "$st/active-plan"
 "$cli" continue plan >/dev/null
 expect "plan: none -> 1" '[ $? = 1 ]'
+# A "- Plan:" naming a missing file WARNs and never falls back to the pointer.
+gone="$repo/user-plans/002-gone.md"; printf '# gone\n' >"$gone"
+body "n" "- Plan: $gone (task T1)" | "$cli" continue write - >/dev/null 2>&1
+rm -f "$gone"; printf 'user-plans/001-x.md\n' >"$st/active-plan"
+out="$("$cli" continue plan 2>"$work/e")"; rc=$?
+expect "plan: missing -> WARN, no fallback" '[ $rc = 1 ] && [ -z "$out" ] && grep -q "WARN.*002-gone.md.*does not exist" "$work/e"'
+rm -f "$st/active-plan"
 
 # 8. import-handoff (S8): seeds from HANDOFF "## Next", by=import, never a close-out.
 rm -f "$cf"

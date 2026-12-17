@@ -139,7 +139,7 @@ Previous conversation: <transcript> (search it with `claude-closeout digest --tr
 Decisions are in the file. To continue, run /next-task or do what Next says.
 ```
 
-Stale means older than 3 days. A file with only a `by=hook` stamp is announced as "holds only captured decisions"; a `by=import` file says to check its Next against the plan and git. No file prints "No CONTINUE.md in this worktree yet".
+Stale means older than 3 days. A file with only a `by=hook` stamp is announced as "holds only what the hooks captured (decisions and owner prompts)"; a `by=import` file says to check its Next against the plan and git. No file prints "No CONTINUE.md in this worktree yet".
 
 ### /next-task
 
@@ -258,7 +258,7 @@ Before this design, five places carried the next step (`HANDOFF.md`, `resume-nex
 |---|---|---|
 | S-A | shows `HANDOFF.md ## Next` when it is newer than the close-out | `resume-hook.sh` |
 | S-RN | `/next-task` still does a live `resume-next` first | `task-automation.nix` |
-| S-AP | falls back to `.session-state/active-plan` when `- Plan:` is missing | `continue-lib.sh` |
+| S-AP | falls back to `.session-state/active-plan` when there is no `- Plan:` line (a `- Plan:` naming a missing file is a WARN and no plan, never a fallback) | `continue-lib.sh` |
 | S-EV, S-MK | auto-park accepts old close-out evidence; `mark` still writes `closesess-ran` | `autopark-hook.sh`, `closeout.sh` |
 
 One-shot helpers: `claude-closeout continue import-handoff` seeds `CONTINUE.md` from `resume-next` (first) and `HANDOFF.md ## Next`; `claude-closeout continue legacy` moves dead files to `.session-state/legacy/`. The shims are deleted once the compat log shows no use after the restart of all panes; this section goes with them.

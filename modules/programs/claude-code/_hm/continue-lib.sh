@@ -79,8 +79,10 @@ continue_section() {
 }
 
 # continue_plan_path PROJ -> the plan named by CONTINUE.md "- Plan:" (absolute,
-# existing), else the crossover pointer .session-state/active-plan (shim S-AP,
-# logged). Exit 1 when neither names an existing file.
+# existing). A "- Plan:" that names a missing file (plan archived or moved) is
+# a WARN on stderr and exit 1, never a fallback: the old pointer could open the
+# wrong plan. Only with no "- Plan:" line at all: the crossover pointer
+# .session-state/active-plan (shim S-AP, logged). Exit 1 when nothing is found.
 continue_plan_path() {
   local proj="$1" f="$1/.session-state/CONTINUE.md" p=""
   if [ -f "$f" ]; then
@@ -90,7 +92,11 @@ continue_plan_path() {
         gsub(/`/, "", s); sub(/[[:space:]]+\(.*$/, "", s); sub(/[[:space:]]+$/, "", s)
         print s; exit
       }')"
-    [ -n "$p" ] && [ -f "$p" ] && { printf '%s\n' "$p"; return 0; }
+    if [ -n "$p" ]; then
+      [ -f "$p" ] && { printf '%s\n' "$p"; return 0; }
+      printf 'continue: WARN CONTINUE.md names "- Plan: %s", which does not exist (archived or moved?); no plan used - fix the "- Plan:" line\n' "$p" >&2
+      return 1
+    fi
   fi
   if [ -s "$proj/.session-state/active-plan" ]; then
     p="$(head -n1 -- "$proj/.session-state/active-plan")"
@@ -467,7 +473,7 @@ continue_render() {
   if [ "$by" = import ]; then
     msg="CONTINUE.md for this worktree (.session-state/CONTINUE.md) was imported from an old HANDOFF.md (by=import); no close-out has written it yet, so check its Next against the plan and git before acting."
   elif [ -n "$by" ] || [ -z "$ep" ]; then
-    msg="CONTINUE.md for this worktree (.session-state/CONTINUE.md) holds only captured decisions (by=${by:-unknown}); no close-out has written it yet."
+    msg="CONTINUE.md for this worktree (.session-state/CONTINUE.md) holds only what the hooks captured (decisions and owner prompts, by=${by:-unknown}); no close-out has written it yet."
   else
     age=$((now - ep)); [ "$age" -lt 0 ] && age=0
     msg="CONTINUE.md for this worktree (.session-state/CONTINUE.md), written $(_continue_age "$age") ago by session $(printf '%s' "$sid" | cut -c1-8) on ${branch:-?} at $(printf '%s' "$head" | cut -c1-7)."
@@ -514,15 +520,16 @@ continue_import_handoff() {
   local proj="$1" st="$1/.session-state"
   local f="$st/CONTINUE.md" h="$st/HANDOFF.md"
   [ -s "$h" ] || [ -s "$st/resume-next" ] || { printf 'continue import-handoff: no %s or resume-next to import\n' "$h" >&2; return 1; }
-  if [ -f "$f" ] && [ -z "$(continue_stamp "$f" by)" ] && [ -n "$(continue_stamp "$f" epoch)" ]; then
-    printf 'continue import-handoff: %s already holds a close-out; nothing imported\n' "$f" >&2
-    return 1
-  fi
   _continue_locked "$st/CONTINUE.md.lock" _continue_import_locked "$proj"
 }
 _continue_import_locked() {
   local proj="$1" st="$1/.session-state" f h rn nxt hn plan dec own hmod ep iso tmp src
   f="$st/CONTINUE.md"; h="$st/HANDOFF.md"; rn="$st/resume-next"
+  # Under the lock, so a close-out written concurrently is never overwritten.
+  if [ -f "$f" ] && [ -z "$(continue_stamp "$f" by)" ] && [ -n "$(continue_stamp "$f" epoch)" ]; then
+    printf 'continue import-handoff: %s already holds a close-out; nothing imported\n' "$f" >&2
+    return 1
+  fi
   hn=""
   if [ -s "$h" ]; then
     hn="$(continue_section "$h" Next)"

@@ -108,7 +108,7 @@ expect "no CONTINUE + HANDOFF -> fallback, none-yet line" 'has "CROSSOVER FALLBA
 expect "no CONTINUE + HANDOFF -> import offered" 'has "claude-closeout continue import-handoff"'
 printf '<!-- continue v1 written= sid= by=hook -->\n# CONTINUE - repo\n\n## Now\n\n## Next\n\n## Where\n\n## Decisions + why\n- d <!-- d:y -->\n\n## Open threads\n\n## Proven vs claimed\n' >"$cf"
 run startup
-expect "hook-only CONTINUE + HANDOFF -> both shown" 'has "holds only captured decisions" && has "old-style next step"'
+expect "hook-only CONTINUE + HANDOFF -> both shown" 'has "holds only what the hooks captured" && has "old-style next step"'
 expect "hook-only CONTINUE + HANDOFF -> import offered" 'has "claude-closeout continue import-handoff"'
 CONTINUE_NOW=$((ep + 1000)) CLAUDE_CODE_SESSION_ID= bash -c '. "$1"; continue_import_handoff "$2"' _ "$clib" "$repo" >/dev/null 2>&1
 run startup
