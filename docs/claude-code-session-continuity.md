@@ -198,7 +198,7 @@ stateDiagram-v2
 
 - **The evidence rule** ("closed out properly"): the stamp has no `by=`, its sid is this session's, and its epoch is at or after the first park ask. One rule, from the stamp only.
 - **The clear never kills work:** the detached job types `/clear` only when the transcript has not moved, the input box is empty, no dialog is open and no background Bash task or agent is running (a child of the claude process writing to a `tasks/*.output` file). Otherwise it does nothing, and the next PARKED turn starts a new job.
-- **A park the model ignored** is asked again every `reaskStepTokens` (20000) tokens.
+- **A park the model ignored** is asked again every `reaskStepTokens` (20000) tokens. Not while a close-out runs: `claude-closeout snapshot` (step 1 of `/closesess`) writes `.session-state/closeout-started/<sid>`, and a mark made at or after the last ask holds the re-ask for 30 minutes (`AUTOPARK_CLOSEOUT_GRACE`), so a close-out abandoned half-way is asked again later.
 - Tuning: `autoPark.thresholdTokens`, `stopMarginTokens`, `reaskStepTokens`, `autoClear.{enable,delaySeconds,resume,skipInView}`; a per-worktree override in `.session-state/autopark-threshold`.
 
 ## Two sessions in one worktree

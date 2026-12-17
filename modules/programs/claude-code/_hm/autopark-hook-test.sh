@@ -123,6 +123,20 @@ touch -d '+1 minute' "$root/.session-state/resume-next"
 out="$(stop "$P")"
 if [ -z "$out" ] && [ -f "$root/.session-state/parked" ]; then pass 'PARKED with resume-next after the ask -> parks at once'; else fail "PARKED with resume-next -> parks at once ($out)"; fi
 
+# 6c. A close-out under way (claude-closeout snapshot marked it after the ask)
+#     holds the re-ask; once the grace is over it is asked again.
+sid=asks3 root="$work/asks3" tp="$work/asks3/transcript.jsonl"
+mkdir -p "$root/.session-state/closeout-started"
+{ u 'work'; a 'step' 160000; } >"$tp"
+stop step >/dev/null
+touch -d "-1 minute" "$XDG_RUNTIME_DIR/claude-autopark/$sid"
+date +%s >"$root/.session-state/closeout-started/$sid"
+{ u 'work'; a 'closing out' 185000; } >"$tp"
+out="$(stop 'closing out')"
+if [ -z "$out" ]; then pass 'close-out under way -> no re-ask'; else fail "close-out under way -> no re-ask ($out)"; fi
+out="$(AUTOPARK_CLOSEOUT_GRACE=0 stop 'closing out')"
+if printf '%s' "$out" | grep -q '"decision":"block"'; then pass 'close-out mark past its grace -> re-asked'; else fail "close-out mark past its grace -> re-asked ($out)"; fi
+
 # 7. Already parked, and a woken turn ends on the PARKED line again: a new job
 #    is started (its earlier busy skip released the lock) and clears.
 export AUTOPARK_AUTOCLEAR=1 TMUX_PANE=%9

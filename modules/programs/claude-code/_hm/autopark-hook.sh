@@ -326,17 +326,23 @@ is_parked() {
 
 # ask_needed TOKENS [LIMIT]: 0 = ask now. First crossing of LIMIT (default the
 # threshold), or a REPEAT once the context is `step` tokens above the size at
-# the last ask (an ignored ask is not final). No repeat while the close-out is
-# under way: /closesess stamps .session-state/closesess-ran with the session
-# id, newer than the flag.
+# the last ask (an ignored ask is not final). No repeat once this session wrote
+# CONTINUE.md after the last ask, nor while its close-out is under way:
+# `claude-closeout snapshot` (step 1 of /closesess) marks the start in
+# .session-state/closeout-started/<sid>; a mark at or after the last ask holds
+# the repeat for AUTOPARK_CLOSEOUT_GRACE seconds (default 1800), so a
+# close-out abandoned half-way is asked again later.
 ask_needed() {
   [ "$1" -ge "${2:-$threshold}" ] || return 1
   [ -f "$flag" ] || return 0
   prev="$(cat "$flag" 2>/dev/null)"
   case "$prev" in '' | *[!0-9]*) prev=0 ;; esac
   [ "$1" -ge $((prev + step)) ] || return 1
-  # No repeat once this session wrote CONTINUE.md after the last ask.
   continue_since "$root" "$sid" "$flag" && return 1
+  if command -v continue_closeout_started >/dev/null 2>&1 && an_m="$(continue_closeout_started "$root" "$sid")"; then
+    an_f="$(stat -c %Y -- "$flag" 2>/dev/null || printf 0)"
+    [ "$an_m" -ge "$an_f" ] && [ "$(continue_now)" -lt $((an_m + ${AUTOPARK_CLOSEOUT_GRACE:-1800})) ] && return 1
+  fi
   return 0
 }
 

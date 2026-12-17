@@ -209,6 +209,12 @@ case "$cmd" in
     ib=0; il=0
     [ -f "$md/MEMORY.md" ] && { ib="$(wc -c <"$md/MEMORY.md")"; il="$(wc -l <"$md/MEMORY.md")"; }
     printf 'snapshot: %s files from %s -> %s (index %s bytes / %s lines)\n' "$n" "$md" "$snapdir" "$ib" "$il"
+    # The close-out has started: mark it for this session (the auto-park hook
+    # stops re-asking; `continue write` keeps decisions captured from now on).
+    if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] && . "${CONTINUE_LIB:-$here/continue-lib.sh}" 2>/dev/null \
+      && continue_closeout_mark "$proj" "$CLAUDE_CODE_SESSION_ID"; then
+      printf 'close-out started: marked for session %s\n' "$(printf '%s' "$CLAUDE_CODE_SESSION_ID" | cut -c1-8)"
+    fi
     ;;
 
   memdiff)

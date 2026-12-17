@@ -154,6 +154,26 @@ _continue_trim_decisions() {
   rm -f -- "$keep" "$moved"
 }
 
+# Close-out start marker: `claude-closeout snapshot` (step 1 of /closesess)
+# records when session SID began its close-out, in
+# .session-state/closeout-started/<SID> (one epoch line). The auto-park hook
+# does not re-ask while it is fresh, and `continue write` uses it to tell
+# decisions captured during the close-out from older ones the close-out pruned.
+# continue_closeout_mark PROJ SID
+continue_closeout_mark() {
+  local d="$1/.session-state/closeout-started"
+  [ -n "${2:-}" ] || return 1
+  mkdir -p -- "$d" && printf '%s\n' "$(continue_now)" >"$d/$2"
+}
+# continue_closeout_started PROJ SID -> the marker's epoch; exit 1 when none.
+continue_closeout_started() {
+  local m="$1/.session-state/closeout-started/${2:-}" e
+  [ -n "${2:-}" ] && [ -f "$m" ] || return 1
+  e="$(head -n1 -- "$m")"
+  case "$e" in '' | *[!0-9]*) return 1 ;; esac
+  printf '%s\n' "$e"
+}
+
 # continue_decision_entry ID QUESTION ANSWER [NOTES] [HEADER] -> one entry line.
 continue_decision_entry() {
   local id="$1" q="$2" a="$3" n="${4:-}" h="${5:-}" sid8

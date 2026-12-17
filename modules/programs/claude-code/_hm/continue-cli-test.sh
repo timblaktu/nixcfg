@@ -204,5 +204,10 @@ expect "guard: --force overrides" '[ $? = 0 ] && grep -qx "B forced" "$cf"'
 (export CLAUDE_PID=100 CLAUDE_CODE_SESSION_ID=eeeeeeee-0000; body "C alone" | "$cli" continue write - >/dev/null 2>&1)
 expect "guard: no other process -> allowed" '[ $? = 0 ] && grep -qx "C alone" "$cf"'
 
+# Close-out start marker: `snapshot` (step 1 of /closesess) records it per sid.
+mkdir -p "$work/mem"; printf 'x\n' >"$work/mem/MEMORY.md"
+"$cli" snapshot "$work/mem" >"$work/o" 2>&1
+expect "snapshot marks the close-out start" 'grep -q "close-out started" "$work/o" && grep -qE "^[0-9]+$" "$st/closeout-started/$CLAUDE_CODE_SESSION_ID"'
+
 [ "$fails" = 0 ] || { printf '%s case(s) failed\n' "$fails"; exit 1; }
 printf 'all continue-cli cases passed\n'
