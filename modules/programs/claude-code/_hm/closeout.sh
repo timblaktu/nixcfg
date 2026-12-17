@@ -12,9 +12,11 @@
 #                      whether it is eligible for `/closesess --from-last`
 #   digest [--current | --from-last | --transcript PATH] [--corrections] [--max N]
 #                      compact view of a transcript: one line per human (U) and
-#                      assistant (A) prose message, newest last, at most N lines
-#                      (default 150). --corrections keeps only human messages
-#                      that look like corrections (same rule as the breadcrumb).
+#                      assistant (A) prose message, oldest first. EVERY U line
+#                      of the whole transcript is kept; N (default 150) caps
+#                      only the A lines (newest kept). --corrections keeps only
+#                      human messages that look like corrections (same rule as
+#                      the breadcrumb), all of them.
 #                      Default source: --current.
 #   memdir             print the resolved memory store directory for this repo
 #   snapshot [MEMDIR]  copy the store's *.md to .session-state/closeout-memsnap/
@@ -23,7 +25,19 @@
 #                      compare the store against the snapshot: index bytes and
 #                      lines before/after, topic files added/deleted/modified,
 #                      changed-line counts; --full also prints the unified diff
-#   mark               record that /closesess completed in THIS session
+#   plan-head [PLAN] [MAX_BYTES]
+#                      bounded extract of a plan (banner, table, open task
+#                      blocks, outline with line ranges); PLAN defaults to the
+#                      .session-state/active-plan pointer. Used by /next-task.
+#   archive [PLAN] [--dry-run]
+#                      move finished task blocks and old banner journal entries
+#                      to the sibling <plan>-archive.md (stubs stay); never
+#                      rewrites text or table rows. Used by /closesess.
+#   shape [PLAN] [--excess]
+#                      report where the plan breaks the lean shape (long open
+#                      rows, big banner / open task blocks, finished blocks
+#                      still inline); exit 1 when anything is reported
+#   mark              record that /closesess completed in THIS session
 #                      (first line of .session-state/closesess-ran = session id)
 #   mark --from-last   record that the previous session was reflected on
 #                      (stamps reflected_by/reflected_at into last-session.json
@@ -34,7 +48,8 @@
 # CONTINUITY_CHECK, SESSION_RUBRIC, TRANSCRIPT_LIB and MEMCHECK_SH.
 #
 # Read-only except: snapshot (writes the snapshot dir), mark (writes the marker
-# or stamps the breadcrumb). Never edits memory, plans or HANDOFF.md.
+# or stamps the breadcrumb), archive (moves whole blocks from the plan into its
+# archive file). Never edits memory or HANDOFF.md.
 set -u
 export LC_ALL=C.UTF-8 2>/dev/null || true
 
@@ -142,19 +157,32 @@ case "$cmd" in
     [ -n "$tpath" ] && [ -f "$tpath" ] || die "transcript not found: ${tpath:-<none>}"
     lib="$(tlib)" || exit 2
     printf '# digest of %s (%s bytes)\n' "$tpath" "$(wc -c <"$tpath")"
+    # Human (U) lines are ALWAYS kept, from the whole transcript: in a long
+    # session the real correction is often early, and a tail cap dropped it.
+    # --max bounds only the assistant (A) lines (newest kept); with
+    # --corrections there are no A lines, so every candidate is listed.
     if [ "$only_corr" = 1 ]; then
       jq -rR "$lib"'
         fromjson? // empty
         | (.timestamp // "")[0:16] as $ts
         | human_text | correction_like
-        | "[U \($ts)] " + (gsub("\\s+"; " ") | .[0:400])' "$tpath" 2>/dev/null | tail -n "$max"
+        | "[U \($ts)] " + (gsub("\\s+"; " ") | .[0:400])' "$tpath" 2>/dev/null
     else
       jq -rR "$lib"'
         fromjson? // empty
         | (.timestamp // "")[0:16] as $ts
         | ( (human_text | "[U \($ts)] " + (gsub("\\s+"; " ") | .[0:600])),
             (assistant_text | "[A \($ts)] " + (gsub("\\s+"; " ") | .[0:400])) )' \
-        "$tpath" 2>/dev/null | tail -n "$max"
+        "$tpath" 2>/dev/null \
+        | awk -v max="$max" '
+            { line[NR] = $0; if (substr($0, 1, 3) == "[A ") na++ }
+            END {
+              skip = na - max; seen = 0
+              for (i = 1; i <= NR; i++) {
+                if (substr(line[i], 1, 3) == "[A ") { seen++; if (seen <= skip) continue }
+                print line[i]
+              }
+            }'
     fi
     ;;
 
@@ -221,6 +249,27 @@ case "$cmd" in
       printf '\n'
       diff -ruN -x .meta -- "$snapdir" "$md" 2>/dev/null | grep -v '^diff -ruN' || true
     fi
+    ;;
+
+  plan-head)
+    p="${1:-}"
+    if [ -z "$p" ]; then
+      [ -s "$state_dir/active-plan" ] || die "no plan given and no $state_dir/active-plan pointer"
+      p="$(head -n1 "$state_dir/active-plan")"
+    fi
+    case "$p" in /*) ;; *) [ -r "$p" ] || p="$proj/$p" ;; esac
+    exec bash "${PLAN_HEAD:-$here/plan-head.sh}" "$p" "${2:-40000}"
+    ;;
+
+  archive | shape)
+    p=""; flag=""
+    for a in "$@"; do case "$a" in --*) flag="$a" ;; *) p="$a" ;; esac; done
+    if [ -z "$p" ]; then
+      [ -s "$state_dir/active-plan" ] || die "no plan given and no $state_dir/active-plan pointer"
+      p="$(head -n1 "$state_dir/active-plan")"
+    fi
+    case "$p" in /*) ;; *) [ -r "$p" ] || p="$proj/$p" ;; esac
+    exec bash "${PLAN_ARCHIVE:-$here/plan-archive.sh}" "$cmd" "$p" ${flag:+"$flag"}
     ;;
 
   mark)

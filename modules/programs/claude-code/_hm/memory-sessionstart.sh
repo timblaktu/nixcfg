@@ -26,10 +26,26 @@ else
 fi
 key="$(printf '%s' "$root" | tr '/' '-')"
 store="${MEMCHECK_STORE:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$key/memory}"
-[ -f "$store/MEMORY.md" ] || exit 0
 
-res="$(bash "$memcheck" --json -- "$store" 2>/dev/null)" || exit 0
+# Plan 072 T14: one startupContext line with the always-loaded total vs budget
+# (shown at every start, even when under budget, so growth is visible).
+# MEMCHECK_STARTUP_LINE=0 turns it off.
+startup=""
+if [ "${MEMCHECK_STARTUP_LINE:-1}" = 1 ]; then
+  startup="$(bash "$memcheck" --json --startup "$cwd" 2>/dev/null | jq -r '
+    def kb: (. / 1024 * 10 | floor) / 10 | tostring;
+    [ .groups | to_entries[] | select(.value.over and (.key != "plan") and (.key != "handoff"))
+      | "\(.key) \(.value.bytes | kb)/\(.value.budget | kb) KB" ] as $over
+    | .groups.handoff as $h
+    | "startupContext: always-loaded files \(.total.bytes | kb) KB (~\(.total.tokens / 1000 | floor)k tok) / \(.total.budget | kb) KB budget"
+      + (if ($over | length) > 0 then " - over: " + ($over | join(", ")) else " - all within budget" end)
+      + (if $h.over then "; read on demand: HANDOFF.md \($h.bytes | kb)/\($h.budget | kb) KB (distill it)" else "" end)
+      + ". Run claude-memcheck --startup for the per-file report; move non-must-fire content to Tier 2 (path-scoped rule, skill, memory topic file)."
+    ' 2>/dev/null)" || startup=""
+fi
 
+msg=""
+if [ -f "$store/MEMORY.md" ] && res="$(bash "$memcheck" --json -- "$store" 2>/dev/null)"; then
 msg="$(printf '%s' "$res" | jq -r '
   if .over_budget or (.long_lines | length) > 0 then
     "memoryCuration: this repo'"'"'s memory index (MEMORY.md) needs curation: "
@@ -40,8 +56,10 @@ msg="$(printf '%s' "$res" | jq -r '
     + (if .over_budget then "Index growth is blocked until it is back under budget, so demote/merge entries before adding any. "
        else "New over-long index lines are blocked; collapse existing paragraphs to one-liners when you touch them. " end)
     + "Run /memcheck for the report, /cleanmemory to curate."
-  else empty end' 2>/dev/null)" || exit 0
+  else empty end' 2>/dev/null)" || msg=""
+fi
 
-[ -n "$msg" ] || exit 0
-jq -n --arg ctx "$msg" '{hookSpecificOutput:{hookEventName:"SessionStart",additionalContext:$ctx}}'
+ctx="$(printf '%s\n%s' "$startup" "$msg" | gawk 'NF')"
+[ -n "$ctx" ] || exit 0
+jq -n --arg ctx "$ctx" '{hookSpecificOutput:{hookEventName:"SessionStart",additionalContext:$ctx}}'
 exit 0

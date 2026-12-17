@@ -8,8 +8,8 @@
 # next-task skill are the PULL backstop, so this hook is never load-bearing alone.
 #
 # Sources (matcher startup|resume|clear|compact; `clear` is the common reset):
-#   B  .session-state/active-plan -> the plan's current task section
-#   A  .session-state/HANDOFF.md  (injected TOGETHER with B, not instead of it)
+#   B  .session-state/active-plan -> the current task heading + first paragraph
+#   A  .session-state/HANDOFF.md "## Next" section (TOGETHER with B, not instead)
 #   V  breadcrumb verdict from .session-state/last-session.json (written by the
 #      SessionEnd hook): one line when the previous session skipped /closesess,
 #      has possible corrections, and was not yet reflected on via
@@ -89,16 +89,21 @@ if [ -f "$active_plan_file" ]; then
     esac
     if [ -f "$plan_path" ]; then
       # Prefer the first "### ...TASK:IN_PROGRESS" section, else the first
-      # "### ...TASK:PENDING" section, through to the next "### ".
+      # "### ...TASK:PENDING" section: its heading plus its FIRST paragraph
+      # (by convention the Depends/DoD lines). The rest of the block is read
+      # on demand from the plan (/next-task reads it anyway), so it is not
+      # paid for in every session's startup context (plan 072 T14).
       task_block="$(awk '
-        function grab(file, status,   line, found, out) {
-          found = 0; out = ""
+        function grab(file, status,   line, found, out, body) {
+          found = 0; out = ""; body = 0
           while ((getline line < file) > 0) {
             if (!found) {
               if (line ~ /^### / && line ~ ("TASK:" status)) { found = 1; out = line }
               continue
             }
             if (line ~ /^### /) break
+            if (line ~ /^[[:space:]]*$/) { if (body) break; continue }
+            body = 1
             out = out "\n" line
           }
           close(file)
@@ -117,8 +122,8 @@ if [ -f "$active_plan_file" ]; then
         [ -n "$task_block" ] || task_block="$(awk '/^[[:space:]]*\|/ && /TASK:PENDING/ { print; exit }' "$plan_path" 2>/dev/null)"
       fi
       if [ -n "$task_block" ]; then
-        task_block="$(printf '%s' "$task_block" | trunc 3500 "$plan_path")"
-        part_b="The active plan for this worktree is ${plan_rel} (resolved path: ${plan_path}). The current task is the first IN_PROGRESS (else PENDING) task in that plan, reproduced below as rehydrated session context. The plan file is the source of truth for task status; the next-task skill acts on it.
+        task_block="$(printf '%s' "$task_block" | trunc 1200 "$plan_path")"
+        part_b="The active plan for this worktree is ${plan_rel} (resolved path: ${plan_path}). The current task is the first IN_PROGRESS (else PENDING) task in that plan; its heading and opening paragraph follow. Read its full task block in the plan before working on it. The plan file is the source of truth for task status; the next-task skill acts on it.
 
 ${task_block}"
       fi
@@ -130,9 +135,21 @@ fi
 part_a=""
 handoff="$state_dir/HANDOFF.md"
 if [ -f "$handoff" ] && [ -s "$handoff" ]; then
-  handoff_txt="$(trunc 4000 "$handoff" <"$handoff")"
+  # Only the "## Next" section (what to do now) is injected; the full handoff
+  # is one Read away (plan 072 T14). Handoffs without that heading fall back
+  # to their opening text.
+  handoff_next="$(awk '
+    /^## / { if (inside) exit; if ($0 ~ /^## Next/) { inside = 1; print; next } }
+    inside { print }' "$handoff" 2>/dev/null)"
+  if [ -n "$handoff_next" ]; then
+    handoff_txt="$(printf '%s' "$handoff_next" | trunc 1200 "$handoff")"
+    handoff_what='Its "## Next" section follows; read the whole file for what was done and the notify map'
+  else
+    handoff_txt="$(trunc 1200 "$handoff" <"$handoff")"
+    handoff_what='Its opening follows; read the whole file for the rest'
+  fi
   hmod="$(date -u -r "$handoff" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)"
-  part_a="A distilled handoff exists for this worktree at .session-state/HANDOFF.md (last modified ${hmod:-unknown}). If it disagrees with the plan file, the plan file wins. Its contents follow:
+  part_a="A distilled handoff exists for this worktree at ${handoff} (last modified ${hmod:-unknown}). If it disagrees with the plan file, the plan file wins. ${handoff_what}:
 
 ${handoff_txt}"
 fi

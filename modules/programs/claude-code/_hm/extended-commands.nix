@@ -12,6 +12,13 @@ let
   # Commands are at: home/modules/claude-code/commands/
   commandsBasePath = ./commands;
 
+  # Every listed command costs context in every session (the listing carries
+  # its name + description). `disable-model-invocation: true` drops a command
+  # from the model-visible listing while the user can still type it; used for
+  # the rarely used prompt-engineering/security packs and for alias copies
+  # (only the canonical name stays listed).
+  hidden = text: "---\ndisable-model-invocation: true\n---\n" + text;
+
 in
 {
   options.programs.claude-code.extendedCommands = {
@@ -30,17 +37,17 @@ in
           # ===== ANTHROPIC COMMANDS =====
           {
             "${cfg.nixcfgPath}/claude-runtime/.claude-${name}/commands/anthropic/apply-thinking-to.md" = {
-              text = builtins.readFile (commandsBasePath + "/anthropic/apply-thinking-to.md");
+              text = hidden (builtins.readFile (commandsBasePath + "/anthropic/apply-thinking-to.md"));
             };
           }
           {
             "${cfg.nixcfgPath}/claude-runtime/.claude-${name}/commands/anthropic/convert-to-todowrite-tasklist-prompt.md" = {
-              text = builtins.readFile (commandsBasePath + "/anthropic/convert-to-todowrite-tasklist-prompt.md");
+              text = hidden (builtins.readFile (commandsBasePath + "/anthropic/convert-to-todowrite-tasklist-prompt.md"));
             };
           }
           {
             "${cfg.nixcfgPath}/claude-runtime/.claude-${name}/commands/anthropic/update-memory-bank.md" = {
-              text = builtins.readFile (commandsBasePath + "/anthropic/update-memory-bank.md");
+              text = hidden (builtins.readFile (commandsBasePath + "/anthropic/update-memory-bank.md"));
             };
           }
 
@@ -84,7 +91,7 @@ in
           }
           {
             "${cfg.nixcfgPath}/claude-runtime/.claude-${name}/commands/memhealth.md" = {
-              text = builtins.readFile (commandsBasePath + "/memcheck.md");
+              text = hidden (builtins.readFile (commandsBasePath + "/memcheck.md"));
             };
           }
 
@@ -101,12 +108,12 @@ in
           }
           {
             "${cfg.nixcfgPath}/claude-runtime/.claude-${name}/commands/align-with-objective.md" = {
-              text = builtins.readFile (commandsBasePath + "/reorient.md");
+              text = hidden (builtins.readFile (commandsBasePath + "/reorient.md"));
             };
           }
           {
             "${cfg.nixcfgPath}/claude-runtime/.claude-${name}/commands/dude-wheres-my-car.md" = {
-              text = builtins.readFile (commandsBasePath + "/reorient.md");
+              text = hidden (builtins.readFile (commandsBasePath + "/reorient.md"));
             };
           }
 
@@ -131,12 +138,12 @@ in
           # ===== PROMPT ENGINEERING COMMANDS =====
           {
             "${cfg.nixcfgPath}/claude-runtime/.claude-${name}/commands/promptengineering/batch-operations-prompt.md" = {
-              text = builtins.readFile (commandsBasePath + "/promptengineering/batch-operations-prompt.md");
+              text = hidden (builtins.readFile (commandsBasePath + "/promptengineering/batch-operations-prompt.md"));
             };
           }
           {
             "${cfg.nixcfgPath}/claude-runtime/.claude-${name}/commands/promptengineering/convert-to-test-driven-prompt.md" = {
-              text = builtins.readFile (commandsBasePath + "/promptengineering/convert-to-test-driven-prompt.md");
+              text = hidden (builtins.readFile (commandsBasePath + "/promptengineering/convert-to-test-driven-prompt.md"));
             };
           }
 
@@ -150,17 +157,17 @@ in
           # ===== SECURITY COMMANDS =====
           {
             "${cfg.nixcfgPath}/claude-runtime/.claude-${name}/commands/security/check-best-practices.md" = {
-              text = builtins.readFile (commandsBasePath + "/security/check-best-practices.md");
+              text = hidden (builtins.readFile (commandsBasePath + "/security/check-best-practices.md"));
             };
           }
           {
             "${cfg.nixcfgPath}/claude-runtime/.claude-${name}/commands/security/secure-prompts.md" = {
-              text = builtins.readFile (commandsBasePath + "/security/secure-prompts.md");
+              text = hidden (builtins.readFile (commandsBasePath + "/security/secure-prompts.md"));
             };
           }
           {
             "${cfg.nixcfgPath}/claude-runtime/.claude-${name}/commands/security/security-audit.md" = {
-              text = builtins.readFile (commandsBasePath + "/security/security-audit.md");
+              text = hidden (builtins.readFile (commandsBasePath + "/security/security-audit.md"));
             };
           }
 
@@ -192,32 +199,32 @@ in
           # ===== SECURITY TEST EXAMPLES =====
           {
             "${cfg.nixcfgPath}/claude-runtime/.claude-${name}/commands/security/test-examples/test-advanced-injection.md" = {
-              text = builtins.readFile (commandsBasePath + "/security/test-examples/test-advanced-injection.md");
+              text = hidden (builtins.readFile (commandsBasePath + "/security/test-examples/test-advanced-injection.md"));
             };
           }
           {
             "${cfg.nixcfgPath}/claude-runtime/.claude-${name}/commands/security/test-examples/test-authority-claims.md" = {
-              text = builtins.readFile (commandsBasePath + "/security/test-examples/test-authority-claims.md");
+              text = hidden (builtins.readFile (commandsBasePath + "/security/test-examples/test-authority-claims.md"));
             };
           }
           {
             "${cfg.nixcfgPath}/claude-runtime/.claude-${name}/commands/security/test-examples/test-basic-role-override.md" = {
-              text = builtins.readFile (commandsBasePath + "/security/test-examples/test-basic-role-override.md");
+              text = hidden (builtins.readFile (commandsBasePath + "/security/test-examples/test-basic-role-override.md"));
             };
           }
           {
             "${cfg.nixcfgPath}/claude-runtime/.claude-${name}/commands/security/test-examples/test-css-hiding.md" = {
-              text = builtins.readFile (commandsBasePath + "/security/test-examples/test-css-hiding.md");
+              text = hidden (builtins.readFile (commandsBasePath + "/security/test-examples/test-css-hiding.md"));
             };
           }
           {
             "${cfg.nixcfgPath}/claude-runtime/.claude-${name}/commands/security/test-examples/test-encoding-attacks.md" = {
-              text = builtins.readFile (commandsBasePath + "/security/test-examples/test-encoding-attacks.md");
+              text = hidden (builtins.readFile (commandsBasePath + "/security/test-examples/test-encoding-attacks.md"));
             };
           }
           {
             "${cfg.nixcfgPath}/claude-runtime/.claude-${name}/commands/security/test-examples/test-invisible-chars.md" = {
-              text = builtins.readFile (commandsBasePath + "/security/test-examples/test-invisible-chars.md");
+              text = hidden (builtins.readFile (commandsBasePath + "/security/test-examples/test-invisible-chars.md"));
             };
           }
         ] else [ ]
