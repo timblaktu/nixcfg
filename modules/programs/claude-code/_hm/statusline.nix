@@ -8,6 +8,12 @@ let
   cfg = config.programs.claude-code.statusline;
   inherit (pkgs) writers;
 
+  # The context limit the status line measures against: the auto-park
+  # threshold (the size at which a session is asked to close out and park),
+  # or 0 when auto-park is off, which falls back to the model's full window.
+  parkCfg = config.programs.claude-code.autoPark;
+  contextLimit = if parkCfg.enable then parkCfg.thresholdTokens else 0;
+
   # CLI tool dependencies - leverage the rich nixcfg environment
   commonDeps = with pkgs; [
     jq # JSON parsing (required for all statuslines)
@@ -96,8 +102,23 @@ let
     
     MODEL=$(echo "$JSON_INPUT" | jq -r '.model.display_name // "Claude"')
     DIR=$(echo "$JSON_INPUT" | jq -r '.workspace.current_dir // "~"')
-    COST=$(echo "$JSON_INPUT" | jq -r '.cost.total_cost_usd // 0')
-    
+    # Tokens currently in this session's context (input + cache read + cache
+    # creation of the last response, the same count the auto-park hook uses),
+    # measured against the auto-park threshold, else the model's full window.
+    CTX_USED=$(echo "$JSON_INPUT" | jq -r '.context_window.total_input_tokens // 0')
+    CTX_SIZE=${toString contextLimit}
+    if [[ "$CTX_SIZE" -eq 0 ]]; then
+      CTX_SIZE=$(echo "$JSON_INPUT" | jq -r '.context_window.context_window_size // 0')
+    fi
+    # Auto-park: a session that parked and was cleared waits for the owner's
+    # /next-task. The hooks keep <project>/.session-state/resume-pending until
+    # the next prompt; show it, since /clear wiped the screen and token count.
+    PROJ=$(echo "$JSON_INPUT" | jq -r '.workspace.project_dir // .workspace.current_dir // empty')
+    PARK_SEGMENT=""
+    if [[ -n "$PROJ" && -f "$PROJ/.session-state/resume-pending" ]]; then
+      PARK_SEGMENT="\033[48;5;33m\033[38;5;16m\033[1m ⏸ PARKED - type /next-task \033[0m"
+    fi
+
     # Generate consistent color from account name using sha256sum
     ACCT_HASH=$(echo -n "$ACCOUNT" | sha256sum | cut -c1-8)
     COLOR_NUM=$((0x''${ACCT_HASH:0:2} % 6 + 1))
@@ -124,8 +145,8 @@ let
     FG_GIT="\033[38;5;220m"
     BG_MODEL="\033[48;5;234m"
     FG_MODEL="\033[38;5;45m"
-    BG_COST="\033[48;5;232m"
-    FG_COST="\033[38;5;82m"
+    BG_CTX="\033[48;5;232m"
+    FG_CTX="\033[38;5;82m"
     RESET="\033[0m"
     
     # Abbreviate directory
@@ -162,15 +183,29 @@ let
     # Model abbreviation using sed
     MODEL_ABBR=$(echo "$MODEL" | sed -E 's/Claude 3\.5 Sonnet/C3.5-S/; s/Claude 3 Opus/C3-O/; s/Claude 3 Haiku/C3-H/; s/Claude Opus 4\.1/C4.1-O/; s/Claude Opus 4/C4-O/; s/Claude Sonnet 4/C4-S/')
     
-    # Format cost
-    COST_FMT=$(printf "%.3f" "$COST")
+    # Format context tokens compactly: 950, 12k, 359k, 1.2M (shown as used/size)
+    human_count() {
+      awk -v n="$1" 'BEGIN { if (n >= 1000000) { s = sprintf("%.1fM", n / 1000000); sub(/\.0M$/, "M", s); print s } else if (n >= 1000) printf "%dk\n", n / 1000; else printf "%d\n", n }'
+    }
+    CTX_FMT=$(human_count "$CTX_USED")
+    if [[ "$CTX_SIZE" =~ ^[0-9]+$ && "$CTX_SIZE" -gt 0 ]]; then
+      CTX_FMT="$CTX_FMT/$(human_count "$CTX_SIZE")"
+      # Green below 75% of the limit, orange from 75%, red once over it
+      if [[ "$CTX_USED" =~ ^[0-9]+$ ]]; then
+        if (( CTX_USED > CTX_SIZE )); then
+          FG_CTX="\033[38;5;196m"
+        elif (( CTX_USED * 4 >= CTX_SIZE * 3 )); then
+          FG_CTX="\033[38;5;214m"
+        fi
+      fi
+    fi
     
     # Build statusline - make account name bold and prominent
     echo -en "''${BG_ACCT}\033[38;5;0m\033[1m ● ''${ACCOUNT} ''${RESET}''${FG_ACCT}''${BG_DIR}''${SEP}''${RESET}"
     echo -en "''${BG_DIR}''${FG_DIR}  ''${DIR_ABBR} ''${RESET}"
     [[ -n "$GIT_BRANCH" ]] && echo -en "''${BG_GIT}\033[38;5;238m''${SEP}''${RESET}''${GIT_SEGMENT}"
-    echo -en "''${BG_MODEL}''${FG_MODEL} 🤖 ''${MODEL_ABBR} ''${RESET}''${BG_COST}\033[38;5;234m''${SEP}''${RESET}"
-    echo -e "''${BG_COST}''${FG_COST} \$''${COST_FMT} ''${RESET}\033[38;5;232m''${SEP}''${RESET}"
+    echo -en "''${BG_MODEL}''${FG_MODEL} 🤖 ''${MODEL_ABBR} ''${RESET}''${BG_CTX}\033[38;5;234m''${SEP}''${RESET}"
+    echo -e "''${BG_CTX}''${FG_CTX} 🪙 ''${CTX_FMT} ''${RESET}\033[38;5;232m''${SEP}''${RESET}''${PARK_SEGMENT}"
   '';
 
   # 2. Minimal Style - Clean single-line with smart abbreviations (plain text for Claude Code compatibility)
@@ -676,6 +711,11 @@ in
             "total_duration_ms": 45000,
             "total_lines_added": 156,
             "total_lines_removed": 23
+          },
+          "context_window": {
+            "total_input_tokens": 358866,
+            "total_output_tokens": 1200,
+            "context_window_size": 1000000
           }
         }'
         
