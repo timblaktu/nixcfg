@@ -35,14 +35,28 @@
 #                      still inline); exit 1 when anything is reported
 #   mark              record that /closesess completed in THIS session
 #                      (first line of .session-state/closesess-ran = session id)
+#   continue write [FILE|-]
+#                      validate, stamp and atomically replace
+#                      .session-state/CONTINUE.md from the section body in FILE
+#                      (default .session-state/CONTINUE.draft.md, deleted on
+#                      success) or stdin; refuses in subagents and over 6 KB
+#   continue show [--inject SOURCE]
+#                      print CONTINUE.md with the rendered age/commits header
+#   continue check --sid SID [--since EPOCH]
+#                      exit 0 when SID's close-out wrote it at/after EPOCH
+#   continue decision --question Q --answer A [--notes N]
+#                      record a decision (newest first) in "## Decisions + why"
+#   continue plan      print the plan CONTINUE.md names (crossover: the
+#                      active-plan pointer); exit 1 when none
 #
 # Environment: CLAUDE_CODE_SESSION_ID (set by Claude Code in Bash tool
 # commands), CLAUDE_PROJECT_DIR, CLAUDE_CONFIG_DIR. The Nix wrapper exports
-# CONTINUITY_CHECK, SESSION_RUBRIC, TRANSCRIPT_LIB and MEMCHECK_SH.
+# CONTINUITY_CHECK, SESSION_RUBRIC, TRANSCRIPT_LIB, MEMCHECK_SH and CONTINUE_LIB.
 #
 # Read-only except: snapshot (writes the snapshot dir), mark (writes the
 # marker), archive (moves whole blocks from the plan into its
-# archive file). Never edits memory or HANDOFF.md.
+# archive file), continue write/decision (CONTINUE.md and its decisions
+# archive). Never edits memory or HANDOFF.md.
 set -u
 export LC_ALL=C.UTF-8 2>/dev/null || true
 
@@ -88,6 +102,15 @@ current_transcript() {
     [ -f "$f" ] && { printf '%s\n' "$f"; return 0; }
   done
   die "no transcript for session $sid under $cfgdir/projects"
+}
+
+# Like current_transcript, but never fatal: "" when there is none.
+find_transcript() {
+  local sid="${CLAUDE_CODE_SESSION_ID:-}" f
+  [ -n "$sid" ] || return 0
+  for f in "$cfgdir"/projects/*/"$sid".jsonl; do
+    [ -f "$f" ] && { printf '%s\n' "$f"; return 0; }
+  done
 }
 
 cmd="${1:-}"
@@ -242,6 +265,65 @@ case "$cmd" in
     [ -n "$sid" ] || die "CLAUDE_CODE_SESSION_ID is not set (run this from a Claude Code Bash tool call)"
     printf '%s\n' "$sid" >"$state_dir/closesess-ran" || die "cannot write marker"
     printf 'marked: close-out ran in session %s\n' "$sid"
+    ;;
+
+  continue)
+    # shellcheck source=continue-lib.sh
+    . "${CONTINUE_LIB:-$here/continue-lib.sh}" || die "continue-lib.sh not found"
+    sub="${1:-}"; [ $# -gt 0 ] && shift
+    case "$sub" in
+      write)
+        [ -z "${CLAUDE_CODE_CHILD_SESSION:-}" ] || die "continue write: refused in a subagent (CLAUDE_CODE_CHILD_SESSION is set); the main session writes CONTINUE.md"
+        [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] || die "CLAUDE_CODE_SESSION_ID is not set (run this from a Claude Code Bash tool call)"
+        src="${1:-$state_dir/CONTINUE.draft.md}"
+        if [ "$src" = - ]; then
+          tmpb="$(mktemp)"; cat >"$tmpb"
+          continue_write "$proj" "$tmpb" "$(find_transcript)"; rc=$?
+          rm -f -- "$tmpb"; exit "$rc"
+        fi
+        [ -f "$src" ] || die "continue write: no body file $src (Write it first, or pipe the body to 'continue write -')"
+        continue_write "$proj" "$src" "$(find_transcript)" || exit 1
+        [ "$(basename -- "$src")" = CONTINUE.draft.md ] && rm -f -- "$src"
+        exit 0
+        ;;
+      show)
+        isrc=show
+        [ "${1:-}" = --inject ] && isrc="${2:-show}"
+        continue_render "$proj" "$isrc" || { printf 'No CONTINUE.md in this worktree yet (%s).\n' "$state_dir/CONTINUE.md"; exit 1; }
+        ;;
+      check)
+        csid=""; since=0
+        while [ $# -gt 0 ]; do
+          case "$1" in
+            --sid) csid="${2:-}"; shift ;;
+            --since) since="${2:-0}"; shift ;;
+            *) usage ;;
+          esac
+          shift
+        done
+        [ -n "$csid" ] || die "continue check: --sid SID is required"
+        continue_written_by "$state_dir/CONTINUE.md" "$csid" "$since"
+        ;;
+      decision)
+        q=""; a=""; n=""
+        while [ $# -gt 0 ]; do
+          case "$1" in
+            --question) q="${2:-}"; shift ;;
+            --answer) a="${2:-}"; shift ;;
+            --notes) n="${2:-}"; shift ;;
+            *) usage ;;
+          esac
+          shift
+        done
+        [ -n "$q" ] && [ -n "$a" ] || die "continue decision: --question and --answer are required"
+        id="manual-$(date +%s)-$$"
+        continue_add_decision "$proj" "$id" manual "$(continue_decision_entry "$id" "$q" "$a" "$n")" \
+          || die "continue decision: could not write $state_dir/CONTINUE.md"
+        printf 'decision recorded in %s\n' "$state_dir/CONTINUE.md"
+        ;;
+      plan) continue_plan_path "$proj" ;;
+      *) usage ;;
+    esac
     ;;
 
   -h|--help|help) usage ;;

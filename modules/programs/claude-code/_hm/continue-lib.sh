@@ -1,0 +1,337 @@
+# continue-lib.sh - the ONE parser and writer of .session-state/CONTINUE.md,
+# the file a fresh session continues from. Sourced by closeout.sh
+# (`claude-closeout continue ...`) and by the hooks that read or touch the file
+# (resume injector, autopark, decision capture), so the format exists once.
+#
+# File layout (exact headings, in this order):
+#   line 1  <!-- continue v1 written=ISO epoch=N sid=SID head=SHA branch=B transcript=PATH -->
+#           (a file created by a hook before any close-out has
+#            <!-- continue v1 written= sid= by=hook --> and never counts)
+#   line 2  # CONTINUE - <repo>
+#   line 4  Written <local time> by session <sid8> on <branch> at <head7>. ...
+#   ## Now / ## Next / ## Where / ## Decisions + why / ## Open threads /
+#   ## Proven vs claimed
+# Next must be non-empty; Where must hold "- Worktree:"; an optional
+# "- Plan: /abs/path (task T..)" names the plan. Hard cap 6 KB.
+#
+# Needs on PATH: gawk, git, coreutils (date, mktemp, mv, wc, tr), flock
+# (util-linux; optional - without it writes are unlocked).
+
+CONTINUE_CAP=${CONTINUE_CAP:-6144}
+CONTINUE_DECISIONS_BUDGET=${CONTINUE_DECISIONS_BUDGET:-3072}
+CONTINUE_SECTION_BUDGET=${CONTINUE_SECTION_BUDGET:-1536}
+CONTINUE_STALE_SECS=${CONTINUE_STALE_SECS:-259200}
+CONTINUE_INJECT_MAX=${CONTINUE_INJECT_MAX:-6000}
+CONTINUE_HEADINGS="Now|Next|Where|Decisions + why|Open threads|Proven vs claimed"
+
+continue_now() { printf '%s\n' "${CONTINUE_NOW:-$(date +%s)}"; }
+
+# continuity_compat_log SHIM WORKTREE [SID] - one line per crossover-shim use,
+# so "the shim is unused" is measurable before it is removed.
+continuity_compat_log() {
+  local d="${XDG_RUNTIME_DIR:-/tmp}"
+  printf '%s %s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$2" "${3:-}" \
+    >>"$d/claude-continuity-compat.log" 2>/dev/null || true
+}
+
+# continue_stamp FILE KEY -> value of KEY in the line-1 stamp ("" when absent).
+# transcript= is last and may contain spaces, so it runs to the closing " -->".
+continue_stamp() {
+  [ -f "$1" ] || return 0
+  head -n1 -- "$1" | gawk -v k="$2" '
+    !/^<!-- continue v1 / { exit }
+    {
+      s = $0; sub(/ -->[[:space:]]*$/, "", s)
+      if (k == "transcript") { if (match(s, / transcript=/)) print substr(s, RSTART + 12); exit }
+      sub(/ transcript=.*$/, "", s)
+      n = split(s, a, " ")
+      for (i = 1; i <= n; i++) if (index(a[i], k "=") == 1) { print substr(a[i], length(k) + 2); exit }
+    }'
+}
+
+# continue_headings FILE -> the "## " headings outside code fences, one per line.
+continue_headings() {
+  gawk '/^```/ { f = !f; next } !f && /^## / { sub(/^## /, ""); sub(/[[:space:]]+$/, ""); print }' "$1"
+}
+
+# continue_section FILE NAME -> the body of "## NAME" (outside fences), with
+# leading and trailing blank lines dropped.
+continue_section() {
+  gawk -v want="$2" '
+    /^```/ { f = !f }
+    !f && /^## / { h = $0; sub(/^## /, "", h); sub(/[[:space:]]+$/, "", h); on = (h == want); next }
+    on { buf[++n] = $0 }
+    END {
+      s = 1; while (s <= n && buf[s] ~ /^[[:space:]]*$/) s++
+      e = n; while (e >= s && buf[e] ~ /^[[:space:]]*$/) e--
+      for (i = s; i <= e; i++) print buf[i]
+    }' "$1"
+}
+
+# continue_plan_path PROJ -> the plan named by CONTINUE.md "- Plan:" (absolute,
+# existing), else the crossover pointer .session-state/active-plan (shim S-AP,
+# logged). Exit 1 when neither names an existing file.
+continue_plan_path() {
+  local proj="$1" f="$1/.session-state/CONTINUE.md" p=""
+  if [ -f "$f" ]; then
+    p="$(continue_section "$f" Where | gawk '
+      /^[[:space:]]*-[[:space:]]+Plan:/ {
+        s = $0; sub(/^[[:space:]]*-[[:space:]]+Plan:[[:space:]]*/, "", s)
+        gsub(/`/, "", s); sub(/[[:space:]]+\(.*$/, "", s); sub(/[[:space:]]+$/, "", s)
+        print s; exit
+      }')"
+    [ -n "$p" ] && [ -f "$p" ] && { printf '%s\n' "$p"; return 0; }
+  fi
+  if [ -s "$proj/.session-state/active-plan" ]; then
+    p="$(head -n1 -- "$proj/.session-state/active-plan")"
+    case "$p" in /*) ;; *) p="$proj/$p" ;; esac
+    if [ -f "$p" ]; then
+      continuity_compat_log S-AP "$proj" "${CLAUDE_CODE_SESSION_ID:-}"
+      printf '%s\n' "$p"; return 0
+    fi
+  fi
+  return 1
+}
+
+# continue_written_by FILE SID SINCE_EPOCH -> exit 0 when the stamp says SID
+# wrote the file by close-out at or after SINCE_EPOCH; prints the reason.
+# The stamp, not the mtime, decides: a decision-hook edit never counts.
+continue_written_by() {
+  local f="$1" sid="$2" since="${3:-0}" s_sid s_by s_ep
+  [ -f "$f" ] || { printf 'no CONTINUE.md\n'; return 1; }
+  head -n1 -- "$f" | grep -q '^<!-- continue v1 ' || { printf 'no stamp on line 1\n'; return 1; }
+  s_by="$(continue_stamp "$f" by)"; s_sid="$(continue_stamp "$f" sid)"; s_ep="$(continue_stamp "$f" epoch)"
+  [ -z "$s_by" ] || { printf 'stamp by=%s is not a close-out\n' "$s_by"; return 1; }
+  [ -n "$sid" ] && [ "$s_sid" = "$sid" ] || { printf 'written by session %s, not %s\n' "${s_sid:-?}" "$sid"; return 1; }
+  case "$s_ep" in '' | *[!0-9]*) printf 'stamp has no epoch\n'; return 1 ;; esac
+  [ "$s_ep" -ge "$since" ] || { printf 'written at %s, before %s\n' "$s_ep" "$since"; return 1; }
+  printf 'written by %s at %s\n' "$sid" "$s_ep"
+}
+
+# _continue_locked LOCKFILE CMD... - run CMD under a short exclusive lock.
+_continue_locked() {
+  local lock="$1"; shift
+  if command -v flock >/dev/null 2>&1; then
+    ( flock -w 5 9 || { printf 'continue: lock busy: %s\n' "$lock" >&2; exit 1; }; "$@" ) 9>"$lock"
+  else
+    "$@"
+  fi
+}
+
+# _continue_trim_decisions SECTION_FILE ARCHIVE - when the Decisions section is
+# over budget, move the oldest entries (bottom; entries are newest-first) to
+# the append-only archive until it fits. An entry is a "- " line plus its
+# continuation lines.
+_continue_trim_decisions() {
+  local sec="$1" arch="$2" keep moved
+  [ "$(wc -c <"$sec")" -gt "$CONTINUE_DECISIONS_BUDGET" ] || return 0
+  keep="$(mktemp)"; moved="$(mktemp)"
+  gawk -v budget="$CONTINUE_DECISIONS_BUDGET" -v keepf="$keep" -v movef="$moved" '
+    /^- / { n++ } { if (n == 0) n = 1; e[n] = e[n] $0 "\n" }
+    END {
+      tot = 0
+      for (i = 1; i <= n; i++) {
+        if (tot + length(e[i]) <= budget || i == 1) { printf "%s", e[i] > keepf; tot += length(e[i]) }
+        else printf "%s", e[i] > movef
+      }
+    }' "$sec"
+  if [ -s "$moved" ]; then
+    { [ -s "$arch" ] || printf '# Decisions archive (moved out of CONTINUE.md, newest block first within each move)\n\n'
+      cat -- "$moved"; } >>"$arch"
+    printf 'continue: moved %s older decision line(s) to %s\n' "$(wc -l <"$moved" | tr -d ' ')" "$arch" >&2
+  fi
+  cat -- "$keep" >"$sec"
+  rm -f -- "$keep" "$moved"
+}
+
+# continue_decision_entry ID QUESTION ANSWER [NOTES] [HEADER] -> one entry line.
+continue_decision_entry() {
+  local id="$1" q="$2" a="$3" n="${4:-}" h="${5:-}" sid8
+  sid8="$(printf '%s' "${CLAUDE_CODE_SESSION_ID:-unknown}" | cut -c1-8)"
+  q="$(printf '%s' "$q" | tr '\n' ' ')"; a="$(printf '%s' "$a" | tr '\n' ' ')"; n="$(printf '%s' "$n" | tr '\n' ' ')"
+  printf -- '- %s [%s] %s"%s" -> "%s"%s <!-- d:%s -->\n' "$(date '+%Y-%m-%d %H:%M %Z')" "$sid8" \
+    "${h:+$h: }" "$q" "$a" "${n:+. Notes: $n}" "$id"
+}
+
+# continue_add_decision PROJ ID BY ENTRY_LINE - prepend ENTRY_LINE to the
+# Decisions section (newest first) unless an entry with the same d:ID exists.
+# Creates the file with a by=BY stamp (never a close-out) when missing.
+continue_add_decision() {
+  local proj="$1" st="$1/.session-state"
+  mkdir -p -- "$st" || return 1
+  _continue_locked "$st/CONTINUE.md.lock" _continue_add_decision_locked "$@"
+}
+_continue_add_decision_locked() {
+  local proj="$1" id="$2" by="$3" entry="$4" st="$1/.session-state" f tmp sec
+  f="$st/CONTINUE.md"
+  if [ -f "$f" ] && grep -qF -- "<!-- d:$id -->" "$f"; then return 0; fi
+  if [ ! -f "$f" ]; then
+    { printf '<!-- continue v1 written= sid= by=%s -->\n# CONTINUE - %s\n\n' "$by" "$(basename -- "$proj")"
+      printf 'No close-out has written this file yet; only captured decisions.\n\n'
+      printf '## Now\n\n## Next\n\n## Where\n\n## Decisions + why\n\n## Open threads\n\n## Proven vs claimed\n'; } >"$f.tmp.$$" \
+      && mv -f -- "$f.tmp.$$" "$f" || return 1
+  fi
+  sec="$(mktemp)"; tmp="$f.tmp.$$"
+  { printf '%s\n' "$entry"; continue_section "$f" "Decisions + why"; } >"$sec"
+  _continue_trim_decisions "$sec" "$st/decisions-archive.md"
+  if continue_headings "$f" | grep -qxF 'Decisions + why'; then
+    gawk -v secf="$sec" '
+      /^```/ { f = !f }
+      !f && /^## / { h = $0; sub(/^## /, "", h); sub(/[[:space:]]+$/, "", h)
+        if (h == "Decisions + why") { print; while ((getline l < secf) > 0) print l; print ""; skip = 1; next }
+        skip = 0 }
+      !skip { print }' "$f" >"$tmp"
+  else
+    { cat -- "$f"; printf '\n## Decisions + why\n'; cat -- "$sec"; } >"$tmp"
+  fi
+  rm -f -- "$sec"
+  mv -f -- "$tmp" "$f"
+}
+
+# continue_write PROJ BODY_FILE TRANSCRIPT - validate BODY_FILE, merge
+# Decisions, stamp and atomically replace CONTINUE.md. Prints one summary line;
+# exit 1 (file untouched) on any validation error, naming the problem.
+continue_write() {
+  local proj="$1" st="$1/.session-state"
+  mkdir -p -- "$st" || return 1
+  _continue_locked "$st/CONTINUE.md.lock" _continue_write_locked "$@"
+}
+_continue_write_locked() {
+  local proj="$1" body="$2" transcript="${3:-}" st="$1/.session-state" f tmpd err=0
+  local sid="${CLAUDE_CODE_SESSION_ID:-}" sid8 h order expect plan head branch epoch iso big bigsz sz
+  f="$st/CONTINUE.md"; sid8="$(printf '%s' "$sid" | cut -c1-8)"
+  tmpd="$(mktemp -d)" || return 1
+  # 1. headings: known ones only, in canonical order; Decisions may be omitted.
+  order="$(continue_headings "$body")"
+  printf '%s\n' "$order" | gawk -v canon="$CONTINUE_HEADINGS" '
+    BEGIN { n = split(canon, c, "|"); for (i = 1; i <= n; i++) pos[c[i]] = i }
+    NF == 0 { next }
+    !($0 in pos) { printf "unknown heading \"## %s\" (allowed: %s)\n", $0, canon; bad = 1; next }
+    ($0 in seen) { printf "heading \"## %s\" appears twice\n", $0; bad = 1; next }
+    { seen[$0] = 1; if (pos[$0] < last) { printf "heading \"## %s\" is out of order (order: %s)\n", $0, canon; bad = 1 } last = pos[$0] }
+    END {
+      for (i = 1; i <= n; i++) if (c[i] != "Decisions + why" && !(c[i] in seen)) { printf "missing heading \"## %s\"\n", c[i]; bad = 1 }
+      exit bad
+    }' >&2 || err=1
+  # 2. per-section content into tmpd/<i>.
+  local i=0 name
+  while IFS= read -r name; do
+    i=$((i + 1))
+    continue_section "$body" "$name" >"$tmpd/$i"
+  done <<EOF
+$(printf '%s\n' "$CONTINUE_HEADINGS" | tr '|' '\n')
+EOF
+  [ -s "$tmpd/2" ] || { printf 'continue: "## Next" is empty; say the exact next step\n' >&2; err=1; }
+  grep -qE '^[[:space:]]*-[[:space:]]+Worktree:' "$tmpd/3" || { printf 'continue: "## Where" needs a "- Worktree:" line\n' >&2; err=1; }
+  plan="$(gawk '/^[[:space:]]*-[[:space:]]+Plan:/ { s = $0; sub(/^[[:space:]]*-[[:space:]]+Plan:[[:space:]]*/, "", s); gsub(/`/, "", s); sub(/[[:space:]]+\(.*$/, "", s); sub(/[[:space:]]+$/, "", s); print s; exit }' "$tmpd/3")"
+  if [ -n "$plan" ]; then
+    case "$plan" in /*) [ -f "$plan" ] || { printf 'continue: "- Plan: %s" does not exist\n' "$plan" >&2; err=1; } ;;
+      *) printf 'continue: "- Plan: %s" must be an absolute path\n' "$plan" >&2; err=1 ;; esac
+  fi
+  if [ "$err" != 0 ]; then rm -rf -- "$tmpd"; return 1; fi
+  # 3. Decisions: absent/empty in the body -> keep the current section; present ->
+  #    authoritative, but entries this session captured are re-added if missing.
+  if [ -f "$f" ]; then
+    continue_section "$f" "Decisions + why" >"$tmpd/cur-dec"
+    if [ ! -s "$tmpd/4" ]; then
+      cat -- "$tmpd/cur-dec" >"$tmpd/4"
+    elif [ -n "$sid8" ]; then
+      gawk -v sid8="$sid8" -v bodyf="$tmpd/4" '
+        BEGIN { while ((getline l < bodyf) > 0) { have[l] = 1; if (match(l, /<!-- d:[^ ]+ -->/)) ids[substr(l, RSTART, RLENGTH)] = 1 } }
+        /^- / && index($0, "[" sid8 "]") {
+          if (match($0, /<!-- d:[^ ]+ -->/)) { if (substr($0, RSTART, RLENGTH) in ids) next }
+          else if ($0 in have) next
+          print
+        }' "$tmpd/cur-dec" >"$tmpd/readd"
+      if [ -s "$tmpd/readd" ]; then cat -- "$tmpd/readd" "$tmpd/4" >"$tmpd/4n" && mv -f -- "$tmpd/4n" "$tmpd/4"; fi
+    fi
+  fi
+  _continue_trim_decisions "$tmpd/4" "$st/decisions-archive.md"
+  # 4. stamp + assemble.
+  epoch="$(continue_now)"; iso="$(date -u -d "@$epoch" +%Y-%m-%dT%H:%M:%SZ)"
+  head="$(git -C "$proj" rev-parse HEAD 2>/dev/null || true)"
+  branch="$(git -C "$proj" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+  {
+    printf '<!-- continue v1 written=%s epoch=%s sid=%s head=%s branch=%s transcript=%s -->\n' \
+      "$iso" "$epoch" "$sid" "$head" "$branch" "$transcript"
+    printf '# CONTINUE - %s\n\n' "$(basename -- "$proj")"
+    printf 'Written %s by session %s on %s at %s.%s\n' "$(date -d "@$epoch" '+%Y-%m-%d %H:%M %Z')" \
+      "$sid8" "${branch:-?}" "$(printf '%s' "$head" | cut -c1-7)" "${transcript:+ Previous conversation: $transcript}"
+    i=0
+    while IFS= read -r name; do
+      i=$((i + 1))
+      printf '\n## %s\n' "$name"
+      [ -s "$tmpd/$i" ] && cat -- "$tmpd/$i"
+    done <<EOF
+$(printf '%s\n' "$CONTINUE_HEADINGS" | tr '|' '\n')
+EOF
+  } >"$tmpd/out"
+  # 5. budgets: hard cap refuses (naming the largest section); others WARN.
+  sz="$(wc -c <"$tmpd/out")"; big=""; bigsz=0; i=0
+  while IFS= read -r name; do
+    i=$((i + 1))
+    local s; s="$(wc -c <"$tmpd/$i")"
+    [ "$s" -gt "$bigsz" ] && { bigsz="$s"; big="$name"; }
+    [ "$name" != "Decisions + why" ] && [ "$s" -gt "$CONTINUE_SECTION_BUDGET" ] \
+      && printf 'continue: WARN "## %s" is %s bytes (soft budget %s)\n' "$name" "$s" "$CONTINUE_SECTION_BUDGET" >&2
+  done <<EOF
+$(printf '%s\n' "$CONTINUE_HEADINGS" | tr '|' '\n')
+EOF
+  if [ "$sz" -gt "$CONTINUE_CAP" ]; then
+    printf 'continue: refused: %s bytes is over the %s-byte cap; largest section "## %s" (%s bytes) - shorten it\n' \
+      "$sz" "$CONTINUE_CAP" "$big" "$bigsz" >&2
+    rm -rf -- "$tmpd"; return 1
+  fi
+  mv -f -- "$tmpd/out" "$f.tmp.$$" && mv -f -- "$f.tmp.$$" "$f" || { rm -rf -- "$tmpd"; return 1; }
+  rm -rf -- "$tmpd"
+  printf 'CONTINUE.md written: %s bytes, sid %s, head %s\n' "$sz" "${sid:-?}" "$(printf '%s' "$head" | cut -c1-7)"
+}
+
+# _continue_age SECS -> "2 h 14 min" / "4 d 3 h" / "5 min".
+_continue_age() {
+  local s="$1"
+  if [ "$s" -ge 86400 ]; then printf '%s d %s h' $((s / 86400)) $((s % 86400 / 3600))
+  elif [ "$s" -ge 3600 ]; then printf '%s h %s min' $((s / 3600)) $((s % 3600 / 60))
+  else printf '%s min' $((s / 60)); fi
+}
+
+# continue_render PROJ [SOURCE] -> the header line(s) + the file body without
+# its stamp, bounded. SOURCE (startup|clear|compact|resume|show) only changes
+# the compact/resume note. Exit 1 (prints nothing) when there is no file.
+continue_render() {
+  local proj="$1" src="${2:-show}" f="$1/.session-state/CONTINUE.md" ep sid head branch tr by now age
+  local cur n log dirty msg
+  [ -f "$f" ] || return 1
+  by="$(continue_stamp "$f" by)"; ep="$(continue_stamp "$f" epoch)"; sid="$(continue_stamp "$f" sid)"
+  head="$(continue_stamp "$f" head)"; branch="$(continue_stamp "$f" branch)"; tr="$(continue_stamp "$f" transcript)"
+  now="$(continue_now)"
+  if [ -n "$by" ] || [ -z "$ep" ]; then
+    msg="CONTINUE.md for this worktree (.session-state/CONTINUE.md) holds only captured decisions (by=${by:-unknown}); no close-out has written it yet."
+  else
+    age=$((now - ep)); [ "$age" -lt 0 ] && age=0
+    msg="CONTINUE.md for this worktree (.session-state/CONTINUE.md), written $(_continue_age "$age") ago by session $(printf '%s' "$sid" | cut -c1-8) on ${branch:-?} at $(printf '%s' "$head" | cut -c1-7)."
+    if git -C "$proj" rev-parse --git-dir >/dev/null 2>&1; then
+      cur="$(git -C "$proj" rev-parse --abbrev-ref HEAD 2>/dev/null)"
+      dirty="$(git -C "$proj" status --porcelain 2>/dev/null | wc -l | tr -d ' ')"
+      if [ -z "$head" ]; then
+        msg="$msg Since then: $dirty files dirty, branch now ${cur:-?}."
+      elif git -C "$proj" merge-base --is-ancestor "$head" HEAD 2>/dev/null; then
+        n="$(git -C "$proj" rev-list --count "$head..HEAD" 2>/dev/null || printf 0)"
+        log="$(git -C "$proj" log --format='%h %s' -3 "$head..HEAD" 2>/dev/null | gawk '{ printf "%s%s", (NR > 1 ? "; " : ""), substr($0, 1, 72) }')"
+        msg="$msg Since then: $n commits${log:+ ($log)}, $dirty files dirty, branch now ${cur:-?}."
+      else
+        msg="$msg Since then: head $(printf '%s' "$head" | cut -c1-7) is no longer in this branch's history, $dirty files dirty, branch now ${cur:-?}."
+      fi
+      [ -n "$branch" ] && [ -n "$cur" ] && [ "$branch" != "$cur" ] \
+        && msg="$msg [BRANCH CHANGED: written on $branch, now on $cur.]"
+    fi
+    [ "$age" -gt "$CONTINUE_STALE_SECS" ] \
+      && msg="$msg [STALE: written $((age / 86400)) days ago; confirm with the owner before acting.]"
+  fi
+  case "$src" in compact | resume) msg="$msg [$src: your conversation may be newer than this file.]" ;; esac
+  [ -n "$tr" ] && msg="$msg Previous conversation: $tr (search it with \`claude-closeout digest --transcript PATH\` when you need nuance)."
+  msg="$msg Decisions are in the file. To continue, run /next-task or do what Next says."
+  printf '%s\n\n' "$msg"
+  tail -n +2 -- "$f" | gawk -v max="$CONTINUE_INJECT_MAX" -v path="$f" '
+    { if (tot + length($0) + 1 > max) { printf "[... truncated; read the full file at %s]\n", path; exit } print; tot += length($0) + 1 }'
+}

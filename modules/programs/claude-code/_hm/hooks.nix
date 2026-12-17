@@ -179,8 +179,9 @@ let
   # memory, plans or HANDOFF.md.
   closeoutScript = pkgs.writeShellScript "claude-closeout"
     (''
-      export PATH=${makeBinPath [ pkgs.bash pkgs.jq pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.diffutils pkgs.gnused pkgs.git ]}:$PATH
+      export PATH=${makeBinPath [ pkgs.bash pkgs.jq pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.diffutils pkgs.gnused pkgs.git pkgs.util-linux ]}:$PATH
       export CONTINUITY_CHECK=${continuityCheckScript}
+      export CONTINUE_LIB=${./continue-lib.sh}
       export SESSION_RUBRIC=${./session-rubric.md}
       export TRANSCRIPT_LIB=${./transcript-lib.jq}
       export PLAN_HEAD=${./plan-head.sh}

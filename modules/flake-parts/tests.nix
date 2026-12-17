@@ -148,6 +148,26 @@ in
             touch $out
           '';
 
+        # Session continuity file (.session-state/CONTINUE.md): the real
+        # `claude-closeout continue ...` in a temp git repo - heading/cap/plan
+        # validation, stamp, Decisions merge and trim, check exit codes, render.
+        continue-cli =
+          let
+            cli = pkgs.writeShellScript "claude-closeout-under-test"
+              (''
+                export PATH=${lib.makeBinPath [ pkgs.bash pkgs.jq pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.gnused pkgs.git pkgs.util-linux ]}:$PATH
+                export CONTINUE_LIB=${../programs/claude-code/_hm/continue-lib.sh}
+              '' + builtins.readFile ../programs/claude-code/_hm/closeout.sh);
+          in
+          pkgs.runCommand "continue-cli"
+            {
+              meta = { description = "claude-closeout continue: CONTINUE.md writer, checker and renderer"; timeout = 60; };
+              nativeBuildInputs = [ pkgs.bash pkgs.coreutils pkgs.gnugrep pkgs.gnused pkgs.git ];
+            } ''
+            bash ${../programs/claude-code/_hm/continue-cli-test.sh} ${cli}
+            touch $out
+          '';
+
         # === DOC MODULE-COUNT SSOT GUARD (Plan 069 T1) ===
         # The exported-module counts are asserted in several prose docs. Those
         # numbers drift silently when a module is added/removed and a doc isn't
