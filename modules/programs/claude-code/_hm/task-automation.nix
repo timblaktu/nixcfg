@@ -93,7 +93,7 @@ let
   # SELECTION precedence. The policy body below the PLAN SELECTION block is identical to Mode B's.
   nextTaskMd = ''
     Read the plan file specified below (or, if not specified, resolve it via the PLAN SELECTION
-    precedence: the .session-state/active-plan pointer first, then CLAUDE.md auto-detection),
+    precedence: the .session-state/active-plan pointer, else ask the user),
     then find and execute the ACTIONABLE FRONTIER of tasks in the Progress Tracking table using
     the policy below. Independent tasks run concurrently; only genuinely dependent tasks are
     serialized. Document findings in each task's section, update each task's status with today's
@@ -132,22 +132,13 @@ let
       first line: it names the active plan file path. Resolve it the same way the
       SessionStart resume hook does: if the path is absolute (starts with "/") use it
       as-is; otherwise resolve it relative to the worktree root "$CLAUDE_PROJECT_DIR".
-      If the resolved file exists, use that plan and SKIP auto-detection below.
+      If the resolved file exists, use that plan.
       (This is the "pull" half of plan 044's dual-channel resume: it works even when
       the SessionStart hook's context injection silently fails. The pointer wins
       because it was set deliberately for this worktree.)
 
-    OTHERWISE, fall back to CLAUDE.md auto-detection (no pointer, or it resolves to a
-    missing file):
-    1. Check the project's CLAUDE.md "Project Status" section for active plans with plan file paths
-    2. Prefer the plan with an IN_PROGRESS task (unfinished work from a previous session)
-    3. If multiple plans have IN_PROGRESS tasks: prefer the one with the most recent session
-       date in its progress table
-    4. If no IN_PROGRESS tasks: prefer the plan with the most recent session date among
-       PENDING tasks
-    5. If no dates in progress tables: use git log modification time of plan files as fallback
-       (rg "^\\| " file | ... or git log -1 --format=%ct -- <file>)
-    6. If still ambiguous: ask the user which plan to work on
+    OTHERWISE (no pointer, or it resolves to a missing file): ask the user which plan to
+    work on.
 
     ${frontierPromptBody}
   '';

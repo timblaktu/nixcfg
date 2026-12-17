@@ -7,16 +7,12 @@
 #   check [DIR]        continuity check of the resume pointer + plan cursor
 #                      (exit 1 when any WARN); DIR defaults to the project
 #   rubric             print the session rubric (single KEEP/DROP source)
-#   breadcrumb         summarize .session-state/last-session.json (written by
-#                      the SessionEnd hook for the PREVIOUS session) and say
-#                      whether it is eligible for `/closesess --from-last`
-#   digest [--current | --from-last | --transcript PATH] [--corrections] [--max N]
+#   digest [--current | --transcript PATH] [--corrections] [--max N]
 #                      compact view of a transcript: one line per human (U) and
 #                      assistant (A) prose message, oldest first. EVERY U line
 #                      of the whole transcript is kept; N (default 150) caps
 #                      only the A lines (newest kept). --corrections keeps only
-#                      human messages that look like corrections (same rule as
-#                      the breadcrumb), all of them.
+#                      human messages that look like corrections, all of them.
 #                      Default source: --current.
 #   memdir             print the resolved memory store directory for this repo
 #   snapshot [MEMDIR]  copy the store's *.md to .session-state/closeout-memsnap/
@@ -39,16 +35,13 @@
 #                      still inline); exit 1 when anything is reported
 #   mark              record that /closesess completed in THIS session
 #                      (first line of .session-state/closesess-ran = session id)
-#   mark --from-last   record that the previous session was reflected on
-#                      (stamps reflected_by/reflected_at into last-session.json
-#                      so the resume hook stops offering --from-last)
 #
 # Environment: CLAUDE_CODE_SESSION_ID (set by Claude Code in Bash tool
 # commands), CLAUDE_PROJECT_DIR, CLAUDE_CONFIG_DIR. The Nix wrapper exports
 # CONTINUITY_CHECK, SESSION_RUBRIC, TRANSCRIPT_LIB and MEMCHECK_SH.
 #
-# Read-only except: snapshot (writes the snapshot dir), mark (writes the marker
-# or stamps the breadcrumb), archive (moves whole blocks from the plan into its
+# Read-only except: snapshot (writes the snapshot dir), mark (writes the
+# marker), archive (moves whole blocks from the plan into its
 # archive file). Never edits memory or HANDOFF.md.
 set -u
 export LC_ALL=C.UTF-8 2>/dev/null || true
@@ -63,7 +56,6 @@ if [ -z "$proj" ]; then
   [ -n "$proj" ] || proj="$PWD"
 fi
 state_dir="$proj/.session-state"
-crumb="$state_dir/last-session.json"
 snapdir="$state_dir/closeout-memsnap"
 cfgdir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 
@@ -113,33 +105,11 @@ case "$cmd" in
     cat "${SESSION_RUBRIC:-$here/session-rubric.md}" 2>/dev/null || die "session rubric not found"
     ;;
 
-  breadcrumb)
-    if [ ! -f "$crumb" ]; then
-      printf 'no breadcrumb (%s): the SessionEnd hook has not run in this worktree yet\n' "$crumb"
-      exit 0
-    fi
-    jq -r --arg cur "${CLAUDE_CODE_SESSION_ID:-}" --argjson now "$(date -u +%s)" '
-      def age: (($now - ((.ended_at_epoch // 0) | tonumber)) / 3600 | floor);
-      "previous session: \(.session_id)  ended \(.ended_at) (\(age) h ago, reason \(.reason))",
-      "transcript:       \(.transcript_path)",
-      "closesess ran:    \(.closesess_ran)",
-      (if .reflected_by then "reflected on by:  \(.reflected_by) at \(.reflected_at)" else empty end),
-      "correction candidates (\(.correction_count // 0)):",
-      (.correction_candidates[]? | "  - " + (gsub("\\s+"; " ") | .[0:300])),
-      "",
-      (if .session_id == $cur then "eligible for --from-last: NO (this breadcrumb is the CURRENT session)"
-       elif .closesess_ran then "eligible for --from-last: NO (close-out already ran in that session)"
-       elif .reflected_by then "eligible for --from-last: NO (already reflected on)"
-       else "eligible for --from-last: YES" end)
-    ' "$crumb" 2>/dev/null || die "unreadable breadcrumb $crumb"
-    ;;
-
   digest)
     src="current"; tpath=""; only_corr=0; max=150
     while [ $# -gt 0 ]; do
       case "$1" in
         --current) src="current" ;;
-        --from-last) src="last" ;;
         --transcript) src="path"; tpath="${2:-}"; shift ;;
         --corrections) only_corr=1 ;;
         --max) max="${2:-150}"; shift ;;
@@ -147,13 +117,7 @@ case "$cmd" in
       esac
       shift
     done
-    case "$src" in
-      current) tpath="$(current_transcript)" || exit 2 ;;
-      last)
-        [ -f "$crumb" ] || die "no breadcrumb at $crumb"
-        tpath="$(jq -r '.transcript_path // empty' "$crumb")"
-        ;;
-    esac
+    [ "$src" != current ] || tpath="$(current_transcript)" || exit 2
     [ -n "$tpath" ] && [ -f "$tpath" ] || die "transcript not found: ${tpath:-<none>}"
     lib="$(tlib)" || exit 2
     printf '# digest of %s (%s bytes)\n' "$tpath" "$(wc -c <"$tpath")"
@@ -274,19 +238,10 @@ case "$cmd" in
 
   mark)
     mkdir -p -- "$state_dir" || die "cannot create $state_dir"
-    if [ "${1:-}" = "--from-last" ]; then
-      [ -f "$crumb" ] || die "no breadcrumb at $crumb"
-      tmp="$crumb.$$"
-      jq --arg by "${CLAUDE_CODE_SESSION_ID:-unknown}" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-        '. + {reflected_by: $by, reflected_at: $at}' "$crumb" >"$tmp" && mv -f -- "$tmp" "$crumb" \
-        || { rm -f -- "$tmp"; die "could not stamp $crumb"; }
-      printf 'marked: previous session %s reflected on\n' "$(jq -r .session_id "$crumb")"
-    else
-      sid="${CLAUDE_CODE_SESSION_ID:-}"
-      [ -n "$sid" ] || die "CLAUDE_CODE_SESSION_ID is not set (run this from a Claude Code Bash tool call)"
-      printf '%s\n' "$sid" >"$state_dir/closesess-ran" || die "cannot write marker"
-      printf 'marked: close-out ran in session %s\n' "$sid"
-    fi
+    sid="${CLAUDE_CODE_SESSION_ID:-}"
+    [ -n "$sid" ] || die "CLAUDE_CODE_SESSION_ID is not set (run this from a Claude Code Bash tool call)"
+    printf '%s\n' "$sid" >"$state_dir/closesess-ran" || die "cannot write marker"
+    printf 'marked: close-out ran in session %s\n' "$sid"
     ;;
 
   -h|--help|help) usage ;;

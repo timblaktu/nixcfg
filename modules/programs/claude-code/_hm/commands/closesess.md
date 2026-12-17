@@ -1,11 +1,10 @@
 ---
-description: Session close-out - verify done-claims, integrate decisions into the plan, learn from the session by REVISING memory (not appending), write the handoff, and say exactly how to resume. Args - (none)=cheap, deep, --from-last
+description: Session close-out - verify done-claims, integrate decisions into the plan, learn from the session by REVISING memory (not appending), write the handoff, and say exactly how to resume. Args - (none)=cheap, deep
 ---
 
 You are closing out a session. Mode from the argument: `$ARGUMENTS`
 - empty = **CHEAP** (default; aim for 1-2 minutes of work, skip a step only where it says so)
 - `deep` = **DEEP** (milestone reached, plan finished, or the user asked): CHEAP plus the deep pass in step 4
-- `--from-last` = reflect on the PREVIOUS session, which ended without a close-out (see the last section)
 
 Ground rules: VERIFY, never assert. Investigate now (run the command, re-read the file, re-fetch the live state) instead of answering from memory. Be skeptical of your own earlier claims. Every fact this command needs from disk comes from `claude-closeout` (on PATH; `claude-closeout help` lists subcommands), so start from its output, not recollection. Read the plan through `claude-closeout plan-head` (bounded extract + line-ranged OUTLINE) and Read only the line ranges you edit (offset/limit); never Read a whole plan file.
 
@@ -79,7 +78,3 @@ Use the compact close-out status block from your instructions (DONE / EVIDENCE o
 - **Next steps**: an ordered list, one line each: the task (plan task ID when there is one), who acts (the next session on its own, or the user), and the decision or dependency that blocks it, if any. Include every open follow-up, not only the next task.
 - **Resume**: which worktree to launch in and the exact command (e.g. `cd <worktree> && <wrapper> --next-task`), and whether the next task will run on its own or will stop for a user decision.
 - Always send the deliverables (HANDOFF.md, decision docs, reports) with SendUserFile, before the report's questions: the user may be on the phone app, where paths and links show nothing.
-
-## --from-last
-
-Run `claude-closeout breadcrumb`. If it says not eligible, report why and stop. Otherwise reflect on the previous session instead of this one: use `claude-closeout digest --from-last --corrections` and `claude-closeout digest --from-last --max 120` as the evidence, run step 1, then steps 3 and 4 against what that session did (check the plan and HANDOFF.md still match its outcome; fix them if not), then step 6's `claude-closeout memdiff`. Finish with `claude-closeout mark --from-last` (NOT plain `mark`: this session's own close-out has not run) and a short report: lessons applied, memdiff line, any plan or handoff fixes.

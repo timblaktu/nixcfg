@@ -115,7 +115,6 @@ let
   resumeHookScript = pkgs.writeShellScript "claude-resume-hook"
     (''
       export PATH=${makeBinPath [ pkgs.bash pkgs.jq pkgs.fd pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.git pkgs.findutils ]}:$PATH
-      export CONTINUITY_CHECK=${continuityCheckScript}
       export INBOX_LIB=${./inbox-lib.sh}
     '' + builtins.readFile ./resume-hook.sh);
 
@@ -164,24 +163,13 @@ let
       export PATH=${makeBinPath [ pkgs.coreutils ]}:$PATH
       export SESSION_RUBRIC=${./session-rubric.md}
     '' + builtins.readFile ./pre-compact-hook.sh);
-  postCompactHookScript = pkgs.writeShellScript "claude-post-compact-hook"
-    (''
-      export PATH=${makeBinPath [ pkgs.jq pkgs.coreutils pkgs.git ]}:$PATH
-    '' + builtins.readFile ./post-compact-hook.sh);
-  # transcript-lib.jq is the ONE definition of "human-typed message" and
-  # "looks like a correction", shared by the breadcrumb and /closesess.
-  sessionEndHookScript = pkgs.writeShellScript "claude-session-end-hook"
-    (''
-      export PATH=${makeBinPath [ pkgs.jq pkgs.coreutils pkgs.git ]}:$PATH
-      export TRANSCRIPT_LIB=${./transcript-lib.jq}
-    '' + builtins.readFile ./session-end-hook.sh);
   milestoneNudgeHookScript = pkgs.writeShellScript "claude-milestone-nudge-hook"
     (''
       export PATH=${makeBinPath [ pkgs.jq pkgs.coreutils pkgs.gnugrep ]}:$PATH
     '' + builtins.readFile ./milestone-nudge-hook.sh);
 
   # Plan 072 T5 - /closesess helpers (design 3c). closeout.sh computes the
-  # facts the command judges from (continuity check, rubric, breadcrumb,
+  # facts the command judges from (continuity check, rubric,
   # transcript digest, memory snapshot/diff, ran-marker); it never edits
   # memory, plans or HANDOFF.md.
   closeoutScript = pkgs.writeShellScript "claude-closeout"
@@ -937,9 +925,7 @@ in
           Enable the SessionStart plan-rehydration hook (plan 044, plan 072).
           On startup/resume/clear/compact it surfaces the active plan's
           current task (.session-state/active-plan) AND
-          .session-state/HANDOFF.md together, plus a one-line verdict when the
-          previous session ended without /closesess (from the SessionEnd
-          breadcrumb) and any continuity-check warnings; only when neither
+          .session-state/HANDOFF.md together; only when neither
           plan task nor handoff exists does it fall back to the latest prior
           per-cwd transcript's last assistant message. The PUSH half of a
           dual-channel resume design; the next-task skill and the readable
@@ -965,24 +951,6 @@ in
         description = ''
           PreCompact hook that prints session-rubric.md to stdout, which Claude
           Code appends to the compaction instructions (manual and auto).
-        '';
-      };
-      postCompactSave = mkOption {
-        type = types.bool;
-        default = true;
-        description = ''
-          PostCompact hook that saves the compaction summary to
-          <project>/.session-state/compact-<UTC stamp>.md.
-        '';
-      };
-      sessionEndBreadcrumb = mkOption {
-        type = types.bool;
-        default = true;
-        description = ''
-          SessionEnd hook (fires on /clear and exit) that writes
-          <project>/.session-state/last-session.json: transcript path, end
-          reason, whether /closesess ran, last assistant message, and up to 5
-          correction candidates. The resume hook reads it on the next start.
         '';
       };
       milestoneNudge = mkOption {
@@ -2100,27 +2068,13 @@ in
 
       # Plan 072 T3 - session capture (design 3a). Contracts verified on CC
       # 2.1.332: PreCompact plain stdout steers the summary (additionalContext
-      # is rejected there); PostCompact carries compact_summary; SessionEnd
-      # fires on /clear (reason "clear") and exit, not on /compact, and its
-      # default timeout (~1.5 s) kills slower hooks, hence the explicit one.
+      # is rejected there).
       sessionCaptureHooks =
         let sc = cfg.hooks.sessionCapture;
         in lib.optionalAttrs sc.enable {
           PreCompact = lib.optional sc.preCompactRubric (mkHook {
             matcher = "";
             command = "${preCompactHookScript}";
-            continueOnError = true;
-            timeout = 5;
-          });
-          PostCompact = lib.optional sc.postCompactSave (mkHook {
-            matcher = "";
-            command = "${postCompactHookScript}";
-            continueOnError = true;
-            timeout = 10;
-          });
-          SessionEnd = lib.optional sc.sessionEndBreadcrumb (mkHook {
-            matcher = "";
-            command = "${sessionEndHookScript}";
             continueOnError = true;
             timeout = 5;
           });

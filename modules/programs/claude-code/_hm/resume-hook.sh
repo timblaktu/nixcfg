@@ -10,11 +10,6 @@
 # Sources (matcher startup|resume|clear|compact; `clear` is the common reset):
 #   B  .session-state/active-plan -> the current task heading + first paragraph
 #   A  .session-state/HANDOFF.md "## Next" section (TOGETHER with B, not instead)
-#   V  breadcrumb verdict from .session-state/last-session.json (written by the
-#      SessionEnd hook): one line when the previous session skipped /closesess,
-#      has possible corrections, and was not yet reflected on via
-#      `/closesess --from-last` (which stamps reflected_by)
-#   W  continuity-check WARN lines (pointer, branch, cursor, shadow copies)
 #   C  latest OTHER per-cwd transcript's last assistant text: fallback ONLY when
 #      neither B nor A produced anything
 # Total output is bounded (each part truncated, overall under ~9000 chars, below
@@ -22,8 +17,7 @@
 # plain stdout (plain stdout ALSO enters model context). Memory facts are never
 # duplicated here; native auto-memory already injects them.
 #
-# Env from the Nix wrapper: PATH (jq, fd, coreutils, gawk, gnugrep, git, bash),
-# CONTINUITY_CHECK (path to continuity-check.sh; optional).
+# Env from the Nix wrapper: PATH (jq, fd, coreutils, gawk, gnugrep, git, bash).
 
 set -u
 
@@ -154,28 +148,6 @@ if [ -f "$handoff" ] && [ -s "$handoff" ]; then
 ${handoff_txt}"
 fi
 
-# --- V: breadcrumb verdict (previous session skipped close-out) ---
-part_v=""
-crumb="$state_dir/last-session.json"
-if [ "$source_kind" != "compact" ] && [ -f "$crumb" ]; then
-  part_v="$(jq -r --arg cur "$cur_sid" --argjson now "$(date -u +%s)" '
-    select(.session_id != $cur)
-    | select(((.ended_at_epoch // 0) | tonumber) > ($now - 7 * 86400))
-    | select(.closesess_ran == false)
-    | select(.reflected_by == null)
-    | select((.correction_count // 0) > 0)
-    | "Last session ended without close-out and has \(.correction_count) possible corrections. Run `/closesess --from-last` to reflect on it."
-  ' "$crumb" 2>/dev/null)"
-fi
-
-# --- W: continuity-check WARN lines ---
-part_w=""
-if [ -f "$active_plan_file" ] && [ -n "${CONTINUITY_CHECK:-}" ] && [ -r "${CONTINUITY_CHECK}" ]; then
-  part_w="$(timeout 5 bash "$CONTINUITY_CHECK" "$proj" 2>/dev/null | grep '^WARN:' | head -n 6)"
-  [ -n "$part_w" ] && part_w="Continuity check found problems (fix before relying on the resume pointer):
-${part_w}"
-fi
-
 # --- C: transcript fallback, only when neither B nor A produced anything ---
 part_c=""
 if [ -z "$part_b" ] && [ -z "$part_a" ] && [ -n "$cur_transcript" ]; then
@@ -197,9 +169,9 @@ ${last_text}"
   fi
 fi
 
-# --- Assemble: I, B, A, V, W, C (empty parts skipped; the INBOX notice leads) ---
+# --- Assemble: I, B, A, C (empty parts skipped; the INBOX notice leads) ---
 ctx=""
-for part in "$part_i" "$part_b" "$part_a" "$part_v" "$part_w" "$part_c"; do
+for part in "$part_i" "$part_b" "$part_a" "$part_c"; do
   [ -n "$part" ] || continue
   if [ -n "$ctx" ]; then
     ctx="${ctx}
