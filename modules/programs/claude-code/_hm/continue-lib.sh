@@ -347,6 +347,17 @@ continue_sid_lookup() {
   printf '%s\n' "$sid"
 }
 
+# _continue_descends_from PROC_ROOT PID ANCESTOR -> exit 0 when ANCESTOR is
+# on PID's parent chain (within 16 hops).
+_continue_descends_from() {
+  local pr="$1" p="$2" anc="$3" i=0
+  while [ "${p:-0}" -gt 1 ] && [ "$i" -lt 16 ]; do
+    p="$(gawk '/^PPid:/ { print $2 }' "$pr/$p/status" 2>/dev/null)" i=$((i + 1))
+    [ "$p" = "$anc" ] && return 0
+  done
+  return 1
+}
+
 # continue_other_sessions PROJ -> space-separated pids of OTHER claude
 # processes whose cwd is in PROJ's git worktree (exit 1, prints nothing, when
 # none). A claude process is one whose comm is .claude-wrapped (the Nix-wrapped
@@ -362,6 +373,9 @@ continue_other_sessions() {
     [ "$(cat "$commf" 2>/dev/null)" = ".claude-wrapped" ] || continue
     pdir="${commf%/comm}" pid="${pdir##*/}"
     [ "$pid" = "$self" ] && continue
+    # Claude Code runs its bundled search (ugrep) as its own binary, so a
+    # search our session spawned is also .claude-wrapped: skip descendants.
+    [ -n "$self" ] && _continue_descends_from "$pr" "$pid" "$self" && continue
     pcwd="$(readlink -- "$pdir/cwd" 2>/dev/null)" || continue
     case "$pcwd/" in "$top"/*) ;; *) continue ;; esac
     ptop="$(git -C "$pcwd" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$top")"
