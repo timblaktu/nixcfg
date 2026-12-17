@@ -691,16 +691,68 @@ in
               #   "~bin/claude->claude-tmux-restore *"   (see @resurrect-processes)
               # hands us everything after `.../bin/claude`; we infer the account
               # from the --settings path and relaunch THROUGH the account wrapper
-              # (claude<acct>), which re-establishes the environment. /next-task
-              # re-seeds that slash command (a new session); otherwise we
-              # --continue the most recent session for the pane's cwd. The
-              # wrapper re-adds --settings/--mcp-config itself, so we deliberately
-              # do not forward them. Account/next-task detection is also stable
-              # across a re-save of an already-restored pane.
+              # (claude<acct>), which re-establishes the environment. A pane that
+              # ran /next-task gets a fresh session; otherwise we --continue the
+              # most recent session for the pane's cwd. The wrapper re-adds
+              # --settings/--mcp-config itself, so we deliberately do not forward
+              # them. Account/next-task detection is also stable across a re-save
+              # of an already-restored pane.
+              #
+              # /next-task is NOT passed as a startup prompt: with ~20 Claude
+              # instances booting at once after a restore, late ones handled the
+              # prompt before their commands were loaded ("Unknown command:
+              # /next-task"). Instead we start the wrapper with no prompt and
+              # fork a detached typer (this script re-invoked as
+              # `--type-next-task <pane>`) that types /next-task + Enter into
+              # this pane via `tmux send-keys` once Claude's input box is idle:
+              # an empty U+276F input line and no dialog on two consecutive
+              # checks a second apart (the check the claude-code auto-park hook
+              # uses before typing). It gives up after ~180 s. Outcomes are
+              # logged to ${XDG_RUNTIME_DIR:-/tmp}/claude-tmux-restore.log.
+              # Without $TMUX_PANE we fall back to `claude<acct> --next-task`.
               (pkgs.writeShellApplication {
                 name = "claude-tmux-restore";
-                runtimeInputs = with pkgs; [ coreutils ];
+                runtimeInputs = with pkgs; [ coreutils gnugrep gnused tmux util-linux ];
                 text = /* bash */ ''
+                  log="''${XDG_RUNTIME_DIR:-/tmp}/claude-tmux-restore.log"
+                  say() { printf '%s %s %s\n' "$(date '+%F %T')" "''${pane:-?}" "$*" >>"$log" 2>/dev/null || true; }
+
+                  # Detached typer: wait for an idle input box, then type /next-task.
+                  if [[ "''${1:-}" == "--type-next-task" ]]; then
+                    pane="''${2:?pane id}"
+                    # Claude Code draws the input as a line starting with U+276F
+                    # between two rules; a dialog replaces it.
+                    idle_input() {
+                      local screen
+                      screen="$(tmux capture-pane -p -t "$pane" 2>/dev/null | tail -n 25)" || return 1
+                      case "$screen" in *"Do you want"* | *"❯ 1."*) return 1 ;; esac
+                      screen="$(printf '%s\n' "$screen" | sed 's/\xc2\xa0/ /g')"
+                      grep -qx '❯ *' <<<"$screen"
+                    }
+                    sleep 3
+                    i=0 ok=0
+                    while [ "$ok" -lt 2 ]; do
+                      cmd="$(tmux display -p -t "$pane" '#{pane_current_command}' 2>/dev/null)" \
+                        || { say "STOP pane gone"; exit 0; }
+                      # A shell prompt can also start with U+276F: never type
+                      # into a pane where Claude has exited or never started.
+                      case "$cmd" in
+                        bash | zsh | sh | fish | dash) ok=0 ;;
+                        *) if idle_input; then ok=$((ok + 1)); else ok=0; fi ;;
+                      esac
+                      [ "$ok" -ge 2 ] && break
+                      i=$((i + 1))
+                      [ "$i" -lt 180 ] || { say "GIVE UP input not idle after ~180 s (pane command: $cmd)"; exit 0; }
+                      sleep 1
+                    done
+                    if tmux send-keys -t "$pane" -l '/next-task' && tmux send-keys -t "$pane" Enter; then
+                      say "OK typed /next-task after ~$((i + 3)) s"
+                    else
+                      say "FAIL send-keys /next-task"
+                    fi
+                    exit 0
+                  fi
+
                   args="$*"
 
                   account=""
@@ -717,6 +769,14 @@ in
                   case " $args " in
                     *" /next-task "*|*" next-task "*) mode="--next-task" ;;
                   esac
+
+                  if [[ "$mode" == "--next-task" && -n "''${TMUX_PANE:-}" ]]; then
+                    pane="$TMUX_PANE"
+                    if setsid -f "$0" --type-next-task "$TMUX_PANE" </dev/null >>"$log" 2>&1; then
+                      exec "$wrapper"
+                    fi
+                    say "setsid failed; falling back to $wrapper --next-task"
+                  fi
 
                   exec "$wrapper" "$mode"
                 '';
