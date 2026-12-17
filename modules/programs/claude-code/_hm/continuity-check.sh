@@ -82,6 +82,8 @@ want_branch="$(awk '
     b = a[1]; sub(/[.,;]+$/, "", b)
     print b; exit
   }' "$plan" 2>/dev/null)"
+# "none" / "none yet" / "TBD" mean no branch is chosen yet: nothing to compare.
+case "$want_branch" in none | None | NONE | TBD | tbd | n/a | -) want_branch="" ;; esac
 if [ -n "$want_branch" ]; then
   if [ -z "$plan_wt" ]; then
     warn "plan declares Working branch '$want_branch' but is not inside a git worktree"

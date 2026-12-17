@@ -71,11 +71,13 @@ if [ "$mode" = autoclear ]; then
   # One job per park: a session that started before an install keeps its old hook
   # entries next to the new ones, so two Stop hooks each start a job, and two jobs
   # typing at once submit `/clear/clear` as a prompt (nothing cleared). mkdir is
-  # atomic: the first job wins, any other exits. The lock is never removed while
-  # the session id lives (a new id after /clear; tmpfs drops it on reboot).
-  # Only copies of this script that have the lock honour it.
+  # atomic: the first job wins, any other exits while it runs. Every exit of
+  # the winning job releases the lock (a lock left behind by a skip blocked every
+  # later job for that session id). Only copies of this script that have the
+  # lock honour it.
   mkdir -p "${log%/*}" 2>/dev/null
   mkdir -- "${log%/*}/$sid.clearing" 2>/dev/null || { say "SKIP duplicate auto-clear job"; exit 0; }
+  trap 'rmdir -- "${log%/*}/$sid.clearing" 2>/dev/null' EXIT
   t="$(command -v tmux 2>/dev/null)" || { say "SKIP no tmux"; exit 0; }
   parked_file="$root/.session-state/parked"
   sig() { stat -c '%s:%Y' -- "$tp" 2>/dev/null; }
@@ -103,9 +105,34 @@ if [ "$mode" = autoclear ]; then
           then "input queued after the park"
         else "idle" end' 2>/dev/null || printf 'transcript unreadable'
   }
-  # A busy skip releases the lock: when the woken turn ends on the PARKED line
-  # again, its Stop hook starts a fresh job (stop, case 1).
-  skip_busy() { say "SKIP session busy again: $1"; rmdir -- "${log%/*}/$sid.clearing" 2>/dev/null; exit 0; }
+  # Background work guard (kernel-exact): a background Bash command (also a
+  # Monitor, or a background agent's own Bash call) is a child of the claude
+  # process whose stdout is a Claude Code task file .../tasks/<id>.output. At
+  # the park no foreground command runs, so any such child is background work
+  # whose result would land in a session that was just cleared. Prints the
+  # reason, or nothing. AUTOPARK_CLAUDE_PID is set by the Stop hook that started
+  # this job; AUTOPARK_PROC_ROOT is a test seam (default /proc).
+  bg_reason() {
+    pr="${AUTOPARK_PROC_ROOT:-/proc}" cp="${AUTOPARK_CLAUDE_PID:-}"
+    case "$cp" in '' | *[!0-9]*) return 0 ;; esac
+    ids=""
+    for st in "$pr"/[0-9]*/status; do
+      [ "$(sed -n 's/^PPid:[[:space:]]*//p' "$st" 2>/dev/null)" = "$cp" ] || continue
+      out="$(readlink -- "${st%/status}/fd/1" 2>/dev/null)" || continue
+      case "$out" in */tasks/*.output) out="${out##*/}"; ids="$ids ${out%.output}" ;; esac
+    done
+    [ -z "$ids" ] || printf 'background task running:%s' "$ids"
+  }
+  # A busy skip ends the job (the EXIT trap releases the lock): when the woken
+  # turn ends on the PARKED line again, its Stop hook starts a fresh job (stop,
+  # case 1). A background task's completion notice is such a wake-up.
+  skip_busy() { say "SKIP session busy again: $1"; exit 0; }
+  busy_or_bg() {
+    why="$(busy_reason)"
+    [ "$why" = idle ] || skip_busy "$why"
+    why="$(bg_reason)"
+    [ -z "$why" ] || skip_busy "$why"
+  }
   # Settle: this job starts inside the Stop hook, before the turn has ended and
   # the transcript has its last writes. Take the baseline only after it.
   sleep "${AUTOPARK_AUTOCLEAR_SETTLE:-2}"
@@ -113,9 +140,8 @@ if [ "$mode" = autoclear ]; then
   [ "$secs" -le 0 ] || sleep "$secs"
   # Guard 1: still parked, by this session.
   [ "$(jq -r '.session_id // empty' "$parked_file" 2>/dev/null)" = "$sid" ] || { say "SKIP not parked any more"; exit 0; }
-  # Guard 1b: not busy again.
-  why="$(busy_reason)"
-  [ "$why" = idle ] || skip_busy "$why"
+  # Guard 1b: not busy again, and no background task still running.
+  busy_or_bg
   # Guard 2 (AUTOPARK_AUTOCLEAR_SKIP_INVIEW=1 only): nobody is looking at the pane.
   if [ "${AUTOPARK_AUTOCLEAR_SKIP_INVIEW:-0}" = 1 ]; then
     [ "$("$t" display -p -t "$pane" '#{pane_active}#{window_active}#{session_attached}' 2>/dev/null)" != 111 ] || { say "SKIP pane is in view"; exit 0; }
@@ -167,13 +193,15 @@ if [ "$mode" = autoclear ]; then
   fi
   # Re-check right before typing: the retry loop above can take seconds.
   [ "$(jq -r '.session_id // empty' "$parked_file" 2>/dev/null)" = "$sid" ] || { say "SKIP not parked any more"; exit 0; }
-  why="$(busy_reason)"
-  [ "$why" = idle ] || skip_busy "$why"
+  busy_or_bg
   "$t" send-keys -t "$pane" -l '/clear' && "$t" send-keys -t "$pane" Enter || { say "FAIL send /clear"; exit 0; }
   # Wait for SessionStart(clear) to remove the parked file.
   i=0
   while [ -f "$parked_file" ] && [ "$i" -lt 60 ]; do sleep 1; i=$((i + 1)); done
   [ ! -f "$parked_file" ] || { say "STOP /clear sent but parked file remained"; exit 0; }
+  # The cleared session has a new id; SessionStart(clear) removes only ITS
+  # flags, so the parked id's ask flags would stay behind forever.
+  rm -f -- "${log%/*}/$sid" "${log%/*}/$sid.first" "${log%/*}/$sid.chk" "${log%/*}/$sid.noclose"
   if [ "${AUTOPARK_AUTOCLEAR_RESUME:-0}" != 1 ]; then say "OK sent /clear"; exit 0; fi
   [ "$resume" = yes ] || { say "OK sent /clear; SKIP no plan to resume: $resume_skip"; exit 0; }
   # The SessionStart hooks of the cleared session (resume context, startup
@@ -235,9 +263,20 @@ marker() {
 }
 
 # Phase 2 (opt-in): schedule this pane's own guarded /clear (+ /next-task).
+# claude_pid: the claude process this hook runs under (CLAUDE_PID when Claude
+# Code exports it, else the nearest ancestor whose name contains "claude").
+claude_pid() {
+  case "${CLAUDE_PID:-}" in '' | *[!0-9]*) ;; *) printf '%s' "$CLAUDE_PID"; return ;; esac
+  cp_p="$PPID" cp_i=0
+  while [ "${cp_p:-0}" -gt 1 ] && [ "$cp_i" -lt 8 ]; do
+    case "$(cat "/proc/$cp_p/comm" 2>/dev/null)" in *claude*) printf '%s' "$cp_p"; return ;; esac
+    cp_p="$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$cp_p/status" 2>/dev/null)" cp_i=$((cp_i + 1))
+  done
+}
+
 start_autoclear() {
   if [ "${AUTOPARK_AUTOCLEAR:-0}" = 1 ] && [ -n "${TMUX_PANE:-}" ]; then
-    setsid -f "$0" autoclear "$TMUX_PANE" "$sid" "$root" "$(field transcript_path)" \
+    AUTOPARK_CLAUDE_PID="${AUTOPARK_CLAUDE_PID:-$(claude_pid)}" setsid -f "$0" autoclear "$TMUX_PANE" "$sid" "$root" "$(field transcript_path)" \
       "${AUTOPARK_AUTOCLEAR_SECS:-0}" </dev/null >/dev/null 2>&1 || true
   fi
 }
@@ -309,7 +348,10 @@ case "$mode" in
     # drives the status line segment, and the blue marker is re-set after the
     # tmuxStatus SessionStart `clear` (hooks of one event run in parallel, so
     # wait it out in a detached job). The next UserPromptSubmit removes both.
-    if [ -f "$parked_file" ]; then
+    # A park older than 24 h (left by a crash or a host restart) is not
+    # resurrected as "waiting for /next-task": it is only removed.
+    pk_m="$(stat -c %Y -- "$parked_file" 2>/dev/null)" || pk_m=0
+    if [ -f "$parked_file" ] && [ $(($(date +%s) - pk_m)) -lt 86400 ]; then
       jq --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '. + {cleared_at: $at}' "$parked_file" \
         >"$state_dir/.resume-pending.$$" 2>/dev/null &&
         mv -f -- "$state_dir/.resume-pending.$$" "$state_dir/resume-pending"

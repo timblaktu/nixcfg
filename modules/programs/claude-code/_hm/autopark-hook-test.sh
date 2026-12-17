@@ -12,7 +12,11 @@ pass() { printf 'ok   %s\n' "$1"; }
 fail() { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
 
 export XDG_RUNTIME_DIR="$work/run"
-mkdir -p "$XDG_RUNTIME_DIR" "$work/bin"
+# The driver may itself run inside a Claude Code session: never inspect the
+# real one. An empty fake /proc means "no background work" unless a case fills it.
+unset CLAUDE_PID AUTOPARK_CLAUDE_PID
+export AUTOPARK_PROC_ROOT="$work/noproc"
+mkdir -p "$XDG_RUNTIME_DIR" "$work/bin" "$AUTOPARK_PROC_ROOT"
 log="$XDG_RUNTIME_DIR/claude-autopark/autoclear.log"
 keys="$work/keys"
 
@@ -213,6 +217,52 @@ askref; : >"$root/.session-state/resume-next"
 job
 if cleared_only 'no resume-next and no active-plan pointer'; then pass 'resume: empty resume-next, no plan -> clear only'; else fail 'resume: empty resume-next, no plan -> clear only'; fi
 export AUTOPARK_AUTOCLEAR_RESUME=0
+
+# 16. Background work: a child of the claude process whose stdout is a task
+#     output file blocks the clear (fake /proc via AUTOPARK_PROC_ROOT); a child
+#     writing elsewhere (an MCP server's pipe) does not.
+proc="$work/proc"
+mkdir -p "$proc/101/fd" "$proc/102/fd" "$proc/103/fd"
+printf 'Name:\tzsh\nPPid:\t4242\n' >"$proc/101/status"
+ln -s /tmp/claude-1000/key/sid/tasks/bgtask7.output "$proc/101/fd/1"
+printf 'Name:\tnode\nPPid:\t4242\n' >"$proc/102/status"
+ln -s 'pipe:[1234]' "$proc/102/fd/1"
+printf 'Name:\tzsh\nPPid:\t999\n' >"$proc/103/status"
+ln -s /tmp/claude-1000/key/other/tasks/notmine.output "$proc/103/fd/1"
+export AUTOPARK_PROC_ROOT="$proc" AUTOPARK_CLAUDE_PID=4242
+setup bgbash
+{ u 'work'; a "$P" 150000; s stop_hook_summary; } >"$tp"
+job
+if logged 'SKIP session busy again: background task running: bgtask7' && [ ! -s "$keys" ]; then pass 'background Bash running -> SKIP, nothing typed'; else fail "background Bash running -> SKIP ($(grep -F " $sid " "$log" | tail -n 1))"; fi
+rm -f "$proc/101/fd/1"; ln -s /dev/pts/3 "$proc/101/fd/1"
+setup bgdone
+{ u 'work'; a "$P" 150000; s stop_hook_summary; } >"$tp"
+job
+if logged 'OK sent /clear'; then pass 'no background task file open -> cleared'; else fail 'no background task file open -> cleared'; fi
+export AUTOPARK_PROC_ROOT="$work/noproc"; unset AUTOPARK_CLAUDE_PID
+
+# 17. After a successful /clear the parked session id's ask flags are removed.
+setup flagclean
+{ u 'work'; a "$P" 150000; } >"$tp"
+printf '150000\n' >"$flags/$sid"; printf '150000\n' >"$flags/$sid.first"; : >"$flags/$sid.noclose"
+touch -d '-1 minute' "$flags/$sid" "$flags/$sid.first" "$flags/$sid.noclose"
+job
+if logged 'OK sent /clear' && ! ls "$flags/$sid" "$flags/$sid.first" "$flags/$sid.noclose" >/dev/null 2>&1; then pass 'old session flags removed after /clear'; else fail "old session flags removed after /clear ($(ls "$flags" | tr '\n' ' '))"; fi
+
+# 18. SessionStart: a fresh park becomes resume-pending; one older than 24 h is
+#     only removed (a crash/restart leftover is not resurrected).
+startev() { jq -cn --arg s "new-$sid" --arg c "$root" '{session_id: $s, cwd: $c, source: "startup"}' | CLAUDE_PROJECT_DIR="$root" "$hook" start; }
+setup freshpark
+startev
+if [ -f "$root/.session-state/resume-pending" ] && [ ! -f "$root/.session-state/parked" ]; then pass 'fresh parked -> resume-pending'; else fail 'fresh parked -> resume-pending'; fi
+setup stalepark
+touch -d '-25 hours' "$root/.session-state/parked"
+startev
+if [ ! -f "$root/.session-state/resume-pending" ] && [ ! -f "$root/.session-state/parked" ]; then pass 'parked older than 24 h -> removed, no resume-pending'; else fail 'parked older than 24 h -> removed, no resume-pending'; fi
+
+# 19. No job leaves its lock behind, whatever it skipped on.
+left="$(ls -d "$flags"/*.clearing 2>/dev/null | tr '\n' ' ')"
+if [ -z "$left" ]; then pass 'no .clearing lock left after any job'; else fail "no .clearing lock left after any job: $left"; fi
 
 printf -- '--- log\n'; cat "$log" 2>/dev/null || true
 [ "$fails" -eq 0 ] || { printf '%s test(s) failed\n' "$fails"; exit 1; }
