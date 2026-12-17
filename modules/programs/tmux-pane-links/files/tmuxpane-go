@@ -9,9 +9,13 @@
 #      wrapper at launch: the enforced naming convention)
 #   2. else a pane whose current directory is that worktree (or inside it)
 #   Several matches: the one in the most recently active window wins.
+#   3. else, when the worktree exists ($TMUXPANE_SRC_ROOT/<handle>, default
+#      ~/src/<handle>), open a new window there (named <handle>, pane stamped
+#      @handle=<handle>) in the most recently active client's session.
 # Id form: <session>:@<window-id>.%<pane-id>, verified to exist exactly.
 # Then switches the most suitable attached tmux client to the pane.
-# Exit: 0 ok, 2 bad args, 3 pane not found, 4 no client attached, 5 switch failed.
+# Exit: 0 ok, 2 bad args, 3 pane not found (and no worktree to open one in),
+#       4 no client attached, 5 switch failed.
 set -o nounset -o pipefail
 # Launched from Windows, wsl.exe --exec gives a minimal environment: pin PATH.
 export PATH="${HOME:-}/.nix-profile/bin:/etc/profiles/per-user/${USER:-}/bin:/run/current-system/sw/bin:/usr/bin:/bin:${PATH:-}"
@@ -27,7 +31,18 @@ if [[ "$#" -eq 1 && "$1" =~ ^[A-Za-z0-9._-]{1,64}$ && "$1" != "." && "$1" != "..
       $2 == h && !named { named = $3 "\t" $4 "\t" $5 }
       !cwd && index($6 "/", "/" h "/") { cwd = $3 "\t" $4 "\t" $5 }
       END { if (named) print "named\t" named; else if (cwd) print "cwd\t" cwd }')" || hit=""
-  [[ -n "$hit" ]] || { printf 'ERR no pane named %s (no @handle match, no pane in that worktree)\n' "$handle" >&2; exit 3; }
+  if [[ -z "$hit" ]]; then
+    # 3. no pane at all: open one. A new window in that worktree, in the session
+    #    of the most recently active client, named and stamped with the handle
+    #    so the next click finds it by name.
+    dir="${TMUXPANE_SRC_ROOT:-${HOME:-}/src}/$handle"
+    [[ -d "$dir" ]] || { printf 'ERR no pane named %s and no worktree at %s\n' "$handle" "$dir" >&2; exit 3; }
+    csess="$("$TMUX_BIN" list-clients -F '#{client_activity} #{client_session}' 2>/dev/null | sort -rn | awk 'NR==1 {print $2}')"
+    [[ -n "$csess" ]] || { printf 'ERR no tmux client attached\n' >&2; exit 4; }
+    hit="$("$TMUX_BIN" new-window -d -t "${csess}:" -n "$handle" -c "$dir" -P -F $'new\t#{session_name}\t#{window_id}\t#{pane_id}' 2>/dev/null)" || hit=""
+    [[ -n "$hit" ]] || { printf 'ERR could not open a window in %s\n' "$dir" >&2; exit 3; }
+    "$TMUX_BIN" set-option -p -t "$(cut -f4 <<<"$hit")" @handle "$handle" 2>/dev/null || true
+  fi
   IFS=$'\t' read -r how sess wid pid <<<"$hit"
   target="${sess}:${wid}.${pid}"
 else
