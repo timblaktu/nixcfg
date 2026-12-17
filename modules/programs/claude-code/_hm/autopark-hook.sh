@@ -116,25 +116,30 @@ if [ "$mode" = autoclear ]; then
     [ "$i" -lt 20 ] || { say "SKIP input not empty or a prompt is showing"; exit 0; }
     sleep 1
   done
-  # Resume (/next-task after /clear) only when there is a plan to resume and
-  # this session wrote its close-out (a fresh handoff): the active-plan pointer
-  # (absolute, or relative to the worktree root) names an existing file, and
-  # either closesess-ran holds this session's id, or HANDOFF.md was written
-  # after this session's first park ask (a session short on tokens may write the
-  # handoff by hand instead of running /closesess). Decided before /clear, while
-  # the session's state is still the one that parked (SessionStart(clear) removes
+  # Resume (/next-task after /clear) only when this session pointed the resume
+  # at the work it was doing: /next-task follows .session-state/resume-next
+  # first, then the active plan, so one of them must have been written after
+  # this session's first park ask (a fresh HANDOFF.md alone is not enough:
+  # /next-task does not follow it, and a session parked mid side-work would
+  # resume the plan frontier instead). /closesess also counts (closesess-ran
+  # holds this session's id): it writes resume-next or updates the plan itself.
+  # Without resume-next, the active-plan pointer (absolute, or relative to the
+  # worktree root) must name an existing file. Decided before /clear, while the
+  # session's state is still the one that parked (SessionStart(clear) removes
   # the ask flags).
   resume=no
   if [ "${AUTOPARK_AUTOCLEAR_RESUME:-0}" = 1 ]; then
     ap="$(head -n 1 -- "$root/.session-state/active-plan" 2>/dev/null)"
     case "$ap" in '' | /*) ;; *) ap="$root/$ap" ;; esac
+    rn="$root/.session-state/resume-next"
     ask_ref="${log%/*}/$sid.first"
     [ -f "$ask_ref" ] || ask_ref="${log%/*}/$sid"
-    if [ -z "$ap" ]; then resume_skip="no active-plan pointer"
-    elif [ ! -f "$ap" ]; then resume_skip="active plan $ap missing"
+    if [ -f "$ask_ref" ] && [ -s "$rn" ] && [ "$rn" -nt "$ask_ref" ]; then resume=yes
+    elif [ -z "$ap" ]; then resume_skip="no resume-next and no active-plan pointer"
+    elif [ ! -f "$ap" ]; then resume_skip="no resume-next and active plan $ap missing"
     elif [ "$(cat "$root/.session-state/closesess-ran" 2>/dev/null)" = "$sid" ]; then resume=yes
-    elif [ -f "$ask_ref" ] && [ "$root/.session-state/HANDOFF.md" -nt "$ask_ref" ]; then resume=yes
-    else resume_skip="no close-out by this session (no closesess-ran stamp, no HANDOFF.md newer than the park ask)"; fi
+    elif [ -f "$ask_ref" ] && [ "$ap" -nt "$ask_ref" ]; then resume=yes
+    else resume_skip="no resume target by this session (no resume-next or plan edit after the park ask, no closesess-ran stamp)"; fi
   fi
   # Re-check right before typing: the retry loop above can take seconds.
   [ "$(jq -r '.session_id // empty' "$parked_file" 2>/dev/null)" = "$sid" ] || { say "SKIP not parked any more"; exit 0; }
@@ -253,17 +258,23 @@ ask_needed() {
   return 0
 }
 
+# The close-out steps, shared by every ask. After /clear the resumed session
+# runs /next-task, which follows .session-state/resume-next first, then the
+# plan; HANDOFF.md is only background. So the session must point one of those
+# two at what it is doing NOW, or the resume starts something different.
+closeout_steps='finish or checkpoint the current step (do not abandon a running pipeline watch without recording it). Then make sure /next-task resumes THIS work after /clear: if it is a plan task, update the plan so its task block names the exact next step; if it is not a plan task (owner-requested side work), write .session-state/resume-next (what you were doing, the exact next step, where the files are; plain text). Then run /closesess (the cheap mode is fine if context is tight; at minimum write .session-state/HANDOFF.md). Auto-resume after /clear happens only if resume-next or the plan file was written after this ask, or /closesess ran'
+
 # ask_text TOKENS: the instruction, firmer on a repeat. Call BEFORE the flag is rewritten.
 ask_text() {
   if [ -f "$flag" ]; then
-    printf 'REMINDER: context is now %s tokens (park threshold %s) and you were already asked to park at %s. Stop starting new work. Finish or checkpoint the current step (do not abandon a running pipeline watch without recording it), run /closesess (the cheap mode is fine if context is tight; at minimum write .session-state/HANDOFF.md, since auto-resume after /clear needs one of the two), then end your reply with one line: %s' \
-      "$1" "$threshold" "$(cat "$flag" 2>/dev/null)" "$park_line"
+    printf 'REMINDER: context is now %s tokens (park threshold %s) and you were already asked to park at %s. Stop starting new work. Now %s. End your reply with one line: %s' \
+      "$1" "$threshold" "$(cat "$flag" 2>/dev/null)" "$closeout_steps" "$park_line"
   elif [ "$1" -lt "$threshold" ]; then
-    printf 'Context is %s tokens, within %s of the park threshold %s: the next prompt would cross it and leave room for nothing but the close-out. Close out now instead: finish or checkpoint the current step (do not abandon a running pipeline watch without recording it), run /closesess (the cheap mode is fine if context is tight; at minimum write .session-state/HANDOFF.md, since auto-resume after /clear needs one of the two), then end your reply with one line: %s' \
-      "$1" "$margin" "$threshold" "$park_line"
+    printf 'Context is %s tokens, within %s of the park threshold %s: the next prompt would cross it and leave room for nothing but the close-out. Close out now instead: %s. End your reply with one line: %s' \
+      "$1" "$margin" "$threshold" "$closeout_steps" "$park_line"
   else
-    printf 'Context is %s tokens (park threshold %s). At the next safe point (finish or checkpoint the current step; do not abandon a running pipeline watch without recording it), run /closesess (the cheap mode is fine if context is tight; at minimum write .session-state/HANDOFF.md, since auto-resume after /clear needs one of the two), then end your reply with one line: %s' \
-      "$1" "$threshold" "$park_line"
+    printf 'Context is %s tokens (park threshold %s). At the next safe point, %s. End your reply with one line: %s' \
+      "$1" "$threshold" "$closeout_steps" "$park_line"
   fi
 }
 

@@ -59,6 +59,7 @@ DEEP mode additionally: review every memory entry touched by this plan's session
 
 - **Plan file**: task status + what was done / what remains folded into the task blocks (step 3 already handled remaining tasks).
 - **Pointer**: `.session-state/active-plan` = the plan's ABSOLUTE path.
+- **Resume target**: the next `/next-task` (often typed automatically after an auto-park `/clear`) must resume what this session was doing last. If that was a plan task, its task block names the exact next step. If it was NOT a plan task (owner-requested side work still in flight), write `.session-state/resume-next`: plain text, what was being done, the exact next step, where the files are. `/next-task` follows it first, once, then the plan. Skip it when the side work is finished.
 - **HANDOFF.md** (`.session-state/HANDOFF.md`): apply `claude-closeout rubric` (KEEP / DROP). Self-contained: worktree + branch, commits, what was NOT done, the exact next step, blockers. Revise the existing handoff, do not append a new section under a stale one. Never reference "previous session context".
 - Re-run `claude-closeout check`; it must be free of WARN lines, or each remaining WARN is explained in the report.
 

@@ -101,6 +101,18 @@ let
 
     Plan file: $ARGUMENTS
 
+    RESUME-NEXT (check this BEFORE anything else, including plan selection):
+    If "$CLAUDE_PROJECT_DIR/.session-state/resume-next" exists and is non-empty, it is the work
+    this session was doing when it parked or closed out (often owner-requested side work that
+    is not a plan task). It takes precedence over the plan frontier for this invocation:
+    1. Read it, then rename it to ".session-state/resume-next.done" (overwrite) so it is
+       followed exactly once.
+    2. Resume that work FIRST, as the owner's in-flight request (same rules as any task:
+       Present/STOP before anything outward-facing or destructive it did not already approve).
+    3. Only when it is finished or blocked on the owner, continue with the plan below. Report
+       it in the summary as "RESUME-NEXT" with its outcome.
+    A plan file passed as an argument does not skip this step.
+
     PLAN SELECTION (when no plan file argument is provided):
     FIRST, the explicit per-worktree pointer (highest precedence):
     - If "$CLAUDE_PROJECT_DIR/.session-state/active-plan" exists and is non-empty, read the
