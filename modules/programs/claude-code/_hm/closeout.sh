@@ -60,7 +60,8 @@
 #                      .session-state/legacy/ (never deletes)
 #
 # Environment: CLAUDE_CODE_SESSION_ID (set by Claude Code in Bash tool
-# commands), CLAUDE_PROJECT_DIR, CLAUDE_CONFIG_DIR. The Nix wrapper exports
+# commands; when unset, the id the SessionStart hook recorded for the
+# ancestor claude process), CLAUDE_PROJECT_DIR, CLAUDE_CONFIG_DIR. The Nix wrapper exports
 # CONTINUITY_CHECK, SESSION_RUBRIC, TRANSCRIPT_LIB, MEMCHECK_SH and CONTINUE_LIB.
 #
 # Read-only except: snapshot (writes the snapshot dir), mark (writes the
@@ -82,6 +83,14 @@ fi
 state_dir="$proj/.session-state"
 snapdir="$state_dir/closeout-memsnap"
 cfgdir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+
+# CLAUDE_CODE_SESSION_ID is undocumented: when it is unset, fall back to the
+# id the SessionStart hook recorded for our claude process (continue-lib.sh
+# continue_sid_lookup), so write/decision/snapshot/digest all still get it.
+if [ -z "${CLAUDE_CODE_SESSION_ID:-}" ] && . "${CONTINUE_LIB:-$here/continue-lib.sh}" 2>/dev/null \
+  && _sid="$(continue_sid_lookup)"; then
+  export CLAUDE_CODE_SESSION_ID="$_sid"
+fi
 
 # Memory store for this repo, keyed like Claude Code: git-common-dir's parent
 # with '/' -> '-' (shared by every worktree of the repo; may be a symlink into

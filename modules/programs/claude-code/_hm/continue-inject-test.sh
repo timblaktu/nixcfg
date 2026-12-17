@@ -154,5 +154,13 @@ rm -rf "$fp" "$repo/nested"
 CLAUDE_BURNDOWN=1 run clear
 expect "CLAUDE_BURNDOWN=1 -> no output" '[ -z "$out" ]'
 
+# Session id record (review B5): the hook stores session_id for its claude
+# process (fake pid 300 via CLAUDE_PID) and prunes records of dead pids.
+fp="$work/proc-sid"; mkdir -p "$fp/300" "$XDG_RUNTIME_DIR/claude-sid"; printf '.claude-wrapped\n' >"$fp/300/comm"
+printf 'old\n' >"$XDG_RUNTIME_DIR/claude-sid/999"
+CONTINUE_PROC_ROOT="$fp" CLAUDE_PID=300 run clear
+expect "sid record: written per claude pid" '[ "$(cat "$XDG_RUNTIME_DIR/claude-sid/300" 2>/dev/null)" = "$sid" ]'
+expect "sid record: dead pid pruned" '[ ! -e "$XDG_RUNTIME_DIR/claude-sid/999" ]'
+
 if [ "$fails" -gt 0 ]; then printf '%s FAILED\n' "$fails"; exit 1; fi
 printf 'all continue-inject cases passed\n'

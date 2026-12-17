@@ -297,6 +297,47 @@ continue_owner_newer() {
     | gawk -v ep="$2" 'match($0, /<!-- o:[0-9]+ -->[[:space:]]*$/) { v = substr($0, RSTART + 7, RLENGTH - 11) + 0; if (v > ep) n++ } END { print n + 0 }'
 }
 
+# continue_self_pid -> our claude process: CLAUDE_PID when numeric, else the
+# nearest .claude-wrapped ancestor of $PPID (exit 1 when none within 12 hops).
+# CONTINUE_PROC_ROOT is a test seam (default /proc).
+continue_self_pid() {
+  local pr="${CONTINUE_PROC_ROOT:-/proc}" wp="$PPID" wi=0
+  case "${CLAUDE_PID:-}" in '' | *[!0-9]*) ;; *) printf '%s\n' "$CLAUDE_PID"; return 0 ;; esac
+  while [ "${wp:-0}" -gt 1 ] && [ "$wi" -lt 12 ]; do
+    if [ "$(cat "$pr/$wp/comm" 2>/dev/null)" = ".claude-wrapped" ]; then printf '%s\n' "$wp"; return 0; fi
+    wp="$(gawk '/^PPid:/ { print $2 }' "$pr/$wp/status" 2>/dev/null)" wi=$((wi + 1))
+  done
+  return 1
+}
+
+# Session id per claude process (plan 074 review B5). CLAUDE_CODE_SESSION_ID
+# is set by Claude Code in Bash tool commands but is not documented; the
+# SessionStart hook input carries session_id for sure. The hook records it in
+# $XDG_RUNTIME_DIR/claude-sid/<claude-pid> (rewritten on every start, clear
+# and compact, so a /clear's new id replaces the old one); claude-closeout
+# reads it back when the env var is unset. Files of dead pids are pruned.
+continue_sid_dir() { printf '%s\n' "${XDG_RUNTIME_DIR:-/tmp/claude-$(id -u)}/claude-sid"; }
+# continue_sid_record SID - store SID for our claude process (no-op without one).
+continue_sid_record() {
+  local sid="$1" pr="${CONTINUE_PROC_ROOT:-/proc}" d pid f
+  case "$sid" in '' | */* | .*) return 1 ;; esac
+  pid="$(continue_self_pid)" || return 1
+  d="$(continue_sid_dir)"; mkdir -p -- "$d" 2>/dev/null || return 1
+  printf '%s\n' "$sid" >"$d/.$pid.$$" && mv -f -- "$d/.$pid.$$" "$d/$pid" || return 1
+  for f in "$d"/[0-9]*; do
+    [ -e "$f" ] && [ ! -e "$pr/${f##*/}/comm" ] && rm -f -- "$f"
+  done
+  return 0
+}
+# continue_sid_lookup -> the recorded session id of our claude process (exit 1 when none).
+continue_sid_lookup() {
+  local pid sid
+  pid="$(continue_self_pid)" || return 1
+  sid="$(head -n1 "$(continue_sid_dir)/$pid" 2>/dev/null)"
+  [ -n "$sid" ] || return 1
+  printf '%s\n' "$sid"
+}
+
 # continue_other_sessions PROJ -> space-separated pids of OTHER claude
 # processes whose cwd is in PROJ's git worktree (exit 1, prints nothing, when
 # none). A claude process is one whose comm is .claude-wrapped (the Nix-wrapped
@@ -305,14 +346,8 @@ continue_owner_newer() {
 # ancestor. CONTINUE_PROC_ROOT is a test seam (default /proc). Used by the
 # start warning and by the `continue write` guard; never a lock.
 continue_other_sessions() {
-  local proj="$1" pr="${CONTINUE_PROC_ROOT:-/proc}" self="${CLAUDE_PID:-}" wp wi top others="" commf pdir pid pcwd ptop
-  case "$self" in '' | *[!0-9]*)
-    self="" wp="$PPID" wi=0
-    while [ "${wp:-0}" -gt 1 ] && [ "$wi" -lt 12 ]; do
-      if [ "$(cat "$pr/$wp/comm" 2>/dev/null)" = ".claude-wrapped" ]; then self="$wp"; break; fi
-      wp="$(gawk '/^PPid:/ { print $2 }' "$pr/$wp/status" 2>/dev/null)" wi=$((wi + 1))
-    done ;;
-  esac
+  local proj="$1" pr="${CONTINUE_PROC_ROOT:-/proc}" self top others="" commf pdir pid pcwd ptop
+  self="$(continue_self_pid)" || self=""
   top="$(git -C "$proj" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$proj")"
   for commf in "$pr"/[0-9]*/comm; do
     [ "$(cat "$commf" 2>/dev/null)" = ".claude-wrapped" ] || continue

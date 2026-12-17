@@ -221,7 +221,7 @@ The evidence rule above is per session id, so another session's close-out never 
 | check a close-out from a script | `claude-closeout continue check --sid SID [--since EPOCH]` |
 | read the conversation behind a file | `claude-closeout digest --transcript PATH` (the path is in the header) |
 
-`continue write` needs a session id, so it runs from inside a Claude Code session (it reads `CLAUDE_CODE_SESSION_ID`, which Claude Code sets in its Bash tool environment; this variable is not in the public docs). From a plain shell, edit the file by hand.
+`continue write` needs a session id, so it runs from inside a Claude Code session. It reads `CLAUDE_CODE_SESSION_ID`, which Claude Code sets in its Bash tool environment but does not document. Because that variable might go away, the SessionStart hook also records the `session_id` from its input in `$XDG_RUNTIME_DIR/claude-sid/<claude-pid>`. It rewrites that file on every start, clear and compact, and prunes the files of processes that have exited. When the variable is unset, `claude-closeout` finds its ancestor claude process and uses the recorded id. From a plain shell there is no claude ancestor, so edit the file by hand.
 
 ## Guarantees and limits
 

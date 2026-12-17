@@ -83,6 +83,9 @@ stamp_epoch=0
 if [ -r "$continue_lib" ]; then
   # shellcheck source=/dev/null
   . "$continue_lib"
+  # Record this session's id for its claude process, so claude-closeout can
+  # recover it when CLAUDE_CODE_SESSION_ID is unset (review B5).
+  [ -n "$cur_sid" ] && continue_sid_record "$cur_sid" 2>/dev/null
   if [ -f "$cfile" ]; then
     part_n="$(continue_render "$proj" "${source_kind:-startup}" 2>/dev/null)"
     stamp_epoch="$(continue_stamp "$cfile" epoch 2>/dev/null)"

@@ -224,5 +224,15 @@ body "n6" "" "- kept by the draft" | "$cli" continue write - >/dev/null 2>&1
 expect "close-out prunes its own older decision" '! grep -q "d:oldown" "$cf"'
 expect "decision from during the close-out re-added" 'grep -q "During close-out?" "$cf" && grep -q "kept by the draft" "$cf"'
 
+# 12. CLAUDE_CODE_SESSION_ID unset (review B5): the id the SessionStart hook
+#     recorded for our claude process (fake pid 300 via CLAUDE_PID; the hook
+#     side is covered by continue-inject) is used.
+mkdir -p "$fp/300" "$XDG_RUNTIME_DIR/claude-sid"; printf '.claude-wrapped\n' >"$fp/300/comm"
+printf 'ffffffff-5555\n' >"$XDG_RUNTIME_DIR/claude-sid/300"
+(unset CLAUDE_CODE_SESSION_ID; export CONTINUE_PROC_ROOT="$fp" CLAUDE_PID=300 CONTINUE_FORCE=1; body "via recorded sid" | "$cli" continue write - >"$work/e" 2>&1)
+expect "sid fallback: write stamps the recorded id" '[ $? = 0 ] && head -n1 "$cf" | grep -q "sid=ffffffff-5555 "'
+(unset CLAUDE_CODE_SESSION_ID; export CONTINUE_PROC_ROOT="$fp" CLAUDE_PID=301; body "no record" | "$cli" continue write - >"$work/e" 2>&1)
+expect "sid fallback: no record -> still refused" '[ $? != 0 ] && grep -qx "via recorded sid" "$cf"'
+
 [ "$fails" = 0 ] || { printf '%s case(s) failed\n' "$fails"; exit 1; }
 printf 'all continue-cli cases passed\n'
