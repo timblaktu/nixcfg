@@ -142,6 +142,17 @@ expect "import: refused over a close-out" '[ $? = 1 ] && grep -qx "real next" "$
 rm -f "$st/HANDOFF.md"
 "$cli" continue import-handoff >/dev/null 2>&1
 expect "import: no HANDOFF -> 1" '[ $? = 1 ]'
+# resume-next (parked side work) leads Next; HANDOFF Next follows; both left in place.
+rm -f "$cf"
+printf '# Handoff\n\n## Next\nnothing here\n' >"$st/HANDOFF.md"
+printf 'do X\n' >"$st/resume-next"
+"$cli" continue import-handoff >/dev/null 2>&1
+expect "import: resume-next leads Next" '[ "$(sed -n "/^## Next$/{n;n;p;q}" "$cf")" = "do X" ] && grep -q "^From resume-next" "$cf" && grep -qx "nothing here" "$cf"'
+expect "import: resume-next kept" '[ -s "$st/resume-next" ]'
+rm -f "$cf" "$st/HANDOFF.md"
+"$cli" continue import-handoff >/dev/null 2>&1
+expect "import: resume-next alone ok" '[ $? = 0 ] && grep -qx "do X" "$cf" && ! grep -q "Old handoff" "$cf"'
+rm -f "$st/resume-next"
 
 # 9. legacy (S8): moves, never deletes; keeps a fresh closesess-ran.
 printf a >"$st/compact-1.md"; printf b >"$st/resume-next.done"; printf c >"$st/last-session.json"

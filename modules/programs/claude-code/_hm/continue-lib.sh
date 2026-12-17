@@ -343,11 +343,14 @@ continue_render() {
 # it has no Next). Stamp by=import with epoch=now, so it never counts as a
 # close-out but hides the same HANDOFF from the injector's S-A fallback until an
 # old session rewrites it. Keeps captured decisions of a hook-only file. Refuses
-# when a close-out already wrote CONTINUE.md. HANDOFF.md itself is left alone.
+# when a close-out already wrote CONTINUE.md. A non-empty .session-state/
+# resume-next (parked side work) goes FIRST in Next, labelled, above the HANDOFF
+# Next: it is the live work when both exist. HANDOFF.md and resume-next are left
+# alone (shim S-RN still reads resume-next).
 continue_import_handoff() {
   local proj="$1" st="$1/.session-state"
   local f="$st/CONTINUE.md" h="$st/HANDOFF.md"
-  [ -s "$h" ] || { printf 'continue import-handoff: no %s to import\n' "$h" >&2; return 1; }
+  [ -s "$h" ] || [ -s "$st/resume-next" ] || { printf 'continue import-handoff: no %s or resume-next to import\n' "$h" >&2; return 1; }
   if [ -f "$f" ] && [ -z "$(continue_stamp "$f" by)" ] && [ -n "$(continue_stamp "$f" epoch)" ]; then
     printf 'continue import-handoff: %s already holds a close-out; nothing imported\n' "$f" >&2
     return 1
@@ -355,27 +358,40 @@ continue_import_handoff() {
   _continue_locked "$st/CONTINUE.md.lock" _continue_import_locked "$proj"
 }
 _continue_import_locked() {
-  local proj="$1" st="$1/.session-state" f h nxt plan dec hmod ep iso tmp
-  f="$st/CONTINUE.md"; h="$st/HANDOFF.md"
-  nxt="$(continue_section "$h" Next)"
-  [ -n "$nxt" ] || nxt="$(cat -- "$h")"
+  local proj="$1" st="$1/.session-state" f h rn nxt hn plan dec hmod ep iso tmp src
+  f="$st/CONTINUE.md"; h="$st/HANDOFF.md"; rn="$st/resume-next"
+  hn=""
+  if [ -s "$h" ]; then
+    hn="$(continue_section "$h" Next)"
+    [ -n "$hn" ] || hn="$(cat -- "$h")"
+  fi
+  if [ -s "$rn" ]; then
+    nxt="$(printf 'From resume-next (parked work; do this first):\n%s\n' "$(cat -- "$rn")")"
+    [ -n "$hn" ] && nxt="$(printf '%s\n\nFrom the old HANDOFF.md Next:\n%s\n' "$nxt" "$hn")"
+  else
+    nxt="$hn"
+  fi
   nxt="$(printf '%s\n' "$nxt" | gawk -v max="$CONTINUE_SECTION_BUDGET" -v path="$h" '
     { if (tot + length($0) + 1 > max) { printf "[... truncated; the full text is in %s]\n", path; exit } print; tot += length($0) + 1 }')"
   plan="$(continue_plan_path "$proj" 2>/dev/null)" || plan=""
   dec=""; [ -f "$f" ] && dec="$(continue_section "$f" "Decisions + why")"
-  hmod="$(date -u -d "@$(stat -c %Y -- "$h")" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)"
+  hmod="?"; [ -s "$h" ] && hmod="$(date -u -d "@$(stat -c %Y -- "$h")" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)"
+  src=""; [ -s "$h" ] && src="the old .session-state/HANDOFF.md (modified ${hmod:-?})"
+  [ -s "$rn" ] && src="${src:+$src and }.session-state/resume-next"
   ep="$(continue_now)"; iso="$(date -u -d "@$ep" +%Y-%m-%dT%H:%M:%SZ)"
   tmp="$f.tmp.$$"
   { printf '<!-- continue v1 written=%s epoch=%s sid= by=import -->\n# CONTINUE - %s\n\n' "$iso" "$ep" "$(basename -- "$proj")"
-    printf 'Imported from the old .session-state/HANDOFF.md (modified %s) by claude-closeout continue import-handoff; no close-out has written this file yet.\n\n' "${hmod:-?}"
-    printf '## Now\nImported from the old HANDOFF.md; the next close-out (/closesess) replaces this.\n\n'
+    printf 'Imported from %s by claude-closeout continue import-handoff; no close-out has written this file yet.\n\n' "$src"
+    printf '## Now\nImported from old state files; the next close-out (/closesess) replaces this.\n\n'
     printf '## Next\n%s\n\n' "$nxt"
     printf '## Where\n- Worktree: %s\n' "$proj"
     [ -n "$plan" ] && printf -- '- Plan: %s\n' "$plan"
-    printf -- '- Old handoff: %s\n\n' "$h"
+    [ -s "$h" ] && printf -- '- Old handoff: %s\n' "$h"
+    [ -s "$rn" ] && printf -- '- Parked work: %s\n' "$rn"
+    printf '\n'
     printf '## Decisions + why\n%s\n\n## Open threads\n\n## Proven vs claimed\n' "$dec"
   } >"$tmp" && mv -f -- "$tmp" "$f" || { rm -f -- "$tmp"; return 1; }
-  printf 'CONTINUE.md imported from %s (by=import, not a close-out)%s\n' "$h" "${plan:+; plan $plan}"
+  printf 'CONTINUE.md imported from %s (by=import, not a close-out)%s\n' "$src" "${plan:+; plan $plan}"
 }
 
 # continue_legacy PROJ [MIN_AGE_SECS] - one-shot crossover cleanup (plan 074
