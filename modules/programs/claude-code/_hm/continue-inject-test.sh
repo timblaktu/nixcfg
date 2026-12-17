@@ -161,6 +161,13 @@ printf 'old\n' >"$XDG_RUNTIME_DIR/claude-sid/999"
 CONTINUE_PROC_ROOT="$fp" CLAUDE_PID=300 run clear
 expect "sid record: written per claude pid" '[ "$(cat "$XDG_RUNTIME_DIR/claude-sid/300" 2>/dev/null)" = "$sid" ]'
 expect "sid record: dead pid pruned" '[ ! -e "$XDG_RUNTIME_DIR/claude-sid/999" ]'
+# Without CLAUDE_PID the hook walks its ancestors to the .claude-wrapped
+# process: a parent bash marks its own pid as claude in the fake /proc
+# (the trailing `true` keeps bash from exec'ing the hook in its place).
+fa="$work/proc-anc"; mkdir -p "$fa"
+jq -cn --arg sid "$sid-anc" '{hook_event_name: "SessionStart", source: "clear", session_id: $sid}' \
+  | CONTINUE_PROC_ROOT="$fa" bash -c 'mkdir -p "$1/$$"; printf ".claude-wrapped\n" >"$1/$$/comm"; printf "%s\n" $$ >"$1/claude-pid"; "$2" >/dev/null; true' _ "$fa" "$hook"
+expect "sid record: ancestor walk finds the claude pid" '[ "$(cat "$XDG_RUNTIME_DIR/claude-sid/$(cat "$fa/claude-pid")" 2>/dev/null)" = "$sid-anc" ]'
 
 if [ "$fails" -gt 0 ]; then printf '%s FAILED\n' "$fails"; exit 1; fi
 printf 'all continue-inject cases passed\n'
