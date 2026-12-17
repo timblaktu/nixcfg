@@ -40,6 +40,26 @@ set -u
 mode="${1:-}"
 park_line='PARKED - owner: /clear then /next-task'
 
+# closeout_evidence ROOT ASK_REF SID: 0 when this session left a resume target
+# after its first park ask (ASK_REF = the ask flag file): a non-empty
+# .session-state/resume-next or the active plan file written after the ask, or
+# /closesess ran after it (closesess-ran holds SID and is newer). A fresh HANDOFF.md alone does not
+# count: /next-task does not follow it. Without evidence nothing is cleared, so
+# a session that printed PARKED without saving its state keeps its context.
+closeout_evidence() {
+  ce_rn="$1/.session-state/resume-next"
+  ce_ap="$(head -n 1 -- "$1/.session-state/active-plan" 2>/dev/null)"
+  case "$ce_ap" in '' | /*) ;; *) ce_ap="$1/$ce_ap" ;; esac
+  ce_cr="$1/.session-state/closesess-ran"
+  if [ "$(cat "$ce_cr" 2>/dev/null)" = "$3" ]; then
+    [ ! -f "$2" ] || [ "$ce_cr" -nt "$2" ] && return 0
+  fi
+  [ -f "$2" ] || return 1
+  [ -s "$ce_rn" ] && [ "$ce_rn" -nt "$2" ] && return 0
+  [ -n "$ce_ap" ] && [ -f "$ce_ap" ] && [ "$ce_ap" -nt "$2" ] && return 0
+  return 1
+}
+
 # Phase 2 (autoPark.autoClear, opt-in): a detached job started when the session
 # parks. `autopark-hook autoclear <pane> <session_id> <root> <transcript> <secs>`
 # waits, then re-checks EVERY guard and only then types /clear and /next-task
@@ -127,13 +147,17 @@ if [ "$mode" = autoclear ]; then
   # worktree root) must name an existing file. Decided before /clear, while the
   # session's state is still the one that parked (SessionStart(clear) removes
   # the ask flags).
+  # No close-out, no /clear (the Stop hook already re-asked once before it
+  # parked): the session stays parked with its context for the owner.
+  ask_ref="${log%/*}/$sid.first"
+  [ -f "$ask_ref" ] || ask_ref="${log%/*}/$sid"
+  closeout_evidence "$root" "$ask_ref" "$sid" ||
+    { say "SKIP no close-out: no resume-next or plan edit after the park ask, no closesess-ran stamp; nothing typed"; exit 0; }
   resume=no
   if [ "${AUTOPARK_AUTOCLEAR_RESUME:-0}" = 1 ]; then
     ap="$(head -n 1 -- "$root/.session-state/active-plan" 2>/dev/null)"
     case "$ap" in '' | /*) ;; *) ap="$root/$ap" ;; esac
     rn="$root/.session-state/resume-next"
-    ask_ref="${log%/*}/$sid.first"
-    [ -f "$ask_ref" ] || ask_ref="${log%/*}/$sid"
     if [ -f "$ask_ref" ] && [ -s "$rn" ] && [ "$rn" -nt "$ask_ref" ]; then resume=yes
     elif [ -z "$ap" ]; then resume_skip="no resume-next and no active-plan pointer"
     elif [ ! -f "$ap" ]; then resume_skip="no resume-next and active plan $ap missing"
@@ -262,7 +286,7 @@ ask_needed() {
 # runs /next-task, which follows .session-state/resume-next first, then the
 # plan; HANDOFF.md is only background. So the session must point one of those
 # two at what it is doing NOW, or the resume starts something different.
-closeout_steps='finish or checkpoint the current step (do not abandon a running pipeline watch without recording it). Then make sure /next-task resumes THIS work after /clear: if it is a plan task, update the plan so its task block names the exact next step; if it is not a plan task (owner-requested side work), write .session-state/resume-next (what you were doing, the exact next step, where the files are; plain text). Then run /closesess (the cheap mode is fine if context is tight; at minimum write .session-state/HANDOFF.md). Auto-resume after /clear happens only if resume-next or the plan file was written after this ask, or /closesess ran'
+closeout_steps='finish or checkpoint the current step (do not abandon a running pipeline watch without recording it). Then make sure /next-task resumes THIS work after /clear: if it is a plan task, update the plan so its task block names the exact next step; if it is not a plan task (owner-requested side work), write .session-state/resume-next (what you were doing, the exact next step, where the files are; plain text). Then run /closesess (the cheap mode is fine if context is tight; at minimum write .session-state/HANDOFF.md). The auto /clear (and the /next-task after it) happens only if resume-next or the plan file was written after this ask, or /closesess ran; otherwise you keep this context and are asked again'
 
 # ask_text TOKENS: the instruction, firmer on a repeat. Call BEFORE the flag is rewritten.
 ask_text() {
@@ -295,7 +319,7 @@ case "$mode" in
           </dev/null >/dev/null 2>&1 || true
       fi
     fi
-    rm -f -- "$parked_file" "$flag" "$flag.first" "$flag.chk"
+    rm -f -- "$parked_file" "$flag" "$flag.first" "$flag.chk" "$flag.noclose"
     ;;
 
   # UserPromptSubmit: the owner typed into the session (normally /next-task), so
@@ -343,6 +367,17 @@ case "$mode" in
     if [ -f "$flag" ]; then
       case "$last" in
         *"$park_line"*)
+          # PARKED without a close-out: block once with what is missing, so the
+          # session saves its state now. A second PARKED without it parks anyway
+          # (bounded), but the auto-clear job then types nothing.
+          ask_ref="$flag.first"
+          [ -f "$ask_ref" ] || ask_ref="$flag"
+          if ! closeout_evidence "$root" "$ask_ref" "$sid" && [ ! -f "$flag.noclose" ]; then
+            : >"$flag.noclose" 2>/dev/null || exit 0
+            jq -cn --arg r "You ended with the PARKED line, but this session has not saved a resume target since the park ask, so /clear would lose this work. Now $closeout_steps. End your reply with one line: $park_line" \
+              '{decision: "block", reason: $r}'
+            exit 0
+          fi
           tokens="$(cat "$flag" 2>/dev/null)"
           case "$tokens" in '' | *[!0-9]*) tokens=0 ;; esac
           first="$(cat "$flag.first" 2>/dev/null)"
