@@ -148,6 +148,12 @@ let
       description = "Generates, refactors, and compiles progressive, multi-step technical architecture diagrams and animations using the D2 declarative diagramming language. Use whenever the user asks to create, animate, step through, or visualize a system workflow, architecture diagram, or `.d2` file.";
       files = {
         "SKILL.md" = ./skills/d2-animator/SKILL.md;
+        # The bundled d2 doc corpus (tour + examples + 235 worked .d2 sources +
+        # INDEX.md/PROVENANCE.md/cheat_sheet.pdf + the learning log) that SKILL.md
+        # Part B routes INTO before web/recall. A DIRECTORY-valued entry: the deploy
+        # loop copies it recursively (see the isDir branch below), so the ~300-file
+        # corpus ships without listing every file by hand.
+        "references" = ./skills/d2-animator/references;
       };
     };
   };
@@ -621,7 +627,15 @@ in
                 sourceFile = if isPath filePath then filePath else filePath;
                 # Script files need executable permission
                 fileMode = if hasSuffix ".py" fileName || hasSuffix ".sh" fileName then "755" else "644";
-              in ''
+              in
+              # A DIRECTORY-valued source (e.g. d2-animator's references/ corpus) is
+              # copied recursively, then made readable (store paths are read-only).
+              # This branch only fires for dir entries; file entries are unchanged.
+              if isPath filePath && pathIsDirectory filePath then ''
+                $DRY_RUN_CMD mkdir -p "$skillDir/${fileName}"
+                $DRY_RUN_CMD cp -r "${sourceFile}/." "$skillDir/${fileName}/"
+                $DRY_RUN_CMD chmod -R u+rwX,go+rX "$skillDir/${fileName}"
+              '' else ''
                 # Create parent directories if needed (for nested paths like templates/foo.md)
                 $DRY_RUN_CMD mkdir -p "$(dirname "$skillDir/${fileName}")"
                 $DRY_RUN_CMD cp "${sourceFile}" "$skillDir/${fileName}"
@@ -665,7 +679,12 @@ in
           ${concatStringsSep "\n" (mapAttrsToList (fileName: filePath:
             let
               fileMode = if hasSuffix ".py" fileName || hasSuffix ".sh" fileName then "755" else "644";
-            in ''
+            in
+            if isPath filePath && pathIsDirectory filePath then ''
+              $DRY_RUN_CMD mkdir -p "$skillDir/${fileName}"
+              $DRY_RUN_CMD cp -r "${filePath}/." "$skillDir/${fileName}/"
+              $DRY_RUN_CMD chmod -R u+rwX,go+rX "$skillDir/${fileName}"
+            '' else ''
             $DRY_RUN_CMD mkdir -p "$(dirname "$skillDir/${fileName}")"
             $DRY_RUN_CMD cp "${filePath}" "$skillDir/${fileName}"
             $DRY_RUN_CMD chmod ${fileMode} "$skillDir/${fileName}"
