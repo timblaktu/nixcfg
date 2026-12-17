@@ -113,8 +113,8 @@ i=0
 until logged 'OK sent /clear' || [ "$i" -ge 100 ]; do sleep 0.1; i=$((i + 1)); done
 if logged 'OK sent /clear' && grep -qx -- 'send-keys -t %9 -l /clear' "$keys"; then pass 're-parked turn starts a new job that clears'; else fail 're-parked turn starts a new job that clears'; fi
 
-# 8-10. Resume: /next-task follows /clear only with an existing active plan and
-#    this session's close-out stamp; otherwise it stops at /clear and says why.
+# 8-10. Resume: /next-task follows /clear with an existing active plan and this
+#    session's close-out stamp; otherwise it stops at /clear and says why.
 export AUTOPARK_AUTOCLEAR_RESUME=1 AUTOPARK_RESUME_SETTLE=0
 setup resume
 { u 'work'; a "$P" 150000; s stop_hook_summary; } >"$tp"
@@ -130,35 +130,64 @@ setup noplan
 { u 'work'; a "$P" 150000; } >"$tp"
 printf '%s\n' "$sid" >"$root/.session-state/closesess-ran"
 job
-if logged 'SKIP no plan to resume: no active-plan pointer' && ! grep -q /next-task "$keys" && grep -q -- '-l /clear' "$keys"; then pass 'resume: no plan -> clear only'; else fail 'resume: no plan -> clear only'; fi
+if logged 'SKIP no plan to resume: no resume-next and no active-plan pointer' && ! grep -q /next-task "$keys" && grep -q -- '-l /clear' "$keys"; then pass 'resume: no plan -> clear only'; else fail 'resume: no plan -> clear only'; fi
 
 setup nocloseout
 { u 'work'; a "$P" 150000; } >"$tp"
 printf '%s\n' "$root/plan.md" >"$root/.session-state/active-plan"; : >"$root/plan.md"
 printf 'other-session\n' >"$root/.session-state/closesess-ran"
 job
-if logged 'SKIP no plan to resume: no close-out by this session' && ! grep -q /next-task "$keys"; then pass 'resume: stale close-out -> clear only'; else fail 'resume: stale close-out -> clear only'; fi
+if logged 'SKIP no plan to resume: no resume target by this session' && ! grep -q /next-task "$keys"; then pass 'resume: stale close-out -> clear only'; else fail 'resume: stale close-out -> clear only'; fi
 
-# 11-12. A hand-written HANDOFF.md newer than the first park ask counts as the
-#    close-out (the session skipped /closesess for lack of tokens); an older one does not.
+# 11-15. Without /closesess, the resume needs a target written after the first
+#    park ask: .session-state/resume-next (side work; no plan needed) or the
+#    active plan file. A fresh HANDOFF.md alone does not count (/next-task does
+#    not follow it), and an old resume-next does not either.
 flags="$XDG_RUNTIME_DIR/claude-autopark"
+mkdir -p "$flags"
+# askref: the first park ask, one minute ago.
+askref() { printf '150000\n' >"$flags/$sid.first"; touch -d '-1 minute' "$flags/$sid.first"; }
+# plan: an active plan last edited two minutes ago (before the ask), stale stamp.
+oldplan() {
+  printf '%s\n' "$root/plan.md" >"$root/.session-state/active-plan"; : >"$root/plan.md"
+  touch -d '-2 minutes' "$root/plan.md"
+  printf 'other-session\n' >"$root/.session-state/closesess-ran"
+}
+resumed() { logged 'OK sent /clear + /next-task' && tail -n 2 "$keys" | grep -qx -- 'send-keys -t %9 -l /next-task'; }
+cleared_only() { logged "SKIP no plan to resume: $1" && ! grep -q /next-task "$keys" && grep -q -- '-l /clear' "$keys"; }
+
+setup resumenext
+{ u 'work'; a "$P" 150000; } >"$tp"
+askref
+printf 'side work: check the EKS capacity, next step: rerun the query\n' >"$root/.session-state/resume-next"
+job
+if resumed; then pass 'resume: resume-next newer than the ask (no plan) -> /next-task'; else fail "resume: resume-next newer than the ask -> /next-task ($(tr '\n' '|' <"$keys"))"; fi
+
+setup planedit
+{ u 'work'; a "$P" 150000; } >"$tp"
+oldplan; askref; touch "$root/plan.md"
+job
+if resumed; then pass 'resume: plan edited after the ask -> /next-task'; else fail 'resume: plan edited after the ask -> /next-task'; fi
+
 setup handoff
 { u 'work'; a "$P" 150000; } >"$tp"
-printf '%s\n' "$root/plan.md" >"$root/.session-state/active-plan"; : >"$root/plan.md"
-printf 'other-session\n' >"$root/.session-state/closesess-ran"
-mkdir -p "$flags"; printf '150000\n' >"$flags/$sid.first"; touch -d '-1 minute' "$flags/$sid.first"
-: >"$root/.session-state/HANDOFF.md"
+oldplan; askref; : >"$root/.session-state/HANDOFF.md"
 job
-if logged 'OK sent /clear + /next-task' && tail -n 2 "$keys" | grep -qx -- 'send-keys -t %9 -l /next-task'; then pass 'resume: fresh hand-written HANDOFF.md -> /next-task'; else fail 'resume: fresh hand-written HANDOFF.md -> /next-task'; fi
+if cleared_only 'no resume target by this session'; then pass 'resume: only a fresh HANDOFF.md -> clear only'; else fail 'resume: only a fresh HANDOFF.md -> clear only'; fi
 
-setup oldhandoff
+setup oldresumenext
 { u 'work'; a "$P" 150000; } >"$tp"
-printf '%s\n' "$root/plan.md" >"$root/.session-state/active-plan"; : >"$root/plan.md"
-printf 'other-session\n' >"$root/.session-state/closesess-ran"
-: >"$root/.session-state/HANDOFF.md"; touch -d '-2 minutes' "$root/.session-state/HANDOFF.md"
-printf '150000\n' >"$flags/$sid.first"; touch -d '-1 minute' "$flags/$sid.first"
+oldplan
+printf 'stale\n' >"$root/.session-state/resume-next"; touch -d '-2 minutes' "$root/.session-state/resume-next"
+askref
 job
-if logged 'SKIP no plan to resume: no close-out by this session' && ! grep -q /next-task "$keys"; then pass 'resume: HANDOFF.md older than the park ask -> clear only'; else fail 'resume: HANDOFF.md older than the park ask -> clear only'; fi
+if cleared_only 'no resume target by this session'; then pass 'resume: resume-next older than the ask -> clear only'; else fail 'resume: resume-next older than the ask -> clear only'; fi
+
+setup emptyresumenext
+{ u 'work'; a "$P" 150000; } >"$tp"
+askref; : >"$root/.session-state/resume-next"
+job
+if cleared_only 'no resume-next and no active-plan pointer'; then pass 'resume: empty resume-next, no plan -> clear only'; else fail 'resume: empty resume-next, no plan -> clear only'; fi
 export AUTOPARK_AUTOCLEAR_RESUME=0
 
 printf -- '--- log\n'; cat "$log" 2>/dev/null || true
