@@ -9,10 +9,14 @@
 #            <!-- continue v1 written= sid= by=hook --> and never counts)
 #   line 2  # CONTINUE - <repo>
 #   line 4  Written <local time> by session <sid8> on <branch> at <head7>. ...
-#   ## Now / ## Next / ## Where / ## Decisions + why / ## Open threads /
-#   ## Proven vs claimed
+#   ## Now / ## Next / ## Where / ## Decisions + why / ## Owner said (latest) /
+#   ## Open threads / ## Proven vs claimed
 # Next must be non-empty; Where must hold "- Worktree:"; an optional
-# "- Plan: /abs/path (task T..)" names the plan. Hard cap 6 KB.
+# "- Plan: /abs/path (task T..)" names the plan. Hard cap 6 KB, not counting
+# "## Owner said (latest)": that section is HOOK-OWNED (the UserPromptSubmit
+# capture keeps the owner's last few prompts there, each line ending
+# "<!-- o:EPOCH -->"); `continue write` always keeps the file's copy and ignores
+# one in the body, so the model never edits it.
 #
 # Needs on PATH: gawk, git, coreutils (date, mktemp, mv, wc, tr), flock
 # (util-linux; optional - without it writes are unlocked).
@@ -21,8 +25,14 @@ CONTINUE_CAP=${CONTINUE_CAP:-6144}
 CONTINUE_DECISIONS_BUDGET=${CONTINUE_DECISIONS_BUDGET:-3072}
 CONTINUE_SECTION_BUDGET=${CONTINUE_SECTION_BUDGET:-1536}
 CONTINUE_STALE_SECS=${CONTINUE_STALE_SECS:-259200}
-CONTINUE_INJECT_MAX=${CONTINUE_INJECT_MAX:-6000}
-CONTINUE_HEADINGS="Now|Next|Where|Decisions + why|Open threads|Proven vs claimed"
+CONTINUE_INJECT_MAX=${CONTINUE_INJECT_MAX:-8000}
+CONTINUE_OWNER_KEEP=${CONTINUE_OWNER_KEEP:-5}
+CONTINUE_OWNER_CHARS=${CONTINUE_OWNER_CHARS:-300}
+CONTINUE_OWNER_PASTE=${CONTINUE_OWNER_PASTE:-1500}
+CONTINUE_OWNER_HEADING="Owner said (latest)"
+CONTINUE_HEADINGS="Now|Next|Where|Decisions + why|Owner said (latest)|Open threads|Proven vs claimed"
+# Sections a body may omit: Decisions (kept from the file) and Owner said (hook-owned).
+CONTINUE_OPTIONAL="Decisions + why|Owner said (latest)"
 
 continue_now() { printf '%s\n' "${CONTINUE_NOW:-$(date +%s)}"; }
 
@@ -168,7 +178,7 @@ _continue_add_decision_locked() {
   if [ ! -f "$f" ]; then
     { printf '<!-- continue v1 written= sid= by=%s -->\n# CONTINUE - %s\n\n' "$by" "$(basename -- "$proj")"
       printf 'No close-out has written this file yet; only captured decisions.\n\n'
-      printf '## Now\n\n## Next\n\n## Where\n\n## Decisions + why\n\n## Open threads\n\n## Proven vs claimed\n'; } >"$f.tmp.$$" \
+      printf '## Now\n\n## Next\n\n## Where\n\n## Decisions + why\n\n## Owner said (latest)\n\n## Open threads\n\n## Proven vs claimed\n'; } >"$f.tmp.$$" \
       && mv -f -- "$f.tmp.$$" "$f" || return 1
   fi
   sec="$(mktemp)"; tmp="$f.tmp.$$"
@@ -188,6 +198,109 @@ _continue_add_decision_locked() {
   mv -f -- "$tmp" "$f"
 }
 
+# _continue_put_section FILE NAME SECFILE - replace the body of "## NAME" with
+# SECFILE (in place, atomic). A file without that heading (written before it
+# existed) gets it inserted before the next canonical heading that is present,
+# else appended.
+_continue_put_section() {
+  local f="$1" name="$2" secf="$3" tmp="$1.tmp.$$" after
+  if ! continue_headings "$f" | grep -qxF -- "$name"; then
+    after="$(printf '%s\n' "$CONTINUE_HEADINGS" | tr '|' '\n' | gawk -v n="$name" 'on { print } $0 == n { on = 1 }' \
+      | while IFS= read -r h; do continue_headings "$f" | grep -qxF -- "$h" && { printf '%s\n' "$h"; break; }; done)"
+    gawk -v name="$name" -v after="$after" -v secf="$secf" '
+      function put() { print "## " name; while ((getline l < secf) > 0) print l; print ""; done = 1 }
+      /^```/ { f = !f }
+      !f && !done && after != "" && /^## / { h = $0; sub(/^## /, "", h); sub(/[[:space:]]+$/, "", h); if (h == after) put() }
+      { print }
+      END { if (!done) { print ""; put() } }' "$f" >"$tmp"
+  else
+    gawk -v name="$name" -v secf="$secf" '
+      /^```/ { f = !f }
+      !f && /^## / { h = $0; sub(/^## /, "", h); sub(/[[:space:]]+$/, "", h)
+        if (h == name) { print; while ((getline l < secf) > 0) print l; print ""; skip = 1; next }
+        skip = 0 }
+      !skip { print }' "$f" >"$tmp"
+  fi
+  mv -f -- "$tmp" "$f"
+}
+
+# continue_owner_entry TEXT -> one "## Owner said (latest)" line, or nothing
+# (exit 1) when TEXT is not worth keeping: empty, a slash command, or a long
+# paste (over CONTINUE_OWNER_PASTE chars). Whitespace collapses to one line,
+# the text is cut at CONTINUE_OWNER_CHARS, and "<!--" is defused so the
+# trailing o:EPOCH marker stays the only comment on the line.
+continue_owner_entry() {
+  local t="$1" ep sid8
+  t="$(printf '%s' "$t" | tr '\n\r\t' '   ' | sed -e 's/  */ /g' -e 's/^ //' -e 's/ $//')"
+  [ -n "$t" ] || return 1
+  case "$t" in /*) return 1 ;; esac
+  [ "${#t}" -le "$CONTINUE_OWNER_PASTE" ] || return 1
+  [ "${#t}" -le "$CONTINUE_OWNER_CHARS" ] || t="${t:0:$CONTINUE_OWNER_CHARS} [...]"
+  t="$(printf '%s' "$t" | sed 's/<!--/< !--/g')"
+  ep="$(continue_now)"; sid8="$(printf '%s' "${CLAUDE_CODE_SESSION_ID:-unknown}" | cut -c1-8)"
+  printf -- '- %s [%s] %s <!-- o:%s -->\n' "$(date -d "@$ep" '+%Y-%m-%d %H:%M %Z')" "$sid8" "$t" "$ep"
+}
+
+# continue_add_owner PROJ ENTRY_LINE - prepend ENTRY_LINE to "## Owner said
+# (latest)" and keep the newest CONTINUE_OWNER_KEEP entries (older ones are in
+# the transcript). Creates the file with a by=hook stamp when missing.
+continue_add_owner() {
+  local proj="$1" st="$1/.session-state"
+  mkdir -p -- "$st" || return 1
+  _continue_locked "$st/CONTINUE.md.lock" _continue_add_owner_locked "$@"
+}
+_continue_add_owner_locked() {
+  local proj="$1" entry="$2" st="$1/.session-state" f sec
+  f="$st/CONTINUE.md"
+  if [ ! -f "$f" ]; then
+    { printf '<!-- continue v1 written= sid= by=hook -->\n# CONTINUE - %s\n\n' "$(basename -- "$proj")"
+      printf 'No close-out has written this file yet; only captured owner input.\n\n'
+      printf '## Now\n\n## Next\n\n## Where\n\n## Decisions + why\n\n## Owner said (latest)\n\n## Open threads\n\n## Proven vs claimed\n'; } >"$f.tmp.$$" \
+      && mv -f -- "$f.tmp.$$" "$f" || return 1
+  fi
+  sec="$(mktemp)"
+  { printf '%s\n' "$entry"; continue_section "$f" "$CONTINUE_OWNER_HEADING" | grep -E '^- '; } \
+    | head -n "$CONTINUE_OWNER_KEEP" >"$sec"
+  _continue_put_section "$f" "$CONTINUE_OWNER_HEADING" "$sec"
+  rm -f -- "$sec"
+}
+
+# continue_owner_newer FILE EPOCH -> how many Owner said entries are newer than EPOCH.
+continue_owner_newer() {
+  continue_section "$1" "$CONTINUE_OWNER_HEADING" \
+    | gawk -v ep="$2" 'match($0, /<!-- o:[0-9]+ -->[[:space:]]*$/) { v = substr($0, RSTART + 7, RLENGTH - 11) + 0; if (v > ep) n++ } END { print n + 0 }'
+}
+
+# continue_other_sessions PROJ -> space-separated pids of OTHER claude
+# processes whose cwd is in PROJ's git worktree (exit 1, prints nothing, when
+# none). A claude process is one whose comm is .claude-wrapped (the Nix-wrapped
+# binary); a nested worktree or a sibling sharing a path prefix does not
+# match. Our own process is CLAUDE_PID, else the nearest .claude-wrapped
+# ancestor. CONTINUE_PROC_ROOT is a test seam (default /proc). Used by the
+# start warning and by the `continue write` guard; never a lock.
+continue_other_sessions() {
+  local proj="$1" pr="${CONTINUE_PROC_ROOT:-/proc}" self="${CLAUDE_PID:-}" wp wi top others="" commf pdir pid pcwd ptop
+  case "$self" in '' | *[!0-9]*)
+    self="" wp="$PPID" wi=0
+    while [ "${wp:-0}" -gt 1 ] && [ "$wi" -lt 12 ]; do
+      if [ "$(cat "$pr/$wp/comm" 2>/dev/null)" = ".claude-wrapped" ]; then self="$wp"; break; fi
+      wp="$(gawk '/^PPid:/ { print $2 }' "$pr/$wp/status" 2>/dev/null)" wi=$((wi + 1))
+    done ;;
+  esac
+  top="$(git -C "$proj" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$proj")"
+  for commf in "$pr"/[0-9]*/comm; do
+    [ "$(cat "$commf" 2>/dev/null)" = ".claude-wrapped" ] || continue
+    pdir="${commf%/comm}" pid="${pdir##*/}"
+    [ "$pid" = "$self" ] && continue
+    pcwd="$(readlink -- "$pdir/cwd" 2>/dev/null)" || continue
+    case "$pcwd/" in "$top"/*) ;; *) continue ;; esac
+    ptop="$(git -C "$pcwd" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$top")"
+    [ "$ptop" = "$top" ] && others="$others $pid"
+  done
+  [ -n "$others" ] || return 1
+  printf '%s\n' "${others# }"
+}
+
 # continue_write PROJ BODY_FILE TRANSCRIPT - validate BODY_FILE, merge
 # Decisions, stamp and atomically replace CONTINUE.md. Prints one summary line;
 # exit 1 (file untouched) on any validation error, naming the problem.
@@ -200,17 +313,28 @@ _continue_write_locked() {
   local proj="$1" body="$2" transcript="${3:-}" st="$1/.session-state" f tmpd err=0
   local sid="${CLAUDE_CODE_SESSION_ID:-}" sid8 h order expect plan head branch epoch iso big bigsz sz
   f="$st/CONTINUE.md"; sid8="$(printf '%s' "$sid" | cut -c1-8)"
+  # 0. two sessions in one worktree (plan 074 review gap 3): refuse to overwrite
+  #    another session's close-out while another claude process is live here.
+  local osid others
+  osid=""; [ -f "$f" ] && [ -z "$(continue_stamp "$f" by)" ] && osid="$(continue_stamp "$f" sid)"
+  if [ -n "$osid" ] && [ "$osid" != "$sid" ] && [ "${CONTINUE_FORCE:-0}" != 1 ] \
+    && others="$(continue_other_sessions "$proj")"; then
+    printf 'continue: refused: CONTINUE.md holds the close-out of session %s and another claude session runs in this worktree (pid %s); overwriting would lose its carrier. Tell the owner; rerun with --force only if the owner says this session owns the worktree.\n' \
+      "$(printf '%s' "$osid" | cut -c1-8)" "$others" >&2
+    return 1
+  fi
   tmpd="$(mktemp -d)" || return 1
   # 1. headings: known ones only, in canonical order; Decisions may be omitted.
   order="$(continue_headings "$body")"
-  printf '%s\n' "$order" | gawk -v canon="$CONTINUE_HEADINGS" '
-    BEGIN { n = split(canon, c, "|"); for (i = 1; i <= n; i++) pos[c[i]] = i }
+  printf '%s\n' "$order" | gawk -v canon="$CONTINUE_HEADINGS" -v opt="$CONTINUE_OPTIONAL" '
+    BEGIN { n = split(canon, c, "|"); for (i = 1; i <= n; i++) pos[c[i]] = i
+            m = split(opt, o, "|"); for (i = 1; i <= m; i++) optional[o[i]] = 1 }
     NF == 0 { next }
     !($0 in pos) { printf "unknown heading \"## %s\" (allowed: %s)\n", $0, canon; bad = 1; next }
     ($0 in seen) { printf "heading \"## %s\" appears twice\n", $0; bad = 1; next }
     { seen[$0] = 1; if (pos[$0] < last) { printf "heading \"## %s\" is out of order (order: %s)\n", $0, canon; bad = 1 } last = pos[$0] }
     END {
-      for (i = 1; i <= n; i++) if (c[i] != "Decisions + why" && !(c[i] in seen)) { printf "missing heading \"## %s\"\n", c[i]; bad = 1 }
+      for (i = 1; i <= n; i++) if (!(c[i] in optional) && !(c[i] in seen)) { printf "missing heading \"## %s\"\n", c[i]; bad = 1 }
       exit bad
     }' >&2 || err=1
   # 2. per-section content into tmpd/<i>.
@@ -247,6 +371,8 @@ EOF
     fi
   fi
   _continue_trim_decisions "$tmpd/4" "$st/decisions-archive.md"
+  # 3b. Owner said is hook-owned: always the file's copy, never the body's.
+  : >"$tmpd/5"; [ -f "$f" ] && continue_section "$f" "$CONTINUE_OWNER_HEADING" >"$tmpd/5"
   # 4. stamp + assemble.
   epoch="$(continue_now)"; iso="$(date -u -d "@$epoch" +%Y-%m-%dT%H:%M:%SZ)"
   head="$(git -C "$proj" rev-parse HEAD 2>/dev/null || true)"
@@ -267,9 +393,12 @@ $(printf '%s\n' "$CONTINUE_HEADINGS" | tr '|' '\n')
 EOF
   } >"$tmpd/out"
   # 5. budgets: hard cap refuses (naming the largest section); others WARN.
-  sz="$(wc -c <"$tmpd/out")"; big=""; bigsz=0; i=0
+  #    The hook-owned Owner said section is bounded by its own keep/chars limits
+  #    and does not count against the cap the model has to meet.
+  sz=$(($(wc -c <"$tmpd/out") - $(wc -c <"$tmpd/5"))); big=""; bigsz=0; i=0
   while IFS= read -r name; do
     i=$((i + 1))
+    [ "$name" = "$CONTINUE_OWNER_HEADING" ] && continue
     local s; s="$(wc -c <"$tmpd/$i")"
     [ "$s" -gt "$bigsz" ] && { bigsz="$s"; big="$name"; }
     [ "$name" != "Decisions + why" ] && [ "$s" -gt "$CONTINUE_SECTION_BUDGET" ] \
@@ -330,6 +459,10 @@ continue_render() {
     [ "$age" -gt "$CONTINUE_STALE_SECS" ] \
       && msg="$msg [STALE: written $((age / 86400)) days ago; confirm with the owner before acting.]"
   fi
+  if [ -n "$ep" ] && { [ -z "$by" ] || [ "$by" = import ]; }; then
+    n="$(continue_owner_newer "$f" "$ep")"
+    [ "${n:-0}" -gt 0 ] && msg="$msg [The Now/Next below predate $n owner message(s) in \"## Owner said (latest)\"; where they disagree, the owner's latest word wins.]"
+  fi
   case "$src" in compact | resume) msg="$msg [$src: your conversation may be newer than this file.]" ;; esac
   [ -n "$tr" ] && msg="$msg Previous conversation: $tr (search it with \`claude-closeout digest --transcript PATH\` when you need nuance)."
   msg="$msg Decisions are in the file. To continue, run /next-task or do what Next says."
@@ -358,7 +491,7 @@ continue_import_handoff() {
   _continue_locked "$st/CONTINUE.md.lock" _continue_import_locked "$proj"
 }
 _continue_import_locked() {
-  local proj="$1" st="$1/.session-state" f h rn nxt hn plan dec hmod ep iso tmp src
+  local proj="$1" st="$1/.session-state" f h rn nxt hn plan dec own hmod ep iso tmp src
   f="$st/CONTINUE.md"; h="$st/HANDOFF.md"; rn="$st/resume-next"
   hn=""
   if [ -s "$h" ]; then
@@ -375,6 +508,7 @@ _continue_import_locked() {
     { if (tot + length($0) + 1 > max) { printf "[... truncated; the full text is in %s]\n", path; exit } print; tot += length($0) + 1 }')"
   plan="$(continue_plan_path "$proj" 2>/dev/null)" || plan=""
   dec=""; [ -f "$f" ] && dec="$(continue_section "$f" "Decisions + why")"
+  own=""; [ -f "$f" ] && own="$(continue_section "$f" "$CONTINUE_OWNER_HEADING")"
   hmod="?"; [ -s "$h" ] && hmod="$(date -u -d "@$(stat -c %Y -- "$h")" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)"
   src=""; [ -s "$h" ] && src="the old .session-state/HANDOFF.md (modified ${hmod:-?})"
   [ -s "$rn" ] && src="${src:+$src and }.session-state/resume-next"
@@ -389,7 +523,7 @@ _continue_import_locked() {
     [ -s "$h" ] && printf -- '- Old handoff: %s\n' "$h"
     [ -s "$rn" ] && printf -- '- Parked work: %s\n' "$rn"
     printf '\n'
-    printf '## Decisions + why\n%s\n\n## Open threads\n\n## Proven vs claimed\n' "$dec"
+    printf '## Decisions + why\n%s\n\n## Owner said (latest)\n%s\n\n## Open threads\n\n## Proven vs claimed\n' "$dec" "$own"
   } >"$tmp" && mv -f -- "$tmp" "$f" || { rm -f -- "$tmp"; return 1; }
   printf 'CONTINUE.md imported from %s (by=import, not a close-out)%s\n' "$src" "${plan:+; plan $plan}"
 }

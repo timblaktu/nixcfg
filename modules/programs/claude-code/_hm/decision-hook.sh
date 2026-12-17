@@ -11,6 +11,12 @@
 #                        AskUserQuestion results (toolUseResult.answers) whose
 #                        ids were never captured, e.g. a PostToolUse that did not
 #                        fire or hit its timeout.
+#   decision-hook prompt UserPromptSubmit. Keeps the owner's last few typed
+#                        prompts (.prompt) in the hook-owned "## Owner said
+#                        (latest)" section, so steering that is not an
+#                        AskUserQuestion answer survives a /clear or a closed
+#                        pane without a close-out. Skips slash commands, long
+#                        pastes and unattended runs (CLAUDE_BURNDOWN=1).
 #
 # Entry ids: the tool_use_id for the first question of a call, "<id>-N" for the
 # N-th (N >= 2). Each captured id is appended to .session-state/decisions-seen,
@@ -22,11 +28,12 @@
 # atomic rename, by=hook stamp when it has to create the file, which never
 # counts as a close-out). Never blocks: every failure exits 0 silently.
 #
-# The Nix wrapper exports PATH (jq, gawk, git, coreutils, util-linux) and
+# The Nix wrapper exports PATH (jq, gawk, git, coreutils, gnused, util-linux) and
 # CONTINUE_LIB. DECISION_SWEEP_BYTES (default 4 MB) bounds the transcript tail.
 set -u
 mode="${1:-}"
-case "$mode" in post | stop) ;; *) exit 0 ;; esac
+case "$mode" in post | stop | prompt) ;; *) exit 0 ;; esac
+export LC_ALL=C.UTF-8 2>/dev/null || true
 [ -n "${CONTINUE_LIB:-}" ] && [ -f "$CONTINUE_LIB" ] || exit 0
 # shellcheck source=/dev/null
 . "$CONTINUE_LIB" || exit 0
@@ -84,6 +91,11 @@ add_from() { # add_from <<< JSON-object stream
 }
 
 case "$mode" in
+  prompt)
+    [ "${CLAUDE_BURNDOWN:-0}" = 1 ] && exit 0
+    entry="$(continue_owner_entry "$(jf .prompt)")" || exit 0
+    continue_add_owner "$proj" "$entry" 2>/dev/null
+    ;;
   post)
     tn="$(jf .tool_name)"
     [ -z "$tn" ] || [ "$tn" = AskUserQuestion ] || exit 0

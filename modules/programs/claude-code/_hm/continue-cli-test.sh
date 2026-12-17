@@ -13,6 +13,8 @@ expect() { if eval "$2"; then pass "$1"; else fail "$1"; fi; }
 
 export HOME="$work/home" XDG_RUNTIME_DIR="$work/run" CLAUDE_CONFIG_DIR="$work/cfg"
 mkdir -p "$HOME" "$XDG_RUNTIME_DIR" "$CLAUDE_CONFIG_DIR/projects/k"
+# The write guard scans for other claude processes: never the real /proc here.
+export CONTINUE_PROC_ROOT="$work/proc-empty"; mkdir -p "$CONTINUE_PROC_ROOT"
 unset CLAUDE_CODE_CHILD_SESSION
 repo="$work/repo"
 git init -q -b main "$repo"
@@ -40,7 +42,7 @@ expect "stamp head" 'printf "%s" "$l1" | grep -q "head=$(git -C "$repo" rev-pars
 expect "stamp branch" 'printf "%s" "$l1" | grep -q "branch=main "'
 expect "stamp written+epoch" 'printf "%s" "$l1" | grep -Eq "written=[0-9T:-]+Z epoch=[0-9]+ "'
 expect "stamp transcript" 'printf "%s" "$l1" | grep -q "transcript=$CLAUDE_CONFIG_DIR/projects/k/$CLAUDE_CODE_SESSION_ID.jsonl -->"'
-expect "headings in order" '[ "$(grep "^## " "$cf" | tr "\n" "|")" = "## Now|## Next|## Where|## Decisions + why|## Open threads|## Proven vs claimed|" ]'
+expect "headings in order" '[ "$(grep "^## " "$cf" | tr "\n" "|")" = "## Now|## Next|## Where|## Decisions + why|## Owner said (latest)|## Open threads|## Proven vs claimed|" ]'
 expect "plan path" '[ "$("$cli" continue plan)" = "$plan" ]'
 
 # 2. validation failures leave the file untouched.
@@ -166,6 +168,41 @@ touch -d '-2 days' "$st/closesess-ran"
 "$cli" continue legacy >/dev/null
 expect "legacy: old closesess-ran moved" '[ ! -e "$st/closesess-ran" ] && [ -f "$st/legacy/closesess-ran" ]'
 expect "legacy: CONTINUE untouched" '[ -f "$cf" ]'
+
+# 10. Owner said (latest) is hook-owned (plan 074 review gaps 1+2): write keeps
+#     the file's copy and ignores the body's, it is outside the cap, and the
+#     header counts owner messages newer than the close-out.
+rm -f "$cf"
+body "own next" | "$cli" continue write - >/dev/null 2>&1
+ep="$(head -n1 "$cf" | sed 's/.* epoch=\([0-9]*\) .*/\1/')"
+ol1="- 2026-12-17 10:00 UTC [aaaaaaaa] older word <!-- o:$((ep - 10)) -->"
+ol2="- 2026-12-17 10:10 UTC [aaaaaaaa] stop S7, fix binfmt first <!-- o:$((ep + 10)) -->"
+ol3="- 2026-12-17 10:20 UTC [aaaaaaaa] and oversee 074 <!-- o:$((ep + 20)) -->"
+gawk -v a="$ol3" -v b="$ol2" -v c="$ol1" '{ print } /^## Owner said/ { print a; print b; print c }' "$cf" >"$cf.t" && mv -f "$cf.t" "$cf"
+out="$(CONTINUE_NOW=$((ep + 30)) "$cli" continue show)"
+expect "owner: header says Now/Next predate 2" 'printf "%s" "$out" | grep -q "predate 2 owner message(s)"'
+body "own next 2" | sed 's/^## Open threads$/## Owner said (latest)\n- forged by the model\n\n## Open threads/' | CONTINUE_NOW=$((ep + 30)) "$cli" continue write - >/dev/null 2>&1
+expect "owner: write keeps file copy, ignores body" 'grep -qF -- "$ol2" "$cf" && grep -qF -- "$ol1" "$cf" && ! grep -q "forged" "$cf" && grep -qx "own next 2" "$cf"'
+out="$("$cli" continue show)"
+expect "owner: none newer after a fresh close-out" '! printf "%s" "$out" | grep -q "predate"'
+gawk -v x="- $(head -c 280 /dev/zero | tr '\0' o) <!-- o:1 -->" '{ print } /^## Owner said/ { for (i = 0; i < 12; i++) print x }' "$cf" >"$cf.t" && mv -f "$cf.t" "$cf"
+body "own next 3" | sed "s/^nothing yet\$/$(head -c 2600 /dev/zero | tr '\0' z)/" | "$cli" continue write - >"$work/e" 2>&1
+expect "owner: section does not count against the cap" '[ $? = 0 ] && grep -qx "own next 3" "$cf"'
+
+# 11. two sessions in one worktree (review gap 3): refuse over another live
+#     session's close-out; --force overrides; no other process -> allowed.
+fp="$work/proc"; mkdir -p "$fp/100" "$fp/200"
+printf '.claude-wrapped\n' >"$fp/100/comm"; ln -s "$repo" "$fp/100/cwd"
+printf '.claude-wrapped\n' >"$fp/200/comm"; ln -s "$repo" "$fp/200/cwd"
+before="$(cat "$cf")"
+(export CONTINUE_PROC_ROOT="$fp" CLAUDE_PID=100 CLAUDE_CODE_SESSION_ID=dddddddd-0000; body "B next" | "$cli" continue write - >"$work/e" 2>&1)
+expect "guard: other session live -> refused" '[ $? = 1 ] && grep -q "another claude session runs in this worktree (pid 200)" "$work/e" && [ "$(cat "$cf")" = "$before" ]'
+(export CONTINUE_PROC_ROOT="$fp" CLAUDE_PID=100; body "A again" | "$cli" continue write - >/dev/null 2>&1)
+expect "guard: same session may rewrite" '[ $? = 0 ] && grep -qx "A again" "$cf"'
+(export CONTINUE_PROC_ROOT="$fp" CLAUDE_PID=100 CLAUDE_CODE_SESSION_ID=dddddddd-0000; body "B forced" | "$cli" continue write --force - >/dev/null 2>&1)
+expect "guard: --force overrides" '[ $? = 0 ] && grep -qx "B forced" "$cf"'
+(export CLAUDE_PID=100 CLAUDE_CODE_SESSION_ID=eeeeeeee-0000; body "C alone" | "$cli" continue write - >/dev/null 2>&1)
+expect "guard: no other process -> allowed" '[ $? = 0 ] && grep -qx "C alone" "$cf"'
 
 [ "$fails" = 0 ] || { printf '%s case(s) failed\n' "$fails"; exit 1; }
 printf 'all continue-cli cases passed\n'

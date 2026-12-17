@@ -176,7 +176,7 @@ in
           let
             hook = pkgs.writeShellScript "decision-hook-under-test"
               (''
-                export PATH=${lib.makeBinPath [ pkgs.bash pkgs.jq pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.git pkgs.util-linux ]}:$PATH
+                export PATH=${lib.makeBinPath [ pkgs.bash pkgs.jq pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.gnused pkgs.git pkgs.util-linux ]}:$PATH
                 export CONTINUE_LIB=${../programs/claude-code/_hm/continue-lib.sh}
               '' + builtins.readFile ../programs/claude-code/_hm/decision-hook.sh);
           in

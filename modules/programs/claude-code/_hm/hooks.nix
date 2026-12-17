@@ -284,7 +284,7 @@ let
   # missed. Stable path for the same reason as autopark.
   decisionHookScript = pkgs.writeShellScript "claude-decision-hook"
     (''
-      export PATH=${makeBinPath [ pkgs.bash pkgs.jq pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.git pkgs.util-linux ]}:$PATH
+      export PATH=${makeBinPath [ pkgs.bash pkgs.jq pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.gnused pkgs.git pkgs.util-linux ]}:$PATH
       export CONTINUE_LIB=${./continue-lib.sh}
     '' + builtins.readFile ./decision-hook.sh);
   decisionHookRelPath = ".local/share/claude-code/hooks/claude-decision-hook";
@@ -965,7 +965,10 @@ in
           AskUserQuestion plus a Stop-time sweep of the transcript tail for
           answers the PostToolUse missed. Idempotent per tool_use_id; never
           blocks; a file it creates carries a by=hook stamp, which never
-          counts as a close-out.
+          counts as a close-out. Also keeps the owner's last 5 typed prompts
+          (UserPromptSubmit; slash commands and long pastes skipped, each cut
+          to ~300 chars, timestamped) in the hook-owned "## Owner said
+          (latest)" section, which `continue write` always preserves.
         '';
       };
     };
@@ -2127,6 +2130,14 @@ in
           (mkHook {
             matcher = "";
             command = "${decisionHookPath} stop";
+            continueOnError = true;
+            timeout = 10;
+          })
+        ];
+        UserPromptSubmit = [
+          (mkHook {
+            matcher = "";
+            command = "${decisionHookPath} prompt";
             continueOnError = true;
             timeout = 10;
           })

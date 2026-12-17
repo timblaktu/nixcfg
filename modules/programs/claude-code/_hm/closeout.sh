@@ -35,11 +35,13 @@
 #                      still inline); exit 1 when anything is reported
 #   mark              DEPRECATED (shim S-MK): close-out state is CONTINUE.md
 #                      (first line of .session-state/closesess-ran = session id)
-#   continue write [FILE|-]
+#   continue write [--force] [FILE|-]
 #                      validate, stamp and atomically replace
 #                      .session-state/CONTINUE.md from the section body in FILE
 #                      (default .session-state/CONTINUE.draft.md, deleted on
-#                      success) or stdin; refuses in subagents and over 6 KB
+#                      success) or stdin; refuses in subagents, over 6 KB, and
+#                      over another session's close-out while another claude
+#                      process runs in this worktree (--force overrides that)
 #   continue show [--inject SOURCE]
 #                      print CONTINUE.md with the rendered age/commits header
 #   continue check --sid SID [--since EPOCH]
@@ -291,6 +293,7 @@ case "$cmd" in
       write)
         [ -z "${CLAUDE_CODE_CHILD_SESSION:-}" ] || die "continue write: refused in a subagent (CLAUDE_CODE_CHILD_SESSION is set); the main session writes CONTINUE.md"
         [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] || die "CLAUDE_CODE_SESSION_ID is not set (run this from a Claude Code Bash tool call)"
+        [ "${1:-}" = --force ] && { export CONTINUE_FORCE=1; shift; }
         src="${1:-$state_dir/CONTINUE.draft.md}"
         if [ "$src" = - ]; then
           tmpb="$(mktemp)"; cat >"$tmpb"

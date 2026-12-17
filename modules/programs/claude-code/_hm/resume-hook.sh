@@ -133,34 +133,11 @@ if [ -z "$part_n" ] && [ -d "$state_dir" ]; then
 fi
 
 # --- W: warn-only check for another claude session in this worktree (plan 074
-# section 7: no lock, nothing blocked). A claude process is one whose comm is
-# .claude-wrapped (the Nix-wrapped binary); it counts when its cwd lies in the
-# same git worktree (same toplevel, so a nested worktree does not match). Our
-# own process is CLAUDE_PID, else the nearest .claude-wrapped ancestor.
-# CONTINUE_PROC_ROOT is a test seam (default /proc).
+# section 7: no lock, nothing blocked). The detector is continue_other_sessions
+# in continue-lib.sh (shared with the `continue write` guard).
 part_w=""
-proc_root="${CONTINUE_PROC_ROOT:-/proc}"
-self_pid="${CLAUDE_PID:-}"
-case "$self_pid" in '' | *[!0-9]*)
-  self_pid="" wp="$PPID" wi=0
-  while [ "${wp:-0}" -gt 1 ] && [ "$wi" -lt 8 ]; do
-    if [ "$(cat "$proc_root/$wp/comm" 2>/dev/null)" = ".claude-wrapped" ]; then self_pid="$wp"; break; fi
-    wp="$(awk '/^PPid:/ { print $2 }' "$proc_root/$wp/status" 2>/dev/null)" wi=$((wi + 1))
-  done ;;
-esac
-proj_top="$(git -C "$proj" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$proj")"
-others=""
-for commf in "$proc_root"/[0-9]*/comm; do
-  [ "$(cat "$commf" 2>/dev/null)" = ".claude-wrapped" ] || continue
-  pdir="${commf%/comm}" pid="${pdir##*/}"
-  [ "$pid" = "$self_pid" ] && continue
-  pcwd="$(readlink -- "$pdir/cwd" 2>/dev/null)" || continue
-  case "$pcwd/" in "$proj_top"/*) ;; *) continue ;; esac
-  ptop="$(git -C "$pcwd" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$proj_top")"
-  [ "$ptop" = "$proj_top" ] && others="$others $pid"
-done
-if [ -n "$others" ]; then
-  part_w="WARNING: another claude session already runs in this worktree (pid${others}). Two sessions in one worktree race on git and on .session-state/; tell the owner, and prefer a separate worktree. Nothing is blocked."
+if command -v continue_other_sessions >/dev/null 2>&1 && others="$(continue_other_sessions "$proj")"; then
+  part_w="WARNING: another claude session already runs in this worktree (pid ${others}). Two sessions in one worktree race on git and on .session-state/; tell the owner, and prefer a separate worktree. Nothing is blocked."
 fi
 
 # --- Assemble: I, W, N, S-A (empty parts skipped; the INBOX notice leads) ---

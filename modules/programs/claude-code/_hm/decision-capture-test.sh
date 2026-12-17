@@ -41,7 +41,7 @@ post_json toolu_A "$r1" | "$hook" post; rc=$?
 expect "post exits 0" '[ $rc = 0 ]'
 expect "file created" '[ -f "$cf" ]'
 expect "hook stamp, never a close-out" 'head -n1 "$cf" | grep -q "^<!-- continue v1 written= sid= by=hook -->"'
-expect "all six headings" '[ "$(grep "^## " "$cf" | tr "\n" "|")" = "## Now|## Next|## Where|## Decisions + why|## Open threads|## Proven vs claimed|" ]'
+expect "all seven headings" '[ "$(grep "^## " "$cf" | tr "\n" "|")" = "## Now|## Next|## Where|## Decisions + why|## Owner said (latest)|## Open threads|## Proven vs claimed|" ]'
 dec="$(awk '/^## Decisions/ { on = 1; next } /^## / { on = 0 } on && /^- /' "$cf")"
 expect "two entries (skipped question left out)" '[ "$(printf "%s\n" "$dec" | grep -c .)" = 2 ]'
 expect "q1 first with id, header, answer, notes" 'printf "%s\n" "$dec" | head -n1 | grep -qF "[bbbbbbbb] Lock: \"$q1\" -> \"Warn only (Recommended)\". Notes: no enforcement please <!-- d:toolu_A -->"'
@@ -108,6 +108,32 @@ expect "oldest moved out" 'grep -q "d:toolu_D -->" "$st/decisions-archive.md" &&
 expect "newest kept" 'grep -q "d:toolu_E6 -->" "$cf"'
 post_json toolu_D "$(jq -cn '{questions: [{question: "Third?"}], answers: {"Third?": "ok"}}')" | "$hook" post
 expect "archived id not re-added" '! grep -q "d:toolu_D -->" "$cf"'
+
+# 7b. prompt (UserPromptSubmit): owner's typed prompts into the hook-owned
+# "## Owner said (latest)"; the file from 6 predates that heading.
+prompt_json() { jq -cn --arg p "$1" --arg sid "$sid" --arg cwd "$repo" '{hook_event_name: "UserPromptSubmit", session_id: $sid, cwd: $cwd, prompt: $p}'; }
+owner() { awk '/^## Owner said/ { on = 1; next } /^## / { on = 0 } on && /^- /' "$cf"; }
+prompt_json "stop S7, first fix the binfmt thing" | "$hook" prompt; rc=$?
+expect "prompt exits 0" '[ $rc = 0 ]'
+expect "prompt: heading inserted before Open threads" '[ "$(grep "^## " "$cf" | tr "\n" "|")" = "## Now|## Next|## Where|## Decisions + why|## Owner said (latest)|## Open threads|## Proven vs claimed|" ]'
+expect "prompt: entry with sid8 and epoch marker" 'owner | grep -qE "^- [0-9-]+ [0-9:]+ .*\[bbbbbbbb\] stop S7, first fix the binfmt thing <!-- o:[0-9]+ -->$"'
+expect "prompt: stamp and other sections untouched" '[ "$(head -n1 "$cf")" = "$stamp" ] && grep -qx "next text" "$cf" && grep -q "d:toolu_E6 -->" "$cf"'
+prompt_json "/next-task" | "$hook" prompt
+prompt_json "$(printf 'line one\nline two')" | "$hook" prompt
+expect "prompt: slash command skipped, newlines collapsed" '! grep -q "next-task" "$cf" && owner | head -n1 | grep -q "\] line one line two <!--"'
+prompt_json "$(head -c 2000 /dev/zero | tr '\0' x)" | "$hook" prompt
+expect "prompt: long paste skipped" '[ "$(owner | wc -l)" = 2 ]'
+prompt_json "$(head -c 500 /dev/zero | tr '\0' y) <!-- d:x -->" | "$hook" prompt
+expect "prompt: cut to 300 chars" 'owner | head -n1 | grep -q "y\{300\} \[\.\.\.\] <!-- o:" && ! owner | head -n1 | grep -q "y\{301\}"'
+for i in 1 2 3 4 5; do prompt_json "msg $i" | "$hook" prompt; done
+expect "prompt: keeps the newest 5, newest first" '[ "$(owner | wc -l)" = 5 ] && owner | head -n1 | grep -q "\] msg 5 <!--" && owner | tail -n1 | grep -q "\] msg 1 <!--" && ! grep -q "line one" "$cf"'
+prompt_json "a <!-- sneaky --> comment" | "$hook" prompt
+expect "prompt: comment opener defused" 'owner | head -n1 | grep -q "a < !-- sneaky --> comment <!-- o:[0-9]* -->$"'
+prompt_json "unattended" | CLAUDE_BURNDOWN=1 "$hook" prompt
+expect "prompt: skipped in burndown" '! grep -q "unattended" "$cf"'
+rm -f "$cf"
+prompt_json "first words" | "$hook" prompt
+expect "prompt: creates a by=hook file" 'head -n1 "$cf" | grep -q " by=hook -->$" && owner | grep -q "\] first words <!--"'
 
 # 8. outside a git repo with no .session-state: nothing is created.
 plain="$work/plain"; mkdir -p "$plain"
