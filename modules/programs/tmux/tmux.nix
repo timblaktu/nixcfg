@@ -158,12 +158,14 @@ in
         # running, done - the lib's stateNames). `error` (colour196, added T4) marks
         # a command that finished non-zero; no producer sets it yet (a T5 sources
         # concern) so its arm is present but zero-cost until then.
+        # `parked` (blue, colour33) = a Claude Code session closed out and waits for
+        # /clear + /next-task (claude-code autoPark); it stays until acted on.
         cmdStateStyles = {
-          italic = { running = "fg=colour214 bold italics"; done = "italics"; error = "fg=colour196 bold italics"; attention = "fg=colour201 bold italics blink"; };
-          color = { running = "fg=colour214 bold"; done = "fg=colour46 bold"; error = "fg=colour196 bold"; attention = "fg=colour201 bold blink"; };
-          reverse = { running = "fg=colour214 bold reverse"; done = "fg=colour46 bold reverse"; error = "fg=colour196 bold reverse"; attention = "fg=colour201 bold reverse blink"; };
-          background = { running = "bg=colour214 fg=colour16 bold"; done = "bg=colour34 fg=colour16 bold"; error = "bg=colour196 fg=colour16 bold"; attention = "bg=colour201 fg=colour16 bold blink"; };
-          blink = { running = "fg=colour214 bold"; done = "bg=colour34 fg=colour16 bold blink"; error = "bg=colour196 fg=colour16 bold blink"; attention = "bg=colour201 fg=colour16 bold blink"; };
+          italic = { running = "fg=colour214 bold italics"; done = "italics"; error = "fg=colour196 bold italics"; attention = "fg=colour201 bold italics blink"; parked = "fg=colour33 bold italics"; };
+          color = { running = "fg=colour214 bold"; done = "fg=colour46 bold"; error = "fg=colour196 bold"; attention = "fg=colour201 bold blink"; parked = "fg=colour33 bold"; };
+          reverse = { running = "fg=colour214 bold reverse"; done = "fg=colour46 bold reverse"; error = "fg=colour196 bold reverse"; attention = "fg=colour201 bold reverse blink"; parked = "fg=colour33 bold reverse"; };
+          background = { running = "bg=colour214 fg=colour16 bold"; done = "bg=colour34 fg=colour16 bold"; error = "bg=colour196 fg=colour16 bold"; attention = "bg=colour201 fg=colour16 bold blink"; parked = "bg=colour33 fg=colour16 bold"; };
+          blink = { running = "fg=colour214 bold"; done = "bg=colour34 fg=colour16 bold blink"; error = "bg=colour196 fg=colour16 bold blink"; attention = "bg=colour201 fg=colour16 bold blink"; parked = "bg=colour33 fg=colour16 bold"; };
         };
         activeCmdStyle = cmdStateStyles.${config.programs.tmux.commandStatus.style};
         # T4: both the styling conditional and the clear predicate are now GENERATED

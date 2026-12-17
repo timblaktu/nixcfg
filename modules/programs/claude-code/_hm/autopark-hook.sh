@@ -1,0 +1,408 @@
+# Auto-park (programs.claude-code.autoPark): a session that has grown past the
+# context threshold closes out and parks, so the owner only has to type
+# /clear then /next-task. Never compacts, never exits the process.
+#
+#   autopark-hook stop    Stop hook. Reads the hook JSON on stdin.
+#     1. Parked already (.session-state/parked exists for this session):
+#        re-assert the tmux `parked` marker (a new prompt set `running`); if
+#        this turn again ends on the PARKED line, start the auto-clear job anew.
+#     2. Asked already (flag for this session_id) and the reply ends with the
+#        PARKED line: write .session-state/parked + set the marker.
+#     3. Over the threshold and never asked, or asked and since grown by
+#        AUTOPARK_REASK_STEP: write the flag (= tokens at this ask) and block with
+#        the park instruction. Repeats are bounded: each needs +step tokens, and
+#        none while /closesess is already running for this session.
+#   autopark-hook tool | tool-now
+#                         PostToolUse / PreToolUse(AskUserQuestion). The same check
+#                         while a turn runs, injected as additionalContext.
+#                         `tool` reads the transcript at most once per 10 s.
+#   autopark-hook start   SessionStart (startup|clear): remove the parked file
+#                         and this session's flag. If it was parked, write
+#                         .session-state/resume-pending and re-set the blue
+#                         marker, so the session stays visibly "waiting for
+#                         /next-task" (a /clear wipes the screen and token gauge).
+#   autopark-hook prompt  UserPromptSubmit: remove resume-pending.
+#
+# Context size = input + cache_read + cache_creation tokens of the LAST
+# non-sidechain assistant entry in the transcript (Claude Code passes no
+# context-size field to hooks as of 2.1.332). Only the transcript's tail is read.
+#
+# The Nix wrapper exports PATH (jq, coreutils) plus:
+#   AUTOPARK_THRESHOLD   tokens (a number in $XDG_RUNTIME_DIR/claude-autopark/threshold overrides it at
+#                        hook time host-wide; <worktree>/.session-state/autopark-threshold for one worktree)
+#   AUTOPARK_REASK_STEP  tokens above the last ask before asking again
+#   AUTOPARK_STOP_MARGIN at END OF TURN also ask from (threshold - margin) tokens
+#                        ($XDG_RUNTIME_DIR/claude-autopark/stop-margin overrides it)
+#   AUTOPARK_TMUX_STATE  path to the tmux-cmd-state writer ("" = no marker)
+# Any failure degrades to "do nothing" (exit 0): parking must never wedge a session.
+set -u
+
+mode="${1:-}"
+park_line='PARKED - owner: /clear then /next-task'
+
+# closeout_evidence ROOT ASK_REF SID: 0 when this session left a resume target
+# after its first park ask (ASK_REF = the ask flag file): a non-empty
+# .session-state/resume-next or the active plan file written after the ask, or
+# /closesess ran after it (closesess-ran holds SID and is newer). A fresh HANDOFF.md alone does not
+# count: /next-task does not follow it. Without evidence nothing is cleared, so
+# a session that printed PARKED without saving its state keeps its context.
+closeout_evidence() {
+  ce_rn="$1/.session-state/resume-next"
+  ce_ap="$(head -n 1 -- "$1/.session-state/active-plan" 2>/dev/null)"
+  case "$ce_ap" in '' | /*) ;; *) ce_ap="$1/$ce_ap" ;; esac
+  ce_cr="$1/.session-state/closesess-ran"
+  if [ "$(cat "$ce_cr" 2>/dev/null)" = "$3" ]; then
+    [ ! -f "$2" ] || [ "$ce_cr" -nt "$2" ] && return 0
+  fi
+  [ -f "$2" ] || return 1
+  [ -s "$ce_rn" ] && [ "$ce_rn" -nt "$2" ] && return 0
+  [ -n "$ce_ap" ] && [ -f "$ce_ap" ] && [ "$ce_ap" -nt "$2" ] && return 0
+  return 1
+}
+
+# Phase 2 (autoPark.autoClear, opt-in): a detached job started when the session
+# parks. `autopark-hook autoclear <pane> <session_id> <root> <transcript> <secs>`
+# waits, then re-checks EVERY guard and only then types /clear and /next-task
+# into its own pane. Any failed guard = do nothing (the PARKED marker stays).
+if [ "$mode" = autoclear ]; then
+  pane="$2" sid="$3" root="$4" tp="$5" secs="$6"
+  log="${XDG_RUNTIME_DIR:-/tmp}/claude-autopark/autoclear.log"
+  say() { printf '%s %s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$sid" "$pane" "$*" >>"$log" 2>/dev/null; }
+  # One job per park: a session that started before an install keeps its old hook
+  # entries next to the new ones, so two Stop hooks each start a job, and two jobs
+  # typing at once submit `/clear/clear` as a prompt (nothing cleared). mkdir is
+  # atomic: the first job wins, any other exits. The lock is never removed while
+  # the session id lives (a new id after /clear; tmpfs drops it on reboot).
+  # Only copies of this script that have the lock honour it.
+  mkdir -p "${log%/*}" 2>/dev/null
+  mkdir -- "${log%/*}/$sid.clearing" 2>/dev/null || { say "SKIP duplicate auto-clear job"; exit 0; }
+  t="$(command -v tmux 2>/dev/null)" || { say "SKIP no tmux"; exit 0; }
+  parked_file="$root/.session-state/parked"
+  sig() { stat -c '%s:%Y' -- "$tp" 2>/dev/null; }
+  # Busy guard: the session must still be AT its park. Prints "idle" or why not.
+  # A turn can go on after the PARKED reply: another Stop hook blocks the turn,
+  # or input queued during the turn (a <task-notification>, a typed prompt)
+  # starts a new one. The input box then still looks empty, so /clear typed now
+  # would only be queued behind a turn that keeps growing the context. Idle =
+  # the last main-thread user/assistant entry is the PARKED reply, nothing was
+  # pending in the input queue at that point (popAll empties it), and nothing
+  # was enqueued after it. (A lone dequeue after the reply is end-of-turn
+  # bookkeeping, not a new turn.)
+  busy_reason() {
+    tail -n 400 -- "$tp" 2>/dev/null | jq -nRr --arg p "$park_line" '
+      def pending: reduce (.[] | select(.type == "queue-operation") | .operation) as $o (0;
+        if $o == "enqueue" then . + 1 elif $o == "popAll" then 0 elif . > 0 then . - 1 else 0 end);
+      [inputs | fromjson? | objects] as $e
+      | ([$e | to_entries[] | select((.value.type == "user" or .value.type == "assistant") and (.value.isSidechain | not)) | .key] | last) as $l
+      | if $l == null then "no conversation in the transcript tail"
+        elif $e[$l].type != "assistant" then "a new turn started after the park"
+        elif ([$e[$l].message.content] | flatten | map(if type == "string" then . else (.text? // "") end) | join("") | contains($p) | not)
+          then "the last reply is not the PARKED reply"
+        elif ($e[: $l + 1] | pending) > 0 then "input was queued when it parked"
+        elif ([$e[$l + 1 :][] | select(.type == "queue-operation" and .operation == "enqueue")] | length) > 0
+          then "input queued after the park"
+        else "idle" end' 2>/dev/null || printf 'transcript unreadable'
+  }
+  # A busy skip releases the lock: when the woken turn ends on the PARKED line
+  # again, its Stop hook starts a fresh job (stop, case 1).
+  skip_busy() { say "SKIP session busy again: $1"; rmdir -- "${log%/*}/$sid.clearing" 2>/dev/null; exit 0; }
+  # Settle: this job starts inside the Stop hook, before the turn has ended and
+  # the transcript has its last writes. Take the baseline only after it.
+  sleep "${AUTOPARK_AUTOCLEAR_SETTLE:-2}"
+  before="$(sig)"
+  [ "$secs" -le 0 ] || sleep "$secs"
+  # Guard 1: still parked, by this session.
+  [ "$(jq -r '.session_id // empty' "$parked_file" 2>/dev/null)" = "$sid" ] || { say "SKIP not parked any more"; exit 0; }
+  # Guard 1b: not busy again.
+  why="$(busy_reason)"
+  [ "$why" = idle ] || skip_busy "$why"
+  # Guard 2 (AUTOPARK_AUTOCLEAR_SKIP_INVIEW=1 only): nobody is looking at the pane.
+  if [ "${AUTOPARK_AUTOCLEAR_SKIP_INVIEW:-0}" = 1 ]; then
+    [ "$("$t" display -p -t "$pane" '#{pane_active}#{window_active}#{session_attached}' 2>/dev/null)" != 111 ] || { say "SKIP pane is in view"; exit 0; }
+  fi
+  # Guard 3: the session did nothing since parking.
+  [ "$(sig)" = "$before" ] || { say "SKIP transcript changed"; exit 0; }
+  # Guard 4: empty input box and no dialog. Claude Code draws the input as a
+  # line starting with U+276F between two rules; a dialog replaces it.
+  idle_input() {
+    screen="$("$t" capture-pane -p -t "$pane" 2>/dev/null | tail -n 25)" || return 1
+    case "$screen" in *"Do you want"* | *"❯ 1."*) return 1 ;; esac
+    printf '%s\n' "$screen" | sed 's/\xc2\xa0/ /g' | grep -qx '❯ *'
+  }
+  # The turn that parked may still be finishing: retry for up to 20 s.
+  i=0
+  until idle_input; do
+    i=$((i + 1))
+    [ "$i" -lt 20 ] || { say "SKIP input not empty or a prompt is showing"; exit 0; }
+    sleep 1
+  done
+  # Resume (/next-task after /clear) only when this session pointed the resume
+  # at the work it was doing: /next-task follows .session-state/resume-next
+  # first, then the active plan, so one of them must have been written after
+  # this session's first park ask (a fresh HANDOFF.md alone is not enough:
+  # /next-task does not follow it, and a session parked mid side-work would
+  # resume the plan frontier instead). /closesess also counts (closesess-ran
+  # holds this session's id): it writes resume-next or updates the plan itself.
+  # Without resume-next, the active-plan pointer (absolute, or relative to the
+  # worktree root) must name an existing file. Decided before /clear, while the
+  # session's state is still the one that parked (SessionStart(clear) removes
+  # the ask flags).
+  # No close-out, no /clear (the Stop hook already re-asked once before it
+  # parked): the session stays parked with its context for the owner.
+  ask_ref="${log%/*}/$sid.first"
+  [ -f "$ask_ref" ] || ask_ref="${log%/*}/$sid"
+  closeout_evidence "$root" "$ask_ref" "$sid" ||
+    { say "SKIP no close-out: no resume-next or plan edit after the park ask, no closesess-ran stamp; nothing typed"; exit 0; }
+  resume=no
+  if [ "${AUTOPARK_AUTOCLEAR_RESUME:-0}" = 1 ]; then
+    ap="$(head -n 1 -- "$root/.session-state/active-plan" 2>/dev/null)"
+    case "$ap" in '' | /*) ;; *) ap="$root/$ap" ;; esac
+    rn="$root/.session-state/resume-next"
+    if [ -f "$ask_ref" ] && [ -s "$rn" ] && [ "$rn" -nt "$ask_ref" ]; then resume=yes
+    elif [ -z "$ap" ]; then resume_skip="no resume-next and no active-plan pointer"
+    elif [ ! -f "$ap" ]; then resume_skip="no resume-next and active plan $ap missing"
+    elif [ "$(cat "$root/.session-state/closesess-ran" 2>/dev/null)" = "$sid" ]; then resume=yes
+    elif [ -f "$ask_ref" ] && [ "$ap" -nt "$ask_ref" ]; then resume=yes
+    else resume_skip="no resume target by this session (no resume-next or plan edit after the park ask, no closesess-ran stamp)"; fi
+  fi
+  # Re-check right before typing: the retry loop above can take seconds.
+  [ "$(jq -r '.session_id // empty' "$parked_file" 2>/dev/null)" = "$sid" ] || { say "SKIP not parked any more"; exit 0; }
+  why="$(busy_reason)"
+  [ "$why" = idle ] || skip_busy "$why"
+  "$t" send-keys -t "$pane" -l '/clear' && "$t" send-keys -t "$pane" Enter || { say "FAIL send /clear"; exit 0; }
+  # Wait for SessionStart(clear) to remove the parked file.
+  i=0
+  while [ -f "$parked_file" ] && [ "$i" -lt 60 ]; do sleep 1; i=$((i + 1)); done
+  [ ! -f "$parked_file" ] || { say "STOP /clear sent but parked file remained"; exit 0; }
+  if [ "${AUTOPARK_AUTOCLEAR_RESUME:-0}" != 1 ]; then say "OK sent /clear"; exit 0; fi
+  [ "$resume" = yes ] || { say "OK sent /clear; SKIP no plan to resume: $resume_skip"; exit 0; }
+  # The SessionStart hooks of the cleared session (resume context, startup
+  # checks) can take several seconds, and the input box is drawn before they
+  # finish. Type only once the box has been empty, with no dialog, on two checks
+  # in a row a second apart, after a settle; give up after 60 s.
+  sleep "${AUTOPARK_RESUME_SETTLE:-3}"
+  i=0 ok=0
+  while [ "$ok" -lt 2 ]; do
+    if idle_input; then ok=$((ok + 1)); else ok=0; fi
+    [ "$ok" -ge 2 ] && break
+    i=$((i + 1))
+    [ "$i" -lt 60 ] || { say "STOP after /clear: input not idle"; exit 0; }
+    sleep 1
+  done
+  "$t" send-keys -t "$pane" -l '/next-task' && "$t" send-keys -t "$pane" Enter || { say "FAIL send /next-task"; exit 0; }
+  say "OK sent /clear + /next-task"
+  exit 0
+fi
+
+input="$(cat)"
+field() { printf '%s' "$input" | jq -r --arg k "$1" '.[$k] // empty' 2>/dev/null; }
+
+sid="$(field session_id)"
+[ -n "$sid" ] || exit 0
+case "$sid" in *[!A-Za-z0-9_-]*) exit 0 ;; esac
+root="${CLAUDE_PROJECT_DIR:-$(field cwd)}"
+[ -n "$root" ] || exit 0
+state_dir="$root/.session-state"
+parked_file="$state_dir/parked"
+flag_dir="${XDG_RUNTIME_DIR:-/tmp}/claude-autopark"
+flag="$flag_dir/$sid"
+threshold="${AUTOPARK_THRESHOLD:-150000}"
+# Runtime override: a threshold change applies to RUNNING sessions (their hook
+# wrapper path, and so AUTOPARK_THRESHOLD, was fixed when they started).
+# `printf 120000 > $XDG_RUNTIME_DIR/claude-autopark/threshold`; remove to revert.
+thr_override="$(cat "$flag_dir/threshold" 2>/dev/null)"
+case "$thr_override" in '' | *[!0-9]* | 0) ;; *) threshold="$thr_override" ;; esac
+# Per-worktree override (wins over the host-wide one): affects only sessions in
+# this worktree, e.g. a live test at a low threshold without touching others.
+thr_override="$(cat "$state_dir/autopark-threshold" 2>/dev/null)"
+case "$thr_override" in '' | *[!0-9]* | 0) ;; *) threshold="$thr_override" ;; esac
+step="${AUTOPARK_REASK_STEP:-20000}"
+case "$step" in '' | *[!0-9]* | 0) step=20000 ;; esac
+# Near-limit margin, END OF TURN only: a turn that stops within `margin` of the
+# threshold is asked to park too, because the next prompt would cross it at once
+# and leave room for nothing but /closesess. Mid-turn checks keep the full
+# threshold (the session is still working). Runtime override as for the
+# threshold: $XDG_RUNTIME_DIR/claude-autopark/stop-margin (0 = no margin).
+margin="${AUTOPARK_STOP_MARGIN:-25000}"
+m_override="$(cat "$flag_dir/stop-margin" 2>/dev/null)"
+case "$m_override" in '' | *[!0-9]*) ;; *) margin="$m_override" ;; esac
+case "$margin" in '' | *[!0-9]*) margin=0 ;; esac
+[ "$margin" -lt "$threshold" ] || margin=0
+stop_limit=$((threshold - margin))
+
+marker() {
+  if [ -n "${AUTOPARK_TMUX_STATE:-}" ]; then "$AUTOPARK_TMUX_STATE" "$1" >/dev/null 2>&1 || true; fi
+}
+
+# Phase 2 (opt-in): schedule this pane's own guarded /clear (+ /next-task).
+start_autoclear() {
+  if [ "${AUTOPARK_AUTOCLEAR:-0}" = 1 ] && [ -n "${TMUX_PANE:-}" ]; then
+    setsid -f "$0" autoclear "$TMUX_PANE" "$sid" "$root" "$(field transcript_path)" \
+      "${AUTOPARK_AUTOCLEAR_SECS:-0}" </dev/null >/dev/null 2>&1 || true
+  fi
+}
+
+# record_ask TOKENS: the flag holds the size at the LAST ask (drives re-asks);
+# flag.first keeps the FIRST ask's size for the parked JSON.
+record_ask() {
+  mkdir -p "$flag_dir" || return 1
+  [ -f "$flag" ] || printf '%s\n' "$1" >"$flag.first"
+  printf '%s\n' "$1" >"$flag"
+}
+
+context_tokens() {
+  tp="$(field transcript_path)"
+  [ -r "$tp" ] || return 0
+  tail -n "${1:-2000}" -- "$tp" 2>/dev/null | jq -Rr '
+    fromjson?
+    | select(.type == "assistant" and (.isSidechain | not) and (.message.usage | type) == "object")
+    | .message.usage
+    | ((.input_tokens // 0) + (.cache_read_input_tokens // 0) + (.cache_creation_input_tokens // 0))
+  ' 2>/dev/null | tail -n 1
+}
+
+is_parked() {
+  [ -f "$parked_file" ] && [ "$(jq -r '.session_id // empty' "$parked_file" 2>/dev/null)" = "$sid" ]
+}
+
+# ask_needed TOKENS [LIMIT]: 0 = ask now. First crossing of LIMIT (default the
+# threshold), or a REPEAT once the context is `step` tokens above the size at
+# the last ask (an ignored ask is not final). No repeat while the close-out is
+# under way: /closesess stamps .session-state/closesess-ran with the session
+# id, newer than the flag.
+ask_needed() {
+  [ "$1" -ge "${2:-$threshold}" ] || return 1
+  [ -f "$flag" ] || return 0
+  prev="$(cat "$flag" 2>/dev/null)"
+  case "$prev" in '' | *[!0-9]*) prev=0 ;; esac
+  [ "$1" -ge $((prev + step)) ] || return 1
+  if [ "$(cat "$state_dir/closesess-ran" 2>/dev/null)" = "$sid" ] && [ "$state_dir/closesess-ran" -nt "$flag" ]; then
+    return 1
+  fi
+  return 0
+}
+
+# The close-out steps, shared by every ask. After /clear the resumed session
+# runs /next-task, which follows .session-state/resume-next first, then the
+# plan; HANDOFF.md is only background. So the session must point one of those
+# two at what it is doing NOW, or the resume starts something different.
+closeout_steps='finish or checkpoint the current step (do not abandon a running pipeline watch without recording it). Then make sure /next-task resumes THIS work after /clear: if it is a plan task, update the plan so its task block names the exact next step; if it is not a plan task (owner-requested side work), write .session-state/resume-next (what you were doing, the exact next step, where the files are; plain text). Then run /closesess (the cheap mode is fine if context is tight; at minimum write .session-state/HANDOFF.md). The auto /clear (and the /next-task after it) happens only if resume-next or the plan file was written after this ask, or /closesess ran; otherwise you keep this context and are asked again'
+
+# ask_text TOKENS: the instruction, firmer on a repeat. Call BEFORE the flag is rewritten.
+ask_text() {
+  if [ -f "$flag" ]; then
+    printf 'REMINDER: context is now %s tokens (park threshold %s) and you were already asked to park at %s. Stop starting new work. Now %s. End your reply with one line: %s' \
+      "$1" "$threshold" "$(cat "$flag" 2>/dev/null)" "$closeout_steps" "$park_line"
+  elif [ "$1" -lt "$threshold" ]; then
+    printf 'Context is %s tokens, within %s of the park threshold %s: the next prompt would cross it and leave room for nothing but the close-out. Close out now instead: %s. End your reply with one line: %s' \
+      "$1" "$margin" "$threshold" "$closeout_steps" "$park_line"
+  else
+    printf 'Context is %s tokens (park threshold %s). At the next safe point, %s. End your reply with one line: %s' \
+      "$1" "$threshold" "$closeout_steps" "$park_line"
+  fi
+}
+
+case "$mode" in
+  start)
+    # A parked session being cleared (or relaunched) still waits for the owner's
+    # /next-task. Keep that visible: resume-pending (the parked JSON + cleared_at)
+    # drives the status line segment, and the blue marker is re-set after the
+    # tmuxStatus SessionStart `clear` (hooks of one event run in parallel, so
+    # wait it out in a detached job). The next UserPromptSubmit removes both.
+    if [ -f "$parked_file" ]; then
+      jq --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '. + {cleared_at: $at}' "$parked_file" \
+        >"$state_dir/.resume-pending.$$" 2>/dev/null &&
+        mv -f -- "$state_dir/.resume-pending.$$" "$state_dir/resume-pending"
+      rm -f -- "$state_dir/.resume-pending.$$"
+      if [ -n "${AUTOPARK_TMUX_STATE:-}" ] && [ -f "$state_dir/resume-pending" ]; then
+        setsid -f sh -c 'sleep 2; [ -f "$1" ] && "$2" parked' _ "$state_dir/resume-pending" "$AUTOPARK_TMUX_STATE" \
+          </dev/null >/dev/null 2>&1 || true
+      fi
+    fi
+    rm -f -- "$parked_file" "$flag" "$flag.first" "$flag.chk" "$flag.noclose"
+    ;;
+
+  # UserPromptSubmit: the owner typed into the session (normally /next-task), so
+  # it no longer waits. tmuxStatus maps the same event to `running`.
+  prompt)
+    rm -f -- "$state_dir/resume-pending"
+    ;;
+
+  # PostToolUse / PreToolUse(AskUserQuestion): the same check while a turn is
+  # still running (Stop only fires when a turn ENDS, so a long autonomous turn or
+  # a turn parked on a dialog crossed the threshold unnoticed). Injects the ask as
+  # additionalContext. `tool` is throttled to one transcript read per 10 s;
+  # `tool-now` (the pre-dialog hook) always checks. A session ALREADY sitting in a
+  # dialog runs no hook: that case needs an outside watcher.
+  tool | tool-now)
+    is_parked && exit 0
+    if [ "$mode" = tool ]; then
+      now="$(date +%s)"
+      last_chk="$(stat -c %Y -- "$flag.chk" 2>/dev/null || echo 0)"
+      [ $((now - last_chk)) -ge 10 ] || exit 0
+      mkdir -p "$flag_dir" && : >"$flag.chk" || exit 0
+    fi
+    tokens="$(context_tokens 400)"
+    case "$tokens" in '' | *[!0-9]*) exit 0 ;; esac
+    ask_needed "$tokens" || exit 0
+    reason="$(ask_text "$tokens")"
+    record_ask "$tokens" || exit 0
+    ev="$(field hook_event_name)"
+    case "$ev" in PreToolUse | PostToolUse) ;; *) ev=PostToolUse ;; esac
+    jq -cn --arg e "$ev" --arg r "$reason" '{hookSpecificOutput: {hookEventName: $e, additionalContext: $r}}'
+    ;;
+
+  stop)
+    last="$(field last_assistant_message)"
+    # 1. Already parked: keep the marker showing until /clear. A turn that woke
+    #    up after the park (the auto-clear job then skipped it as busy) and ends
+    #    on the PARKED line again gets a new job; the lock stops a duplicate.
+    if [ -f "$parked_file" ] && [ "$(jq -r '.session_id // empty' "$parked_file" 2>/dev/null)" = "$sid" ]; then
+      marker parked
+      case "$last" in *"$park_line"*) start_autoclear ;; esac
+      exit 0
+    fi
+
+    # 2. Asked earlier: park once the reply carries the PARKED line.
+    if [ -f "$flag" ]; then
+      case "$last" in
+        *"$park_line"*)
+          # PARKED without a close-out: block once with what is missing, so the
+          # session saves its state now. A second PARKED without it parks anyway
+          # (bounded), but the auto-clear job then types nothing.
+          ask_ref="$flag.first"
+          [ -f "$ask_ref" ] || ask_ref="$flag"
+          if ! closeout_evidence "$root" "$ask_ref" "$sid" && [ ! -f "$flag.noclose" ]; then
+            : >"$flag.noclose" 2>/dev/null || exit 0
+            jq -cn --arg r "You ended with the PARKED line, but this session has not saved a resume target since the park ask, so /clear would lose this work. Now $closeout_steps. End your reply with one line: $park_line" \
+              '{decision: "block", reason: $r}'
+            exit 0
+          fi
+          tokens="$(cat "$flag" 2>/dev/null)"
+          case "$tokens" in '' | *[!0-9]*) tokens=0 ;; esac
+          first="$(cat "$flag.first" 2>/dev/null)"
+          case "$first" in '' | *[!0-9]*) first="$tokens" ;; esac
+          mkdir -p "$state_dir" || exit 0
+          tmp="$(mktemp "$state_dir/.parked.XXXXXX")" || exit 0
+          jq -n --arg w "$root" --arg s "$sid" --argjson c "$tokens" --argjson f "$first" --argjson t "$threshold" \
+            --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '{worktree: $w, session_id: $s, context_tokens: $c, first_ask_tokens: $f, threshold: $t, parked_at: $at}' >"$tmp" &&
+            mv -f -- "$tmp" "$parked_file"
+          marker parked
+          start_autoclear
+          exit 0
+          ;;
+      esac
+    fi
+
+    # 3. Over the threshold, or within the margin of it (a turn ending here leaves
+    #    the next one no room), and asked never (or ignored, +step since): block with the ask.
+    tokens="$(context_tokens)"
+    case "$tokens" in '' | *[!0-9]*) exit 0 ;; esac
+    ask_needed "$tokens" "$stop_limit" || exit 0
+    reason="$(ask_text "$tokens")"
+    record_ask "$tokens" || exit 0
+    jq -cn --arg r "$reason" '{decision: "block", reason: $r}'
+    ;;
+esac
+exit 0

@@ -129,6 +129,25 @@ in
         # Run all tests with: nix flake check
         # Run a specific test: nix build .#checks.x86_64-linux.regression-test
 
+        # Auto-park hook (programs.claude-code.autoPark): fixture transcripts + a
+        # fake tmux. A session whose turn went on after its PARKED reply must be
+        # skipped by the auto-clear job with nothing typed; a normal park is cleared.
+        autopark-hook =
+          let
+            hook = pkgs.writeShellScript "autopark-hook-under-test"
+              (''
+                export PATH=${lib.makeBinPath [ pkgs.jq pkgs.coreutils pkgs.util-linux pkgs.gnused pkgs.gnugrep ]}:$PATH
+              '' + builtins.readFile ../programs/claude-code/_hm/autopark-hook.sh);
+          in
+          pkgs.runCommand "autopark-hook"
+            {
+              meta = { description = "Auto-park hook: busy-session guard and parked JSON fixtures"; timeout = 60; };
+              nativeBuildInputs = [ pkgs.bash pkgs.jq pkgs.coreutils pkgs.gnugrep ];
+            } ''
+            bash ${../programs/claude-code/_hm/autopark-hook-test.sh} ${hook}
+            touch $out
+          '';
+
         # === DOC MODULE-COUNT SSOT GUARD (Plan 069 T1) ===
         # The exported-module counts are asserted in several prose docs. Those
         # numbers drift silently when a module is added/removed and a doc isn't

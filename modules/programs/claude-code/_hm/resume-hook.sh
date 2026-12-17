@@ -65,7 +65,7 @@ if [ -d "$state_dir/inbox" ] && [ -r "$inbox_lib" ]; then
   if [ -n "$unread_files" ]; then
     unread="$(printf '%s\n' "$unread_files" | inbox_count)"
     senders="$(printf '%s\n' "$unread_files" | inbox_senders)"
-    part_i="INBOX: you have ${unread} unread cross-session message(s) from: ${senders}. $(inbox_protocol)"
+    part_i="INBOX: you have ${unread} unread cross-session message(s) from: ${senders}. Process them NOW, before any other work (including /next-task), then continue the task. $(inbox_protocol)"
     printf '%s\n' "$unread_files" | inbox_mark_surfaced "$state_dir" "$cur_sid"
   fi
 fi
