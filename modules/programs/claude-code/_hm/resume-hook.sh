@@ -9,7 +9,8 @@
 #
 # Parts (matcher startup|resume|clear|compact; `clear` is the common reset):
 #   I    unread cross-session inbox messages (leads when present)
-#   N    .session-state/CONTINUE.md (or a one-line "none yet" in a worktree
+#   W    one-line warning when another claude process runs in this worktree
+#   N   .session-state/CONTINUE.md (or a one-line "none yet" in a worktree
 #        that has a .session-state/ directory)
 #   S-A  crossover shim: HANDOFF.md "## Next" when it is newer than the
 #        CONTINUE.md close-out stamp; logged, removed in plan 074 S9
@@ -123,9 +124,40 @@ if [ -z "$part_n" ] && [ -d "$state_dir" ]; then
   part_n="No CONTINUE.md in this worktree yet (.session-state/CONTINUE.md); /closesess writes it."
 fi
 
-# --- Assemble: I, N, S-A (empty parts skipped; the INBOX notice leads) ---
+# --- W: warn-only check for another claude session in this worktree (plan 074
+# section 7: no lock, nothing blocked). A claude process is one whose comm is
+# .claude-wrapped (the Nix-wrapped binary); it counts when its cwd lies in the
+# same git worktree (same toplevel, so a nested worktree does not match). Our
+# own process is CLAUDE_PID, else the nearest .claude-wrapped ancestor.
+# CONTINUE_PROC_ROOT is a test seam (default /proc).
+part_w=""
+proc_root="${CONTINUE_PROC_ROOT:-/proc}"
+self_pid="${CLAUDE_PID:-}"
+case "$self_pid" in '' | *[!0-9]*)
+  self_pid="" wp="$PPID" wi=0
+  while [ "${wp:-0}" -gt 1 ] && [ "$wi" -lt 8 ]; do
+    if [ "$(cat "$proc_root/$wp/comm" 2>/dev/null)" = ".claude-wrapped" ]; then self_pid="$wp"; break; fi
+    wp="$(awk '/^PPid:/ { print $2 }' "$proc_root/$wp/status" 2>/dev/null)" wi=$((wi + 1))
+  done ;;
+esac
+proj_top="$(git -C "$proj" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$proj")"
+others=""
+for commf in "$proc_root"/[0-9]*/comm; do
+  [ "$(cat "$commf" 2>/dev/null)" = ".claude-wrapped" ] || continue
+  pdir="${commf%/comm}" pid="${pdir##*/}"
+  [ "$pid" = "$self_pid" ] && continue
+  pcwd="$(readlink -- "$pdir/cwd" 2>/dev/null)" || continue
+  case "$pcwd/" in "$proj_top"/*) ;; *) continue ;; esac
+  ptop="$(git -C "$pcwd" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$proj_top")"
+  [ "$ptop" = "$proj_top" ] && others="$others $pid"
+done
+if [ -n "$others" ]; then
+  part_w="WARNING: another claude session already runs in this worktree (pid${others}). Two sessions in one worktree race on git and on .session-state/; tell the owner, and prefer a separate worktree. Nothing is blocked."
+fi
+
+# --- Assemble: I, W, N, S-A (empty parts skipped; the INBOX notice leads) ---
 ctx=""
-for part in "$part_i" "$part_n" "$part_a"; do
+for part in "$part_i" "$part_w" "$part_n" "$part_a"; do
   [ -n "$part" ] || continue
   if [ -n "$ctx" ]; then
     ctx="${ctx}

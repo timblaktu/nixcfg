@@ -14,7 +14,10 @@ expect() { if eval "$2"; then pass "$1"; else fail "$1"; fi; }
 
 export HOME="$work/home" XDG_RUNTIME_DIR="$work/run"
 mkdir -p "$HOME" "$XDG_RUNTIME_DIR"
-unset CLAUDE_BURNDOWN CONTINUE_NOW
+unset CLAUDE_BURNDOWN CONTINUE_NOW CLAUDE_PID
+# Empty fake /proc so a run inside a live claude session sees no other session.
+export CONTINUE_PROC_ROOT="$work/proc-empty"
+mkdir -p "$CONTINUE_PROC_ROOT"
 gc() { git -C "$repo" -c user.name=t -c user.email=t@t "$@"; }
 repo="$work/repo"
 git init -q -b main "$repo"
@@ -113,6 +116,32 @@ run clear
 expect "truncated with pointer" 'has "[... truncated; read the full file at $cf]"'
 expect "output under the hook cap" '[ "${#ctx}" -lt 9500 ]'
 rm -f "$st/HANDOFF.md"
+
+# 9. warn-only check: another claude process in this worktree (fake /proc).
+fp="$work/proc"
+fakeproc() { # PID COMM CWD PPID
+  mkdir -p "$fp/$1"; printf '%s\n' "$2" >"$fp/$1/comm"
+  printf 'Name:\t%s\nPPid:\t%s\n' "$2" "$4" >"$fp/$1/status"; ln -sfn "$3" "$fp/$1/cwd"
+}
+mkdir -p "$repo/sub"
+git init -q -b main "$repo/nested"
+other_repo="$work/repo-other"; mkdir -p "$other_repo"
+fakeproc 100 .claude-wrapped "$repo" 1          # self
+fakeproc 200 .claude-wrapped "$other_repo" 1    # other worktree
+fakeproc 201 .claude-wrapped "$repo-other" 1    # sibling with shared prefix
+fakeproc 202 .claude-wrapped "$repo/nested" 1   # nested git repo
+fakeproc 203 bash "$repo" 1                     # not claude
+CONTINUE_PROC_ROOT="$fp" CLAUDE_PID=100 run clear
+expect "no other session -> no warning" '! has "another claude session"'
+fakeproc 300 .claude-wrapped "$repo/sub" 1
+CONTINUE_PROC_ROOT="$fp" CLAUDE_PID=100 run clear
+expect "other session in worktree -> warning names pid" 'has "WARNING: another claude session already runs in this worktree (pid 300)" && has "Nothing is blocked"'
+expect "warning before CONTINUE body" '[ "$(printf "%s" "$ctx" | grep -n "WARNING: another" | cut -d: -f1)" -lt "$(printf "%s" "$ctx" | grep -n "run the inject check" | cut -d: -f1)" ]'
+expect "self, prefix sibling, nested repo, non-claude not named" 'has "(pid 300)."'
+fakeproc 301 .claude-wrapped "$repo" 1
+CONTINUE_PROC_ROOT="$fp" CLAUDE_PID=100 run clear
+expect "two others -> both named" 'has "(pid 300 301)."'
+rm -rf "$fp" "$repo/nested"
 
 # 8. headless burndown driver -> silent.
 CLAUDE_BURNDOWN=1 run clear
