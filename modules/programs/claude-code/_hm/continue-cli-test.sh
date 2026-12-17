@@ -123,5 +123,38 @@ rm -f "$st/active-plan"
 "$cli" continue plan >/dev/null
 expect "plan: none -> 1" '[ $? = 1 ]'
 
+# 8. import-handoff (S8): seeds from HANDOFF "## Next", by=import, never a close-out.
+rm -f "$cf"
+printf '# Handoff\n\n## Done\nold\n\n## Next\nrerun the probe\n\n## Notes\nx\n' >"$st/HANDOFF.md"
+printf '%s\n' "$plan" >"$st/active-plan"
+out="$("$cli" continue import-handoff 2>&1)"; rc=$?
+expect "import: ok" '[ $rc = 0 ] && printf "%s" "$out" | grep -q "^CONTINUE.md imported from"'
+expect "import: stamp by=import" 'head -n1 "$cf" | grep -q " by=import -->$"'
+expect "import: Next + plan" 'grep -qx "rerun the probe" "$cf" && grep -qx -- "- Plan: $plan" "$cf" && ! grep -q "^## Notes" "$cf"'
+"$cli" continue check --sid "$CLAUDE_CODE_SESSION_ID" >/dev/null 2>&1
+expect "import: not a close-out" '[ $? = 1 ]'
+expect "import: show says imported" '"$cli" continue show | grep -q "imported from an old HANDOFF.md"'
+expect "import: HANDOFF kept" '[ -s "$st/HANDOFF.md" ]'
+rm -f "$st/active-plan"
+body "real next" | "$cli" continue write - >/dev/null 2>&1
+"$cli" continue import-handoff >/dev/null 2>&1
+expect "import: refused over a close-out" '[ $? = 1 ] && grep -qx "real next" "$cf"'
+rm -f "$st/HANDOFF.md"
+"$cli" continue import-handoff >/dev/null 2>&1
+expect "import: no HANDOFF -> 1" '[ $? = 1 ]'
+
+# 9. legacy (S8): moves, never deletes; keeps a fresh closesess-ran.
+printf a >"$st/compact-1.md"; printf b >"$st/resume-next.done"; printf c >"$st/last-session.json"
+printf sid >"$st/closesess-ran"
+mkdir -p "$st/legacy"; printf old >"$st/legacy/resume-next.done"
+out="$("$cli" continue legacy)"
+expect "legacy: moved" '[ -f "$st/legacy/compact-1.md" ] && [ -f "$st/legacy/last-session.json" ] && [ ! -e "$st/compact-1.md" ]'
+expect "legacy: no clobber" '[ "$(cat "$st/legacy/resume-next.done")" = old ] && [ "$(cat "$st/legacy/resume-next.done.1")" = b ]'
+expect "legacy: fresh closesess-ran kept" '[ -f "$st/closesess-ran" ] && printf "%s" "$out" | grep -q "^kept "'
+touch -d '-2 days' "$st/closesess-ran"
+"$cli" continue legacy >/dev/null
+expect "legacy: old closesess-ran moved" '[ ! -e "$st/closesess-ran" ] && [ -f "$st/legacy/closesess-ran" ]'
+expect "legacy: CONTINUE untouched" '[ -f "$cf" ]'
+
 [ "$fails" = 0 ] || { printf '%s case(s) failed\n' "$fails"; exit 1; }
 printf 'all continue-cli cases passed\n'

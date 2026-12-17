@@ -114,6 +114,14 @@ if [ -s "$handoff" ]; then
     part_a="CROSSOVER FALLBACK: an old-style handoff exists at ${handoff} (last modified ${hmod:-unknown}); it is shown because ${hwhy}. Its next step follows; the close-out now writes .session-state/CONTINUE.md instead:
 
 ${handoff_txt}"
+    # S8: offer the one-shot import when no close-out (and no import) has
+    # written CONTINUE.md yet, so the next start reads one file.
+    cby=""; [ -f "$cfile" ] && command -v continue_stamp >/dev/null 2>&1 && cby="$(continue_stamp "$cfile" by 2>/dev/null)"
+    if [ ! -f "$cfile" ] || { [ -n "$cby" ] && [ "$cby" != import ]; }; then
+      part_a="$part_a
+
+To carry this into the new format once, run \`claude-closeout continue import-handoff\` (seeds .session-state/CONTINUE.md from it; not a close-out)."
+    fi
     if command -v continuity_compat_log >/dev/null 2>&1; then
       continuity_compat_log S-A "$proj" "$cur_sid"
     fi

@@ -206,7 +206,7 @@ in
               meta = { description = "SessionStart hook: CONTINUE.md injection per source"; timeout = 60; };
               nativeBuildInputs = [ pkgs.bash pkgs.jq pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.gnused pkgs.git ];
             } ''
-            bash ${../programs/claude-code/_hm/continue-inject-test.sh} ${hook}
+            bash ${../programs/claude-code/_hm/continue-inject-test.sh} ${hook} ${../programs/claude-code/_hm/continue-lib.sh}
             touch $out
           '';
 

@@ -305,7 +305,9 @@ continue_render() {
   by="$(continue_stamp "$f" by)"; ep="$(continue_stamp "$f" epoch)"; sid="$(continue_stamp "$f" sid)"
   head="$(continue_stamp "$f" head)"; branch="$(continue_stamp "$f" branch)"; tr="$(continue_stamp "$f" transcript)"
   now="$(continue_now)"
-  if [ -n "$by" ] || [ -z "$ep" ]; then
+  if [ "$by" = import ]; then
+    msg="CONTINUE.md for this worktree (.session-state/CONTINUE.md) was imported from an old HANDOFF.md (by=import); no close-out has written it yet, so check its Next against the plan and git before acting."
+  elif [ -n "$by" ] || [ -z "$ep" ]; then
     msg="CONTINUE.md for this worktree (.session-state/CONTINUE.md) holds only captured decisions (by=${by:-unknown}); no close-out has written it yet."
   else
     age=$((now - ep)); [ "$age" -lt 0 ] && age=0
@@ -334,4 +336,70 @@ continue_render() {
   printf '%s\n\n' "$msg"
   tail -n +2 -- "$f" | gawk -v max="$CONTINUE_INJECT_MAX" -v path="$f" '
     { if (tot + length($0) + 1 > max) { printf "[... truncated; read the full file at %s]\n", path; exit } print; tot += length($0) + 1 }'
+}
+
+# continue_import_handoff PROJ - one-shot crossover helper (plan 074 S8): seed
+# CONTINUE.md from the old .session-state/HANDOFF.md "## Next" (whole file when
+# it has no Next). Stamp by=import with epoch=now, so it never counts as a
+# close-out but hides the same HANDOFF from the injector's S-A fallback until an
+# old session rewrites it. Keeps captured decisions of a hook-only file. Refuses
+# when a close-out already wrote CONTINUE.md. HANDOFF.md itself is left alone.
+continue_import_handoff() {
+  local proj="$1" st="$1/.session-state"
+  local f="$st/CONTINUE.md" h="$st/HANDOFF.md"
+  [ -s "$h" ] || { printf 'continue import-handoff: no %s to import\n' "$h" >&2; return 1; }
+  if [ -f "$f" ] && [ -z "$(continue_stamp "$f" by)" ] && [ -n "$(continue_stamp "$f" epoch)" ]; then
+    printf 'continue import-handoff: %s already holds a close-out; nothing imported\n' "$f" >&2
+    return 1
+  fi
+  _continue_locked "$st/CONTINUE.md.lock" _continue_import_locked "$proj"
+}
+_continue_import_locked() {
+  local proj="$1" st="$1/.session-state" f h nxt plan dec hmod ep iso tmp
+  f="$st/CONTINUE.md"; h="$st/HANDOFF.md"
+  nxt="$(continue_section "$h" Next)"
+  [ -n "$nxt" ] || nxt="$(cat -- "$h")"
+  nxt="$(printf '%s\n' "$nxt" | gawk -v max="$CONTINUE_SECTION_BUDGET" -v path="$h" '
+    { if (tot + length($0) + 1 > max) { printf "[... truncated; the full text is in %s]\n", path; exit } print; tot += length($0) + 1 }')"
+  plan="$(continue_plan_path "$proj" 2>/dev/null)" || plan=""
+  dec=""; [ -f "$f" ] && dec="$(continue_section "$f" "Decisions + why")"
+  hmod="$(date -u -d "@$(stat -c %Y -- "$h")" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)"
+  ep="$(continue_now)"; iso="$(date -u -d "@$ep" +%Y-%m-%dT%H:%M:%SZ)"
+  tmp="$f.tmp.$$"
+  { printf '<!-- continue v1 written=%s epoch=%s sid= by=import -->\n# CONTINUE - %s\n\n' "$iso" "$ep" "$(basename -- "$proj")"
+    printf 'Imported from the old .session-state/HANDOFF.md (modified %s) by claude-closeout continue import-handoff; no close-out has written this file yet.\n\n' "${hmod:-?}"
+    printf '## Now\nImported from the old HANDOFF.md; the next close-out (/closesess) replaces this.\n\n'
+    printf '## Next\n%s\n\n' "$nxt"
+    printf '## Where\n- Worktree: %s\n' "$proj"
+    [ -n "$plan" ] && printf -- '- Plan: %s\n' "$plan"
+    printf -- '- Old handoff: %s\n\n' "$h"
+    printf '## Decisions + why\n%s\n\n## Open threads\n\n## Proven vs claimed\n' "$dec"
+  } >"$tmp" && mv -f -- "$tmp" "$f" || { rm -f -- "$tmp"; return 1; }
+  printf 'CONTINUE.md imported from %s (by=import, not a close-out)%s\n' "$h" "${plan:+; plan $plan}"
+}
+
+# continue_legacy PROJ [MIN_AGE_SECS] - one-shot crossover cleanup (plan 074
+# S8): move files nothing reads any more (compact-*.md, resume-next.done,
+# last-session.json) and closesess-ran to .session-state/legacy/. Never
+# deletes; an existing legacy copy is kept as NAME.N. closesess-ran is moved
+# only when older than MIN_AGE_SECS (default 86400): shim S-EV still reads a
+# fresh one from a running old session. Prints one line per move.
+continue_legacy() {
+  local proj="$1" min="${2:-86400}" st="$1/.session-state" lg x b dst i now age moved=0
+  [ -d "$st" ] || { printf 'continue legacy: no %s\n' "$st"; return 0; }
+  lg="$st/legacy"; now="$(continue_now)"
+  for x in "$st"/compact-*.md "$st/resume-next.done" "$st/last-session.json" "$st/closesess-ran"; do
+    [ -f "$x" ] || continue
+    b="$(basename -- "$x")"
+    if [ "$b" = closesess-ran ]; then
+      age=$((now - $(stat -c %Y -- "$x" 2>/dev/null || printf 0)))
+      [ "$age" -ge "$min" ] || { printf 'kept %s (younger than %ss; a running old session may still read it)\n' "$x" "$min"; continue; }
+    fi
+    mkdir -p -- "$lg" || return 1
+    dst="$lg/$b"; i=1
+    while [ -e "$dst" ]; do dst="$lg/$b.$i"; i=$((i + 1)); done
+    mv -f -- "$x" "$dst" || return 1
+    printf 'moved %s -> %s\n' "$x" "$dst"; moved=$((moved + 1))
+  done
+  [ "$moved" -gt 0 ] || printf 'continue legacy: nothing to move in %s\n' "$st"
 }

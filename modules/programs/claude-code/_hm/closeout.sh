@@ -48,6 +48,14 @@
 #                      record a decision (newest first) in "## Decisions + why"
 #   continue plan      print the plan CONTINUE.md names (crossover: the
 #                      active-plan pointer); exit 1 when none
+#   continue import-handoff
+#                      one-shot: seed a missing (or hook-only) CONTINUE.md
+#                      from the old HANDOFF.md "## Next" (stamp by=import,
+#                      never a close-out); refuses over a close-out
+#   continue legacy [WORKTREE...]
+#                      one-shot: move compact-*.md, resume-next.done,
+#                      last-session.json and a day-old closesess-ran to
+#                      .session-state/legacy/ (never deletes)
 #
 # Environment: CLAUDE_CODE_SESSION_ID (set by Claude Code in Bash tool
 # commands), CLAUDE_PROJECT_DIR, CLAUDE_CONFIG_DIR. The Nix wrapper exports
@@ -55,8 +63,8 @@
 #
 # Read-only except: snapshot (writes the snapshot dir), mark (writes the
 # marker), archive (moves whole blocks from the plan into its
-# archive file), continue write/decision (CONTINUE.md and its decisions
-# archive). Never edits memory or HANDOFF.md.
+# archive file), continue write/decision/import-handoff (CONTINUE.md and its
+# decisions archive), continue legacy (moves old state files to legacy/). Never edits memory or HANDOFF.md.
 set -u
 export LC_ALL=C.UTF-8 2>/dev/null || true
 
@@ -330,6 +338,11 @@ case "$cmd" in
         printf 'decision recorded in %s\n' "$state_dir/CONTINUE.md"
         ;;
       plan) continue_plan_path "$proj" ;;
+      import-handoff) continue_import_handoff "$proj" ;;
+      legacy)
+        if [ $# -eq 0 ]; then continue_legacy "$proj"; exit $?; fi
+        rc=0; for wt in "$@"; do continue_legacy "$wt" || rc=1; done; exit "$rc"
+        ;;
       *) usage ;;
     esac
     ;;

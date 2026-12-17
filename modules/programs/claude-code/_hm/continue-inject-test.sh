@@ -1,10 +1,11 @@
 # Fixture test for the SessionStart continuation hook (flake check `continue-inject`).
-#   bash continue-inject-test.sh <resume-hook>
+#   bash continue-inject-test.sh <resume-hook> <continue-lib.sh>
 # Drives the real resume-hook.sh with SessionStart JSON per source in a temp git
 # repo: CONTINUE.md header (age, commits since, rebased head, branch change,
 # stale), compact/resume note, inbox first, crossover shim S-A, bounds.
 set -u
 hook="$1"
+clib="$2"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 fails=0
@@ -99,13 +100,19 @@ touch -d "@$((ep + 500))" "$st/HANDOFF.md"
 run clear
 expect "HANDOFF newer than stamp -> shown after CONTINUE" 'has "CROSSOVER FALLBACK" && has "old-style next step" && ! has "## Notes" \
   && [ "$(printf "%s" "$ctx" | grep -n "CROSSOVER" | cut -d: -f1)" -gt "$(printf "%s" "$ctx" | grep -n "run the inject check" | cut -d: -f1)" ]'
+expect "close-out present -> no import offer" '! has "continue import-handoff"'
 expect "S-A use logged" 'grep -q " S-A $repo $sid\$" "$XDG_RUNTIME_DIR/claude-continuity-compat.log"'
 rm -f "$cf"
 run startup
 expect "no CONTINUE + HANDOFF -> fallback, none-yet line" 'has "CROSSOVER FALLBACK" && has "no CONTINUE.md close-out yet" && has "No CONTINUE.md in this worktree yet"'
+expect "no CONTINUE + HANDOFF -> import offered" 'has "claude-closeout continue import-handoff"'
 printf '<!-- continue v1 written= sid= by=hook -->\n# CONTINUE - repo\n\n## Now\n\n## Next\n\n## Where\n\n## Decisions + why\n- d <!-- d:y -->\n\n## Open threads\n\n## Proven vs claimed\n' >"$cf"
 run startup
 expect "hook-only CONTINUE + HANDOFF -> both shown" 'has "holds only captured decisions" && has "old-style next step"'
+expect "hook-only CONTINUE + HANDOFF -> import offered" 'has "claude-closeout continue import-handoff"'
+CONTINUE_NOW=$((ep + 1000)) CLAUDE_CODE_SESSION_ID= bash -c '. "$1"; continue_import_handoff "$2"' _ "$clib" "$repo" >/dev/null 2>&1
+run startup
+expect "after import: one file, no fallback" 'has "imported from an old HANDOFF.md" && has "old-style next step" && ! has "CROSSOVER FALLBACK" && has "- d <!-- d:y -->"'
 rm -f "$st/HANDOFF.md"
 
 # 7. bounded output.
