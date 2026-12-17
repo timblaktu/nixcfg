@@ -374,15 +374,25 @@ EOF
   fi
   if [ "$err" != 0 ]; then rm -rf -- "$tmpd"; return 1; fi
   # 3. Decisions: absent/empty in the body -> keep the current section; present ->
-  #    authoritative, but entries this session captured are re-added if missing.
+  #    authoritative, but entries this session captured are re-added if missing:
+  #    with a close-out start mark (continue_closeout_mark) only those captured
+  #    at or after it (answers given during the close-out; older ones the
+  #    close-out dropped stay dropped); without a mark, all of them. Entry
+  #    times have minute resolution, so the mark is rounded down to its minute.
   if [ -f "$f" ]; then
     continue_section "$f" "Decisions + why" >"$tmpd/cur-dec"
     if [ ! -s "$tmpd/4" ]; then
       cat -- "$tmpd/cur-dec" >"$tmpd/4"
     elif [ -n "$sid8" ]; then
-      gawk -v sid8="$sid8" -v bodyf="$tmpd/4" '
-        BEGIN { while ((getline l < bodyf) > 0) { have[l] = 1; if (match(l, /<!-- d:[^ ]+ -->/)) ids[substr(l, RSTART, RLENGTH)] = 1 } }
+      local since; since="$(continue_closeout_started "$proj" "$sid" 2>/dev/null || true)"
+      gawk -v sid8="$sid8" -v bodyf="$tmpd/4" -v since="${since:-0}" '
+        BEGIN { while ((getline l < bodyf) > 0) { have[l] = 1; if (match(l, /<!-- d:[^ ]+ -->/)) ids[substr(l, RSTART, RLENGTH)] = 1 }
+                since = since - since % 60 }
         /^- / && index($0, "[" sid8 "]") {
+          if (since > 0 && $2 ~ /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/ && $3 ~ /^[0-9]{2}:[0-9]{2}$/) {
+            t = mktime(gensub(/-/, " ", "g", $2) " " gensub(/:/, " ", "g", $3) " 00")
+            if (t >= 0 && t < since) next
+          }
           if (match($0, /<!-- d:[^ ]+ -->/)) { if (substr($0, RSTART, RLENGTH) in ids) next }
           else if ($0 in have) next
           print

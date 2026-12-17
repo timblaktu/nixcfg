@@ -208,6 +208,14 @@ expect "guard: no other process -> allowed" '[ $? = 0 ] && grep -qx "C alone" "$
 mkdir -p "$work/mem"; printf 'x\n' >"$work/mem/MEMORY.md"
 "$cli" snapshot "$work/mem" >"$work/o" 2>&1
 expect "snapshot marks the close-out start" 'grep -q "close-out started" "$work/o" && grep -qE "^[0-9]+$" "$st/closeout-started/$CLAUDE_CODE_SESSION_ID"'
+# With the mark, a close-out can prune its own older decisions; answers given
+# during the close-out are still re-added.
+body "n5" "" "- 2020-01-01 00:00 UTC [aaaaaaaa] old own <!-- d:oldown -->" | "$cli" continue write - >/dev/null 2>&1
+expect "old own decision in the file" 'grep -q "d:oldown" "$cf"'
+"$cli" continue decision --question "During close-out?" --answer "yes" >/dev/null
+body "n6" "" "- kept by the draft" | "$cli" continue write - >/dev/null 2>&1
+expect "close-out prunes its own older decision" '! grep -q "d:oldown" "$cf"'
+expect "decision from during the close-out re-added" 'grep -q "During close-out?" "$cf" && grep -q "kept by the draft" "$cf"'
 
 [ "$fails" = 0 ] || { printf '%s case(s) failed\n' "$fails"; exit 1; }
 printf 'all continue-cli cases passed\n'

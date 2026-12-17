@@ -103,7 +103,7 @@ sequenceDiagram
 
 ### Close-out
 
-[`/closesess`](../modules/programs/claude-code/_hm/commands/closesess.md) step 5 has the model write `.session-state/CONTINUE.draft.md` with the model-owned headings, then run `claude-closeout continue write`. That command validates the headings, enforces the cap, keeps the captured decisions (a draft without `## Decisions + why` keeps the file's; a draft with it is authoritative but this session's own captured entries are re-added if missing), always keeps the file's `## Owner said (latest)`, stamps sid, time, git HEAD, branch and transcript path, and deletes the draft. It refuses inside a subagent (`CLAUDE_CODE_CHILD_SESSION`) and without a session id.
+[`/closesess`](../modules/programs/claude-code/_hm/commands/closesess.md) step 5 has the model write `.session-state/CONTINUE.draft.md` with the model-owned headings, then run `claude-closeout continue write`. That command validates the headings, enforces the cap, keeps the captured decisions (a draft without `## Decisions + why` keeps the file's; a draft with it is authoritative, but this session's own captured entries are re-added if missing: only those captured at or after the close-out start mark that `claude-closeout snapshot` wrote, so a close-out can prune its own older entries; without a mark, all of them), always keeps the file's `## Owner said (latest)`, stamps sid, time, git HEAD, branch and transcript path, and deletes the draft. It refuses inside a subagent (`CLAUDE_CODE_CHILD_SESSION`) and without a session id.
 
 The close-out also promotes the real decisions from Owner said into Decisions + why, with the reason.
 
