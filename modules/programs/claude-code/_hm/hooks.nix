@@ -134,6 +134,14 @@ let
       export PATH=${makeBinPath [ pkgs.jq pkgs.coreutils pkgs.gnugrep pkgs.gnused ]}:$PATH
     '' + builtins.readFile ./deliver-check.sh);
 
+  # Open sent files locally (cfg.hooks.openLocal): PostToolUse on SendUserFile
+  # runs the platform opener (edge-focus on WSL, open, xdg-open). Openers
+  # such as edge-focus come from the user's PATH, which is kept after ours.
+  openLocalScript = pkgs.writeShellScript "claude-open-local"
+    (''
+      export PATH=${makeBinPath [ pkgs.jq pkgs.coreutils ]}:$PATH
+    '' + builtins.readFile ./open-local.sh);
+
   # bashSafety.blockRgReplace: is there an rg call with a bundled -r group?
   # Scoped to rg's own arguments (see rg-replace-check.sh).
   rgReplaceCheckScript = pkgs.writeShellScript "claude-rg-replace-check"
@@ -1002,6 +1010,25 @@ in
         description = ''
           Stop hook: block the end of a turn ONCE when the final message
           points at an unsent doc. Never blocks when stop_hook_active is set.
+        '';
+      };
+    };
+
+    # Open sent files locally (open-local.sh). SendUserFile reaches the phone;
+    # on a desktop host the same files are also opened on this machine, so the
+    # owner sees them on the PC without the model remembering a second step.
+    openLocal = {
+      enable = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          PostToolUse hook on SendUserFile: open each sent file that exists,
+          is viewable (.md/.html/.htm/.svg/.png/.jpg/.jpeg/.gif/.pdf) and was
+          not sent with display "attach", using the platform opener:
+          edge-focus on WSL, open on macOS, xdg-open on a Linux desktop
+          (DISPLAY/WAYLAND_DISPLAY), nothing elsewhere. Runtime knobs:
+          CLAUDE_OPEN_LOCAL=0 disables it, CLAUDE_OPEN_LOCAL_CMD overrides
+          the opener. Skipped under CLAUDE_BURNDOWN=1.
         '';
       };
     };
@@ -2097,6 +2124,20 @@ in
             timeout = 5;
           });
         };
+
+      # Open sent files locally: after SendUserFile, the platform opener shows
+      # the same files on this machine (edge-focus on WSL). Waits up to 15s
+      # for the openers, so the timeout sits above that.
+      openLocalHooks = lib.optionalAttrs cfg.hooks.openLocal.enable {
+        PostToolUse = [
+          (mkHook {
+            matcher = "SendUserFile";
+            command = "${openLocalScript} hook";
+            continueOnError = true;
+            timeout = 25;
+          })
+        ];
+      };
     in
     mergeHookSets [
       # Base scaffold — every known event present so cleanHooks/hasHooks can
@@ -2117,6 +2158,7 @@ in
       memoryCurationHooks
       inboxBusHooks
       deliverCheckHooks
+      openLocalHooks
       # Plan 046 T5 — user-defined custom hooks. Freeform attrs keyed by event
       # name; concatenated alongside the categorized hooks so users can express
       # arbitrary entry types (http, mcp_tool, prompt, agent) and per-entry
