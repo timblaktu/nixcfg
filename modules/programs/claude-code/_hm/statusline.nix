@@ -37,6 +37,28 @@ let
     findutils # find command for caching
   ] ++ gitDeps ++ hashingDeps;
 
+  # Shared prelude: terse labels so onlookers can't read the account tier or
+  # exact model from the status line (statusline.obfuscate). cc_model_abbrev
+  # maps a display name to family initial + version digits ("Opus 5.5" -> O55,
+  # "Claude 3.5 Sonnet" -> S35, "Opus 4.6 (1M context)" -> O46);
+  # cc_acct_abbrev keeps only the first letter of the account label (MAX -> M).
+  obfuscatePrelude = /* bash */ ''
+    cc_model_abbrev() {
+      local m="$1"
+      ${optionalString (!cfg.obfuscate) ''printf '%s' "$m"; return 0''}
+      m="''${m#Claude }"; m="''${m%% (*}"
+      local fam="" w
+      for w in $m; do
+        case "$w" in [A-Za-z]*) fam="''${w:0:1}"; break ;; esac
+      done
+      printf '%s%s' "$(printf '%s' "$fam" | tr '[:lower:]' '[:upper:]')" "$(printf '%s' "$m" | tr -cd '0-9')"
+    }
+    cc_acct_abbrev() {
+      ${optionalString (!cfg.obfuscate) ''printf '%s' "$1"; return 0''}
+      printf '%s' "''${1:0:1}"
+    }
+  '';
+
   # Create statusline scripts using pkgs.writers
   mkStatuslineScript = { name, style, deps ? commonDeps, optimized ? false }:
     let
@@ -51,7 +73,8 @@ let
     writers.writeBashBin name ''
       #!/usr/bin/env bash
       set -euo pipefail
-      
+
+      ${obfuscatePrelude}
       ${scriptText}
     '';
 
@@ -100,7 +123,9 @@ let
       ACCOUNT=$(echo "$RAW_ACCOUNT" | tr '[:lower:]' '[:upper:]')
     fi
     
-    MODEL=$(echo "$JSON_INPUT" | jq -r '.model.display_name // "Claude"')
+    MODEL=$(cc_model_abbrev "$(echo "$JSON_INPUT" | jq -r '.model.display_name // "Claude"')")
+    
+    ACCOUNT=$(cc_acct_abbrev "$ACCOUNT")
     DIR=$(echo "$JSON_INPUT" | jq -r '.workspace.current_dir // "~"')
     # Tokens currently in this session's context (input + cache read + cache
     # creation of the last response, the same count the auto-park hook uses),
@@ -252,7 +277,9 @@ let
       ACCOUNT=$(echo "$RAW_ACCOUNT" | tr '[:lower:]' '[:upper:]')
     fi
     
-    MODEL=$(echo "$JSON" | jq -r '.model.display_name // "Claude"')
+    MODEL=$(cc_model_abbrev "$(echo "$JSON" | jq -r '.model.display_name // "Claude"')")
+    
+    ACCOUNT=$(cc_acct_abbrev "$ACCOUNT")
     DIR=$(echo "$JSON" | jq -r '.workspace.current_dir // "~"')
     COST=$(echo "$JSON" | jq -r '.cost.total_cost_usd // 0')
     
@@ -336,7 +363,9 @@ let
       ACCOUNT=$(echo "$RAW_ACCOUNT" | tr '[:lower:]' '[:upper:]')
     fi
     
-    MODEL=$(echo "$JSON_INPUT" | jq -r '.model.display_name // "Claude"')
+    MODEL=$(cc_model_abbrev "$(echo "$JSON_INPUT" | jq -r '.model.display_name // "Claude"')")
+    
+    ACCOUNT=$(cc_acct_abbrev "$ACCOUNT")
     DIR=$(echo "$JSON_INPUT" | jq -r '.workspace.current_dir // "~"')
     COST=$(echo "$JSON_INPUT" | jq -r '.cost.total_cost_usd // 0')
     SESSION_ID=$(echo "$JSON_INPUT" | jq -r '.session_id // ""')
@@ -428,7 +457,8 @@ let
     # Parse JSON
     JSON=$(cat)
     ACCOUNT=$(echo "$JSON" | jq -r '.account // "user"')
-    MODEL=$(echo "$JSON" | jq -r '.model.display_name // "Claude"')
+    MODEL=$(cc_model_abbrev "$(echo "$JSON" | jq -r '.model.display_name // "Claude"')")
+    ACCOUNT=$(cc_acct_abbrev "$ACCOUNT")
     DIR=$(echo "$JSON" | jq -r '.workspace.current_dir // "~"')
     COST=$(echo "$JSON" | jq -r '.cost.total_cost_usd // 0')
     LINES_ADDED=$(echo "$JSON" | jq -r '.cost.total_lines_added // 0')
@@ -511,7 +541,8 @@ let
     # Read JSON once
     JSON=$(cat)
     ACCOUNT=$(echo "$JSON" | jq -r '.account // "user"')
-    MODEL=$(echo "$JSON" | jq -r '.model.display_name // "Claude"')
+    MODEL=$(cc_model_abbrev "$(echo "$JSON" | jq -r '.model.display_name // "Claude"')")
+    ACCOUNT=$(cc_acct_abbrev "$ACCOUNT")
     DIR=$(echo "$JSON" | jq -r '.workspace.current_dir // "~"')
     COST=$(echo "$JSON" | jq -r '.cost.total_cost_usd // 0')
     
@@ -630,6 +661,16 @@ in
       type = types.bool;
       default = false;
       description = "Install all statusline styles for testing and switching";
+    };
+
+    obfuscate = mkOption {
+      type = types.bool;
+      default = true;
+      description = ''
+        Show terse, cryptic labels so onlookers can't read the account tier or
+        exact model: account as its first letter (MAX -> M, PRO -> P) and model
+        as family initial + version digits ("Opus 5.5" -> O55).
+      '';
     };
 
     testMode = mkOption {
