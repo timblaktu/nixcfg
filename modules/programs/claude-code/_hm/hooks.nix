@@ -694,6 +694,21 @@ in
           when interactive, BLOCK headless; honors `CLAUDE_HOOKS_BYPASS`.
         '';
       };
+      blockSharedRbind = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Block a recursive bind mount (`mount --rbind`, `mount -R`, `-o rbind`)
+          unless the same command also cuts propagation (`--make-rslave`,
+          `--make-rprivate`, `--make-slave`, `--make-private`) or runs inside
+          `unshare`. systemd makes `/` and `/sys/fs/cgroup` SHARED, so an rbind
+          copy joins the host mounts' peer groups and a later `umount -R` of the
+          copy propagates back and unmounts the HOST's submounts. A chroot built
+          with `mount --rbind /sys R/sys` + `umount -R` once removed the host's
+          /sys/fs/cgroup; systemd then failed host-wide (memory
+          wsl-system-switch-unmounted-cgroups). Honors `CLAUDE_HOOKS_BYPASS`.
+        '';
+      };
     };
 
     # Plan 056 P7 — secret-dump prevention interlocks. Mechanical enforcement of
@@ -1783,6 +1798,29 @@ in
             # explicit "--replace=" long form are legitimate and PASS.
             if printf '%s' "$cmd" | ${rgReplaceCheckScript}; then
               gr_gate "bashSafety.blockRgReplace" "🚫 bashSafety: rg called with a bundled -r flag (e.g. -rn/-rln/-nr). WHY: in ripgrep -r is --replace (NOT grep's recursive), so it SILENTLY replaces every match with a literal string and corrupts the search output - the exact identifiers-garbled-to-n trap; ripgrep is already recursive by default. TO PROCEED NOW: drop the -r and use 'rg -n PATTERN' or plain 'rg'; if you truly meant to substitute matches, write it explicitly as 'rg --replace=TEXT'. If this is intended or a false positive, approve this prompt or relaunch claude with CLAUDE_HOOKS_BYPASS=1. TO AVOID IN FUTURE: never pass -r/-rn to rg for recursion. See docs/claude-code-session-guardrails.md."
+            fi
+            exit 0
+          '';
+          continueOnError = false;
+          timeout = 5;
+        })
+        ++ lib.optional cfg.hooks.bashSafety.blockSharedRbind (mkHook {
+          matcher = "Bash";
+          command = ''
+            ${guardrailPrelude}
+            cmd="$(${pkgs.jq}/bin/jq -r '.tool_input.command // empty' 2>/dev/null)"
+            [ -z "$cmd" ] && exit 0
+            # A recursive bind mount of a SHARED source (systemd's default for /
+            # and /sys/fs/cgroup) joins the host mounts' peer groups; a later
+            # `umount -R` of the copy propagates back and unmounts the host's
+            # submounts (memory wsl-system-switch-unmounted-cgroups). Flag a
+            # `mount` invocation carrying --rbind, a short group with R (-R), or
+            # an -o list containing rbind, unless the same command also cuts
+            # propagation (--make-r?slave / --make-r?private) or uses unshare.
+            if printf '%s' "$cmd" | ${pkgs.gnugrep}/bin/grep -Eq '(^|[[:space:];&|/])mount[[:space:]]' \
+              && printf '%s' "$cmd" | ${pkgs.gnugrep}/bin/grep -Eq '(^|[[:space:]])(--rbind|-[a-zA-Z]*R[a-zA-Z]*|-o[[:space:]]*[^[:space:]]*rbind)([[:space:]]|$)' \
+              && ! printf '%s' "$cmd" | ${pkgs.gnugrep}/bin/grep -Eq -- '--make-r?(slave|private)|(^|[[:space:];&|/])unshare[[:space:]]'; then
+              gr_block "bashSafety.blockSharedRbind" "🚫 bashSafety: recursive bind mount (--rbind / -R / -o rbind) without cutting mount propagation. WHY: / and /sys/fs/cgroup are SHARED mounts here, so the rbind copy joins the host's peer groups and a later 'umount -R' of it unmounts the HOST's submounts (a chroot doing exactly this once removed /sys/fs/cgroup and took systemd + nix down host-wide). TO PROCEED NOW: in the SAME command follow the rbind with 'mount --make-rslave DST' (e.g. mount --rbind /sys R/sys && mount --make-rslave R/sys), or run the whole setup inside 'unshare -m --propagation private ...'; for a deliberate exception relaunch claude with CLAUDE_HOOKS_BYPASS=1. TO AVOID IN FUTURE: never rbind /sys, /dev, /proc or / without --make-rslave. See docs/claude-code-session-guardrails.md."
             fi
             exit 0
           '';
