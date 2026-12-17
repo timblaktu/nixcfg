@@ -168,6 +168,26 @@ in
             touch $out
           '';
 
+        # Decision capture (programs.claude-code.hooks.decisionCapture): the real
+        # decision-hook.sh fed PostToolUse(AskUserQuestion) JSON and a Stop-time
+        # fixture transcript - entries, dedupe, sweep, by=hook stamp, budget trim.
+        decision-capture =
+          let
+            hook = pkgs.writeShellScript "decision-hook-under-test"
+              (''
+                export PATH=${lib.makeBinPath [ pkgs.bash pkgs.jq pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.git pkgs.util-linux ]}:$PATH
+                export CONTINUE_LIB=${../programs/claude-code/_hm/continue-lib.sh}
+              '' + builtins.readFile ../programs/claude-code/_hm/decision-hook.sh);
+          in
+          pkgs.runCommand "decision-capture"
+            {
+              meta = { description = "Decision hook: AskUserQuestion answers captured into CONTINUE.md"; timeout = 60; };
+              nativeBuildInputs = [ pkgs.bash pkgs.jq pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.gnused pkgs.git ];
+            } ''
+            bash ${../programs/claude-code/_hm/decision-capture-test.sh} ${hook}
+            touch $out
+          '';
+
         # === DOC MODULE-COUNT SSOT GUARD (Plan 069 T1) ===
         # The exported-module counts are asserted in several prose docs. Those
         # numbers drift silently when a module is added/removed and a doc isn't

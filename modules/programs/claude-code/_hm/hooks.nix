@@ -275,6 +275,18 @@ let
   autoparkHookRelPath = ".local/share/claude-code/hooks/claude-autopark-hook";
   autoparkHookPath = "${config.home.homeDirectory}/${autoparkHookRelPath}";
 
+  # Decision capture (cfg.hooks.decisionCapture): the owner's AskUserQuestion
+  # answers go into CONTINUE.md "## Decisions + why" as they are made
+  # (PostToolUse), with a Stop-time transcript sweep for any the PostToolUse
+  # missed. Stable path for the same reason as autopark.
+  decisionHookScript = pkgs.writeShellScript "claude-decision-hook"
+    (''
+      export PATH=${makeBinPath [ pkgs.bash pkgs.jq pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.git pkgs.util-linux ]}:$PATH
+      export CONTINUE_LIB=${./continue-lib.sh}
+    '' + builtins.readFile ./decision-hook.sh);
+  decisionHookRelPath = ".local/share/claude-code/hooks/claude-decision-hook";
+  decisionHookPath = "${config.home.homeDirectory}/${decisionHookRelPath}";
+
   # Plan 046 T11 — RTK-Tokensave PreToolUse Bash hook (graceful pass-through).
   # RTK (`rtk hook claude`) reads the Bash tool-call JSON on stdin and emits a
   # filtered/rewritten version on stdout, cutting tokens before output reaches
@@ -940,6 +952,22 @@ in
       };
     };
 
+    decisionCapture = {
+      enable = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Capture the owner's AskUserQuestion answers (question, answer, notes)
+          into the "## Decisions + why" section of
+          .session-state/CONTINUE.md as they are made: a PostToolUse hook on
+          AskUserQuestion plus a Stop-time sweep of the transcript tail for
+          answers the PostToolUse missed. Idempotent per tool_use_id; never
+          blocks; a file it creates carries a by=hook stamp, which never
+          counts as a close-out.
+        '';
+      };
+    };
+
     # Plan 072 T3 - deterministic session capture (design 3a). Every piece is
     # a small script with a timeout and continueOnError; none can block.
     sessionCapture = {
@@ -1488,6 +1516,9 @@ in
       }
     // lib.optionalAttrs cfg.hooks.resume.enable {
       ${resumeHookRelPath}.source = resumeHookScript;
+    }
+    // lib.optionalAttrs cfg.hooks.decisionCapture.enable {
+      ${decisionHookRelPath}.source = decisionHookScript;
     }
   );
 
@@ -2078,6 +2109,25 @@ in
         ];
       };
 
+      decisionCaptureHooks = lib.optionalAttrs cfg.hooks.decisionCapture.enable {
+        PostToolUse = [
+          (mkHook {
+            matcher = "AskUserQuestion";
+            command = "${decisionHookPath} post";
+            continueOnError = true;
+            timeout = 10;
+          })
+        ];
+        Stop = [
+          (mkHook {
+            matcher = "";
+            command = "${decisionHookPath} stop";
+            continueOnError = true;
+            timeout = 10;
+          })
+        ];
+      };
+
       # Plan 072 T3 - session capture (design 3a). Contracts verified on CC
       # 2.1.332: PreCompact plain stdout steers the summary (additionalContext
       # is rejected there).
@@ -2249,6 +2299,7 @@ in
       planIntegrityHooks
       loggingHooks
       resumeHooks
+      decisionCaptureHooks
       sessionCaptureHooks
       diskWarnHooks
       autoparkHooks
