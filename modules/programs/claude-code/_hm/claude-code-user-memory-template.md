@@ -76,7 +76,7 @@ The weight of the decision picks the format; exactly two modes.
 
 ## Task/Session Close-Out (MANDATORY)
 
-End every completed task, and at least every session, with a compact status block, not prose (depth goes in the plan + `.session-state/HANDOFF.md`). Rows are `<icon> <LABEL padded to 8> <content>`, content at cell 12, no table/box characters, most important first, continuation lines indented to the content column, rows omitted only if N/A. Gloss acronyms/tool/file names on first use.
+End every completed task, and at least every session, with a compact status block, not prose (depth goes in `.session-state/CONTINUE.md` and the plan). Rows are `<icon> <LABEL padded to 8> <content>`, content at cell 12, no table/box characters, most important first, continuation lines indented to the content column, rows omitted only if N/A. Gloss acronyms/tool/file names on first use.
 
 ```
 ✅ DONE      what changed (the deliverable, in plain terms)
@@ -95,10 +95,10 @@ End every completed task, and at least every session, with a compact status bloc
 
 WAITING clears without the user; DECISION needs the user. If a wait bottoms out in a human decision, report only the DECISION.
 
-## Plans, Handoffs and Other Sessions (procedures live in the commands)
+## Plans, Continuity and Other Sessions (procedures live in the commands)
 
 - Plans: `user-plans/NNN-name.md`, progress table with `TASK:` states and a Definition of Done per task, fully self-contained (a new session must be able to run the next task from the plan + CLAUDE.md + code alone). `/next-task` runs the frontier (independent tasks concurrently, dependent ones serialized, status + commit per task). Burndown plans: `/burndown-contract`.
-- **Every session that works on a plan ends with `/closesess`** (plan updated, `.session-state/active-plan` = absolute plan path, `.session-state/HANDOFF.md` self-contained). Without it, still write those three files and print "Handoff written: ...". Never put handoffs on the clipboard on a multi-session host.
+- **Close out with `/closesess`** before you stop or park: it updates the plan and writes `.session-state/CONTINUE.md` (via `claude-closeout continue write`), the one file the next session continues from. Never put continuation notes on the clipboard.
 - **Cross-session inbox**: on an `INBOX:` line or "read your inbox", process the mail with the `cross-session-inbox` skill before any other work (unless the owner says to leave it). When your action affects another session, notify it immediately: inbox file FIRST, then `SendMessage` if it is running.
 - Memory (`MEMORY.md`) is shared by every worktree of the repo: one-line, repo-general entries only, never per-plan status. Demote, don't word-trim; bulk curation goes through `/cleanmemory` with owner sign-off.
 

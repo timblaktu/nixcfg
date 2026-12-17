@@ -24,7 +24,7 @@
 #   plan-head [PLAN] [MAX_BYTES]
 #                      bounded extract of a plan (banner, table, open task
 #                      blocks, outline with line ranges); PLAN defaults to the
-#                      .session-state/active-plan pointer. Used by /next-task.
+#                      plan CONTINUE.md names. Used by /next-task.
 #   archive [PLAN] [--dry-run]
 #                      move finished task blocks and old banner journal entries
 #                      to the sibling <plan>-archive.md (stubs stay); never
@@ -33,7 +33,7 @@
 #                      report where the plan breaks the lean shape (long open
 #                      rows, big banner / open task blocks, finished blocks
 #                      still inline); exit 1 when anything is reported
-#   mark              record that /closesess completed in THIS session
+#   mark              DEPRECATED (shim S-MK): close-out state is CONTINUE.md
 #                      (first line of .session-state/closesess-ran = session id)
 #   continue write [FILE|-]
 #                      validate, stamp and atomically replace
@@ -116,6 +116,14 @@ find_transcript() {
 cmd="${1:-}"
 [ -n "$cmd" ] || usage
 shift
+
+# default_plan -> the plan CONTINUE.md names (continue_plan_path; shim S-AP
+# falls back to the .session-state/active-plan pointer, logged).
+default_plan() {
+  # shellcheck source=continue-lib.sh
+  . "${CONTINUE_LIB:-$here/continue-lib.sh}" 2>/dev/null || return 1
+  continue_plan_path "$proj"
+}
 
 case "$cmd" in
   check)
@@ -241,8 +249,7 @@ case "$cmd" in
   plan-head)
     p="${1:-}"
     if [ -z "$p" ]; then
-      [ -s "$state_dir/active-plan" ] || die "no plan given and no $state_dir/active-plan pointer"
-      p="$(head -n1 "$state_dir/active-plan")"
+      p="$(default_plan)" || die "no plan given and CONTINUE.md names none (no '- Plan:' line in ## Where)"
     fi
     case "$p" in /*) ;; *) [ -r "$p" ] || p="$proj/$p" ;; esac
     exec bash "${PLAN_HEAD:-$here/plan-head.sh}" "$p" "${2:-40000}"
@@ -252,8 +259,7 @@ case "$cmd" in
     p=""; flag=""
     for a in "$@"; do case "$a" in --*) flag="$a" ;; *) p="$a" ;; esac; done
     if [ -z "$p" ]; then
-      [ -s "$state_dir/active-plan" ] || die "no plan given and no $state_dir/active-plan pointer"
-      p="$(head -n1 "$state_dir/active-plan")"
+      p="$(default_plan)" || die "no plan given and CONTINUE.md names none (no '- Plan:' line in ## Where)"
     fi
     case "$p" in /*) ;; *) [ -r "$p" ] || p="$proj/$p" ;; esac
     exec bash "${PLAN_ARCHIVE:-$here/plan-archive.sh}" "$cmd" "$p" ${flag:+"$flag"}
@@ -263,8 +269,10 @@ case "$cmd" in
     mkdir -p -- "$state_dir" || die "cannot create $state_dir"
     sid="${CLAUDE_CODE_SESSION_ID:-}"
     [ -n "$sid" ] || die "CLAUDE_CODE_SESSION_ID is not set (run this from a Claude Code Bash tool call)"
+    # Shim S-MK (plan 074, removed with S-EV in S9): old /closesess bodies
+    # still call this; closesess-ran stays readable by autopark's S-EV.
     printf '%s\n' "$sid" >"$state_dir/closesess-ran" || die "cannot write marker"
-    printf 'marked: close-out ran in session %s\n' "$sid"
+    printf 'deprecated: close-out state is .session-state/CONTINUE.md (claude-closeout continue write); marked session %s for old readers\n' "$sid"
     ;;
 
   continue)

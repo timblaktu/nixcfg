@@ -1,5 +1,5 @@
 ---
-description: Session close-out - verify done-claims, integrate decisions into the plan, learn from the session by REVISING memory (not appending), write the handoff, and say exactly how to resume. Args - (none)=cheap, deep
+description: Session close-out - verify done-claims, integrate decisions into the plan, learn from the session by REVISING memory (not appending), write CONTINUE.md, and say exactly how to resume. Args - (none)=cheap, deep
 ---
 
 You are closing out a session. Mode from the argument: `$ARGUMENTS`
@@ -10,7 +10,7 @@ Ground rules: VERIFY, never assert. Investigate now (run the command, re-read th
 
 ## 1. Baseline
 
-Run `claude-closeout snapshot` (memory store before you touch it) and `claude-closeout check` (resume pointer, plan branch, plan cursor, shadow copies). Keep both outputs; WARN lines are things to fix in step 5. If there is no `.session-state/active-plan`, this session has no tracked plan: say so and skip the plan-specific parts of steps 3 and 5.
+Run `claude-closeout snapshot` (memory store before you touch it) and `claude-closeout check` (CONTINUE.md, plan branch, plan cursor, shadow copies). Keep both outputs; WARN lines are things to fix in step 5. The plan is the one `claude-closeout continue plan` prints (the `- Plan:` line of `.session-state/CONTINUE.md`); if it prints none, this session has no tracked plan: say so and skip the plan-specific parts of steps 3 and 5.
 
 ## 2. Re-verify what was claimed
 
@@ -23,7 +23,7 @@ Run `claude-closeout snapshot` (memory store before you touch it) and `claude-cl
 Decisions, findings and changed assumptions from this session must land where the next session will act on them: the task blocks of the remaining (not yet complete) plan tasks, not only the finished task's notes. For each remaining task ask: does anything learned today change its scope, inputs, order, dependencies or Definition of Done? Edit those task blocks. Then make the plan's next task unambiguous: exactly one first actionable task, no stray in-progress row, a task's status matches reality.
 
 - **Status sweep (every task block, COMPLETED ones too).** Find each deploy/status claim ("not live", "not pushed", "NOT switched", "pending rollout", cited commit hashes) and reconcile it with the live state you re-checked in step 2: rebased or superseded hashes, a branch since pushed, a switch since done. Keep deploy state in ONE place (a "Rollout state" section when the plan has one) and point task blocks at it instead of repeating it. `claude-closeout check` lists the line numbers of "not pushed / live / switched" claims as a starting point; hashes and other wording are on you.
-- **Every decided follow-up is a task row.** Anything decided this session that someone still has to do (a PR, a lock bump, a cleanup, a re-run) gets a progress-table row with its dependencies and a Definition of Done, never only HANDOFF prose.
+- **Every decided follow-up is a task row.** Anything decided this session that someone still has to do (a PR, a lock bump, a cleanup, a re-run) gets a progress-table row with its dependencies and a Definition of Done, never only CONTINUE.md prose.
 - **Shape (lean plan).** Run `claude-closeout archive` (moves finished task blocks and old banner journal entries to the sibling `<plan>-archive.md`, leaves stubs; never rewrites text), then `claude-closeout shape` and fix what it lists: rewrite each over-long open table row to ID, short title, type, deps, status (its notes move into the task block); rewrite the banner to the CURRENT state only (revise in place, never prepend a new session entry); cut an over-budget open task block to current state + DoD + remaining (its session history moves to the archive file, appended). Budgets: row 400 chars, banner 4 KB, open block 6 KB.
 - **Verify tasks carry a protocol.** If the next task is a verify/prove task, its block must have numbered steps and a place to record results (e.g. a results table) that a fresh session can follow without this transcript.
 
@@ -60,15 +60,13 @@ DEEP mode additionally: review every memory entry touched by this plan's session
 
 ## 5. Write the continuity state
 
-- **Plan file**: task status + what was done / what remains folded into the task blocks (step 3 already handled remaining tasks).
-- **Pointer**: `.session-state/active-plan` = the plan's ABSOLUTE path.
-- **Resume target**: the next `/next-task` (often typed automatically after an auto-park `/clear`) must resume what this session was doing last. If that was a plan task, its task block names the exact next step. If it was NOT a plan task (owner-requested side work still in flight), write `.session-state/resume-next`: plain text, what was being done, the exact next step, where the files are. `/next-task` follows it first, once, then the plan. Skip it when the side work is finished.
-- **HANDOFF.md** (`.session-state/HANDOFF.md`): apply `claude-closeout rubric` (KEEP / DROP). Self-contained: worktree + branch, commits, what was NOT done, the exact next step, blockers. It MUST have a `## Next` section (the resume hook injects it) and stay <= 8 KB (`claude-closeout check` WARNs above): detail belongs in the plan, the handoff points at it. Revise the existing handoff, do not append a new section under a stale one. Never reference "previous session context".
+- **Plan file**: task status and remaining work folded into the task blocks (step 3 already handled remaining tasks).
+- **CONTINUE.md**: Write `.session-state/CONTINUE.draft.md` with the six headings, in order: `## Now` (what you were doing), `## Next` (the exact next step; `/next-task` and the start hook follow it, whether or not it is a plan task), `## Where` (`- Worktree:` path and branch, `- Plan:` absolute plan path and task if any, the files that matter), `## Decisions + why` (the hook already captured the owner's AskUserQuestion answers here: add the why, prune old ones), `## Open threads` (questions pending with the owner, half-explored lines, running watches, promises to other sessions), `## Proven vs claimed`. Then run `claude-closeout continue write .session-state/CONTINUE.draft.md` (it stamps the file, keeps the captured decisions, enforces the 6 KB cap, deletes the draft). Apply `claude-closeout rubric` (KEEP / DROP) to what goes in. Never reference "previous session context".
 - Re-run `claude-closeout check`; it must be free of WARN lines, or each remaining WARN is explained in the report.
 
-## 6. Measure and mark
+## 6. Measure
 
-Run `claude-closeout memdiff` and include its numbers in the report. A verdict of APPEND-ONLY needs one line per NEW entry saying which overlapping entries you checked. Index bytes should be flat or down; say why if not. Then run `claude-closeout mark` (records that the close-out ran in this session; the next session's resume hook reads it).
+Run `claude-closeout memdiff` and include its numbers in the report. A verdict of APPEND-ONLY needs one line per NEW entry saying which overlapping entries you checked. Index bytes should be flat or down; say why if not.
 
 ## 7. Report
 
@@ -77,4 +75,4 @@ Use the compact close-out status block from your instructions (DONE / EVIDENCE o
 - **Verdict**: clear to end here, or what is unfinished and who owns it.
 - **Next steps**: an ordered list, one line each: the task (plan task ID when there is one), who acts (the next session on its own, or the user), and the decision or dependency that blocks it, if any. Include every open follow-up, not only the next task.
 - **Resume**: which worktree to launch in and the exact command (e.g. `cd <worktree> && <wrapper> --next-task`), and whether the next task will run on its own or will stop for a user decision.
-- Always send the deliverables (HANDOFF.md, decision docs, reports) with SendUserFile, before the report's questions: the user may be on the phone app, where paths and links show nothing.
+- Always send the deliverables (CONTINUE.md, decision docs, reports) with SendUserFile, before the report's questions: the user may be on the phone app, where paths and links show nothing.

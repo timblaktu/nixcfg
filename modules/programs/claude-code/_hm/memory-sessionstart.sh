@@ -39,7 +39,7 @@ if [ "${MEMCHECK_STARTUP_LINE:-1}" = 1 ]; then
     | .groups.handoff as $h
     | "startupContext: always-loaded files \(.total.bytes | kb) KB (~\(.total.tokens / 1000 | floor)k tok) / \(.total.budget | kb) KB budget"
       + (if ($over | length) > 0 then " - over: " + ($over | join(", ")) else " - all within budget" end)
-      + (if $h.over then "; read on demand: HANDOFF.md \($h.bytes | kb)/\($h.budget | kb) KB (distill it)" else "" end)
+      + (if $h.over then "; continuation note (CONTINUE.md) \($h.bytes | kb)/\($h.budget | kb) KB (distill it)" else "" end)
       + ". Run claude-memcheck --startup for the per-file report; move non-must-fire content to Tier 2 (path-scoped rule, skill, memory topic file)."
     ' 2>/dev/null)" || startup=""
 fi

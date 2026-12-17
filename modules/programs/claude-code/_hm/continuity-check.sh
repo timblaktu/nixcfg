@@ -9,8 +9,10 @@
 # else $PWD.
 #
 # Checks:
-#   1. <project>/.session-state/active-plan exists, its first line is an
-#      ABSOLUTE path, and it resolves to an existing file.
+#   1. <project>/.session-state/CONTINUE.md: carries a close-out stamp, has
+#      every heading and a non-empty ## Next; the plan it names ("- Plan:"
+#      in ## Where, else the crossover pointer .session-state/active-plan,
+#      shim S-AP) resolves to an existing file. No plan named: nothing more.
 #   2. The plan's `Working branch:` header (if present) matches the branch
 #      checked out in the worktree that contains the plan file.
 #   3. Progress table (lines starting with `|` carrying a TASK: status): reports
@@ -24,13 +26,13 @@
 #      rolled out" (quoted text ignored) are listed as an OK note so the
 #      /closesess status sweep verifies each; never a WARN (see the section).
 #   6. Lean plan shape (plan-archive.sh shape: long open rows, banner or open
-#      task block over budget, finished blocks inline) and HANDOFF.md over
-#      MEMCHECK_BUDGET_HANDOFF_KB: one WARN line each.
+#      task block over budget, finished blocks inline): one WARN line.
 #
 # Output: one `OK: ...` or `WARN: ...` line per finding.
 # Exit:   0 when there is no WARN, 1 otherwise. Internal errors never hang.
 #
-# Needs: git, coreutils (head, tr, cmp, timeout, dirname, basename), gawk.
+# Needs: git, coreutils (head, tr, cmp, timeout, dirname, basename), gawk;
+# CONTINUE_LIB = continue-lib.sh (the one CONTINUE.md parser).
 
 set -u
 
@@ -45,31 +47,34 @@ ok()   { printf 'OK: %s\n' "$*"; }
 warn() { printf 'WARN: %s\n' "$*"; warns=$((warns + 1)); }
 g()    { timeout 5 git "$@" 2>/dev/null; }
 
-pointer="$proj/.session-state/active-plan"
-if [ ! -f "$pointer" ]; then
-  ok "no .session-state/active-plan pointer in $proj; nothing to check"
-  exit 0
+# --- 1. CONTINUE.md shape, and the plan it names ---
+continue_lib="${CONTINUE_LIB:-$(dirname -- "$0")/continue-lib.sh}"
+# shellcheck source=/dev/null
+. "$continue_lib" 2>/dev/null || { warn "continue-lib.sh not found ($continue_lib)"; exit 1; }
+cfile="$proj/.session-state/CONTINUE.md"
+if [ -f "$cfile" ]; then
+  if [ -z "$(continue_stamp "$cfile" epoch)" ]; then
+    warn "CONTINUE.md has no close-out stamp (only hook-captured decisions); /closesess step 5 writes it with claude-closeout continue write"
+  else
+    missing=""
+    hs="$(continue_headings "$cfile")"
+    IFS='|' read -r -a want_h <<<"$CONTINUE_HEADINGS"
+    for h in "${want_h[@]}"; do
+      printf '%s\n' "$hs" | grep -qxF -- "$h" || missing="$missing, $h"
+    done
+    [ -z "$missing" ] || warn "CONTINUE.md lacks heading(s): ${missing#, }"
+    [ -n "$(continue_section "$cfile" Next)" ] || warn "CONTINUE.md ## Next is empty: name the exact next step"
+    [ -n "$missing" ] || ok "CONTINUE.md present (written $(continue_stamp "$cfile" written))"
+  fi
+else
+  ok "no .session-state/CONTINUE.md in $proj yet"
 fi
-
-plan_ref="$(head -n1 "$pointer" 2>/dev/null | tr -d '[:space:]')"
-if [ -z "$plan_ref" ]; then
-  warn "active-plan pointer is empty ($pointer)"
-  exit 1
+plan="$(continue_plan_path "$proj" 2>/dev/null)" || plan=""
+if [ -z "$plan" ]; then
+  ok "no plan named (CONTINUE.md has no '- Plan:' line); plan checks skipped"
+  [ "$warns" -eq 0 ]; exit
 fi
-
-case "$plan_ref" in
-  /*) plan="$plan_ref" ;;
-  *)
-    warn "active-plan pointer is RELATIVE ('$plan_ref'); it resolves against whichever worktree reads it. Write the absolute path."
-    plan="$proj/$plan_ref"
-    ;;
-esac
-
-if [ ! -f "$plan" ]; then
-  warn "active-plan pointer does not resolve to a file: $plan"
-  exit 1
-fi
-ok "active-plan resolves: $plan"
+ok "plan resolves: $plan"
 
 # --- 2. Working branch header vs the branch of the worktree holding the plan ---
 plan_dir="$(dirname "$plan")"
@@ -166,7 +171,7 @@ if [ -n "$claim_lines" ]; then
   ok "note: deploy-state claims (not pushed/live/switched) on plan lines $claim_lines; verify each against the live state"
 fi
 
-# --- 6. Lean plan shape + HANDOFF size (plan 072 T14 step 4) ---
+# --- 6. Lean plan shape (plan 072 T14 step 4) ---
 # One summary line each, so the resume hook's injected text stays short; the
 # per-item list is `claude-closeout shape`.
 pa="${PLAN_ARCHIVE:-$(dirname -- "$0")/plan-archive.sh}"
@@ -189,13 +194,4 @@ if [ -r "$pa" ]; then
     warn "plan shape: $what. List: claude-closeout shape; /closesess fixes it (claude-closeout archive, then one-line rows + current-state banner)."
   fi
 fi
-ho="$proj/.session-state/HANDOFF.md"
-if [ -f "$ho" ]; then
-  ho_b="$(wc -c < "$ho" | tr -d ' ')"
-  ho_max=$(( ${MEMCHECK_BUDGET_HANDOFF_KB:-8} * 1024 ))
-  if [ "$ho_b" -gt "$ho_max" ]; then
-    warn "HANDOFF.md is $((ho_b / 1024)) KB (budget $((ho_max / 1024)) KB): keep it to what was done, ## Next, blockers, notify map; detail belongs in the plan."
-  fi
-fi
-
 [ "$warns" -eq 0 ]

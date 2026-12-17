@@ -153,6 +153,7 @@ let
   continuityCheckScript = pkgs.writeShellScript "claude-continuity-check"
     (''
       export PATH=${makeBinPath [ pkgs.git pkgs.coreutils pkgs.gawk pkgs.gnused ]}:$PATH
+      export CONTINUE_LIB=${./continue-lib.sh}
     '' + planShapeEnv + builtins.readFile ./continuity-check.sh);
   # Plan 072 T14 step 4 - lean plan shape. plan-archive.sh moves history out
   # of a plan (`claude-closeout archive`) and reports shape violations
@@ -177,7 +178,7 @@ let
   # Plan 072 T5 - /closesess helpers (design 3c). closeout.sh computes the
   # facts the command judges from (continuity check, rubric,
   # transcript digest, memory snapshot/diff, ran-marker); it never edits
-  # memory, plans or HANDOFF.md.
+  # memory, plans or CONTINUE.md (`continue write` is the one CONTINUE.md writer).
   closeoutScript = pkgs.writeShellScript "claude-closeout"
     (''
       export PATH=${makeBinPath [ pkgs.bash pkgs.jq pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.diffutils pkgs.gnused pkgs.git pkgs.util-linux ]}:$PATH
@@ -257,7 +258,8 @@ let
   # shared tmux-cmd-state writer, only when the tmux status integration is on.
   autoparkHookScript = pkgs.writeShellScript "claude-autopark-hook"
     (''
-      export PATH=${makeBinPath [ pkgs.jq pkgs.coreutils pkgs.util-linux pkgs.gnused pkgs.gnugrep ]}:$PATH
+      export PATH=${makeBinPath [ pkgs.jq pkgs.coreutils pkgs.util-linux pkgs.gnused pkgs.gnugrep pkgs.gawk ]}:$PATH
+      export CONTINUE_LIB=${./continue-lib.sh}
       export AUTOPARK_THRESHOLD=${toString cfg.autoPark.thresholdTokens}
       export AUTOPARK_REASK_STEP=${toString cfg.autoPark.reaskStepTokens}
       export AUTOPARK_STOP_MARGIN=${toString cfg.autoPark.stopMarginTokens}
@@ -516,7 +518,7 @@ in
         description = ''
           Plan 057 T5 — block a `git add` that explicitly targets the
           per-worktree runtime dir `.session-state/` (or a path under it). Those
-          files (`active-plan`, `HANDOFF.md`) are per-worktree session state that
+          files (`CONTINUE.md`, parked flags) are per-worktree session state that
           must NEVER be committed; they are already gitignored machine-wide
           (`**/.session-state/`), so this is a SUSPENDER over that belt for the
           case a repo re-tracks plans (opting `user-plans/` back in) and a stray
@@ -993,7 +995,8 @@ in
         description = ''
           PostToolUse hook that, when an edit to a user-plans/*.md file marks a
           progress-table row or task heading TASK:COMPLETE, asks the model to
-          refresh HANDOFF.md and note lessons (/closesess).
+          update .session-state/CONTINUE.md (Now/Next) and note lessons
+          (/closesess).
         '';
       };
     };
@@ -1360,7 +1363,7 @@ in
         the session writes `.session-state/parked` (JSON: worktree, session_id,
         context_tokens, threshold, parked_at; fields are only ever added) and its
         tmux pane shows the blue `parked` marker. Then /clear +
-        /next-task resume it from its handoff. Between the /clear and the
+        /next-task resume it from .session-state/CONTINUE.md. Between the /clear and the
         owner's next prompt the session stays visibly waiting:
         `.session-state/resume-pending` (the parked JSON + cleared_at) exists,
         the blue marker is re-set, and the powerline status line shows
@@ -1430,12 +1433,14 @@ in
         type = types.bool;
         default = true;
         description = ''
-          Also type /next-task after /clear, so a parked session picks up its plan's
-          next task by itself. Only when the worktree's .session-state/active-plan
-          names an existing plan and .session-state/closesess-ran holds the parked
-          session's id (it wrote its handoff); otherwise it stops at /clear and logs
-          why. Typed once the cleared session's input box is idle (startup hooks
-          done). Off: the owner types /next-task.
+          Also type /next-task after /clear, so a parked session picks up where it
+          left off by itself. Only when the parked session wrote
+          .session-state/CONTINUE.md after its park ask (during the plan 074
+          crossover the old carriers - resume-next, an active-plan pointer plus a
+          closesess-ran stamp or plan edit by that session - still count);
+          otherwise it stops at /clear and logs why. Typed once the cleared
+          session's input box is idle (startup hooks done). Off: the owner types
+          /next-task.
         '';
       };
       skipInView = mkOption {
@@ -1728,7 +1733,7 @@ in
               # must be a `git add`, and its argument list must reference the
               # .session-state dir as a path token (terminated by / whitespace $).
               if printf '%s' "$cmd" | ${pkgs.gnugrep}/bin/grep -qE 'git[[:space:]]+${gitGlobalOpts}add\b[^;&|]*(^|[[:space:]/])\.session-state(/|$|[[:space:]])'; then
-                gr_block "gitSafety.blockAddSessionState" "🚫 gitSafety: refusing to stage '.session-state/'. WHY: it holds per-worktree session runtime state (active-plan, HANDOFF.md) that must never be committed — it is gitignored machine-wide (memory keep-core-trim-ceremony-userplans / plan 057). TO PROCEED NOW: stage only the intended paths (e.g. git add user-plans/<plan>.md); if you truly must track a file here, relaunch claude with CLAUDE_HOOKS_BYPASS=1. TO AVOID IN FUTURE: never add .session-state — it is per-worktree, not shared. See docs/claude-code-session-guardrails.md."
+                gr_block "gitSafety.blockAddSessionState" "🚫 gitSafety: refusing to stage '.session-state/'. WHY: it holds per-worktree session runtime state (CONTINUE.md, parked flags) that must never be committed — it is gitignored machine-wide (memory keep-core-trim-ceremony-userplans / plan 057). TO PROCEED NOW: stage only the intended paths (e.g. git add user-plans/<plan>.md); if you truly must track a file here, relaunch claude with CLAUDE_HOOKS_BYPASS=1. TO AVOID IN FUTURE: never add .session-state — it is per-worktree, not shared. See docs/claude-code-session-guardrails.md."
               fi
               exit 0
             '';

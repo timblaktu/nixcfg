@@ -3,7 +3,7 @@
 # Fires after Edit|MultiEdit|Write on */user-plans/*.md when the edit adds a
 # net-new TASK:COMPLETE on a progress-table row (line starting with `|`) or a
 # `###` task heading. Emits PostToolUse additionalContext asking the model to
-# refresh HANDOFF.md and note lessons while the context is fresh. Prose that
+# update CONTINUE.md and note lessons while the context is fresh. Prose that
 # merely mentions the token does not fire.
 #
 # Line-context rule: an Edit's new_string may start mid-line, so only its FIRST
@@ -63,5 +63,5 @@ EOF
 
 [ "$new_n" -gt "$old_n" ] || exit 0
 
-jq -n '{hookSpecificOutput:{hookEventName:"PostToolUse",additionalContext:"Milestone: a plan task was just completed. Refresh .session-state/HANDOFF.md and note lessons now (/closesess)."}}'
+jq -n '{hookSpecificOutput:{hookEventName:"PostToolUse",additionalContext:"Milestone: a plan task was just completed. Update .session-state/CONTINUE.md (Now/Next) and note lessons now (/closesess)."}}'
 exit 0

@@ -33,8 +33,8 @@ The six authoring rules every task must satisfy:
 
 - `$ARGUMENTS` may name a plan file (path or number, e.g. `027` or a full path).
 - `--audit` — report-only mode: produce the readiness report and STOP. Make no edits.
-- If no plan is given, resolve the target like `/next-task` does: read `.session-state/active-plan`
-  (its one line is the plan path, possibly relative to the worktree root); if absent, list
+- If no plan is given, resolve the target like `/next-task` does: run `claude-closeout continue plan`
+  (it prints the plan named by the `- Plan:` line of `.session-state/CONTINUE.md`); if it prints none, list
   active plans via `fd -t f -e md . user-plans/ --max-depth 1` and ASK which one.
 
 ## Procedure

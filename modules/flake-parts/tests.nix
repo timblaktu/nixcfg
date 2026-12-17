@@ -136,7 +136,8 @@ in
           let
             hook = pkgs.writeShellScript "autopark-hook-under-test"
               (''
-                export PATH=${lib.makeBinPath [ pkgs.jq pkgs.coreutils pkgs.util-linux pkgs.gnused pkgs.gnugrep ]}:$PATH
+                export PATH=${lib.makeBinPath [ pkgs.jq pkgs.coreutils pkgs.util-linux pkgs.gnused pkgs.gnugrep pkgs.gawk ]}:$PATH
+                export CONTINUE_LIB=${../programs/claude-code/_hm/continue-lib.sh}
               '' + builtins.readFile ../programs/claude-code/_hm/autopark-hook.sh);
           in
           pkgs.runCommand "autopark-hook"

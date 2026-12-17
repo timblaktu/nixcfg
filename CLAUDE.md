@@ -1,11 +1,5 @@
 # 🔄 SESSION WORKFLOW PROTOCOL
 
-## Starting a New Session
-When user says **"resume"**, **"continue"**, or **"next task"**:
-1. Check `user-plans/` for any plans with PENDING tasks
-2. Find the first PENDING task (or continue IN_PROGRESS task)
-3. State the task scope concisely and ask for confirmation before proceeding
-
 ## Task Execution Pattern (5 Steps)
 Every task follows this pattern - adapt depth based on complexity:
 
@@ -35,9 +29,6 @@ Every task follows this pattern - adapt depth based on complexity:
 - For HM changes: `home-manager switch --flake '.#TARGET' --dry-run`
 - Verify expected behavior
 - **Only mark COMPLETE after validation passes**
-
-## End of Session (MANDATORY - NO EXCEPTIONS)
-Write `.session-state/active-plan` (plan file path) and `.session-state/HANDOFF.md` (self-contained: what was done, what's next, blockers). Per-worktree file channel - concurrent sessions cannot clobber it. Print "Handoff written: ..." to confirm. NEVER end a session without doing this.
 
 ---
 
@@ -136,4 +127,4 @@ Dendritic module pattern: `modules/programs/` (22+ features), `modules/hosts/` (
 WSL: NixOS-WSL (`settings/wsl/`) = full NixOS distro; HM-on-any-WSL (`settings/wsl-home/`) = portable.
 Image layers: `wsl-enterprise -> wsl-dev-team -> nixos-wsl-dev-team (host) -> personal (host)`.
 
-Plans live in `user-plans/` (completed in `user-plans/archive/`). Check for `TASK:PENDING` to find next work.
+Plans live in `user-plans/` (completed in `user-plans/archive/`).

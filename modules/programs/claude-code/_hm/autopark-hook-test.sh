@@ -100,7 +100,7 @@ out1="$(stop step)"
 out2="$(stop more)"
 out3="$(stop "$P")"
 pj="$root/.session-state/parked"
-if printf '%s' "$out3" | grep -qF 'has not saved a resume target' && [ ! -f "$pj" ]; then
+if printf '%s' "$out3" | grep -qF 'has not written .session-state/CONTINUE.md since the park ask' && [ ! -f "$pj" ]; then
   pass 'PARKED without a close-out -> blocked once, not parked'
 else fail "PARKED without a close-out -> blocked once ($out3)"; fi
 out4="$(stop "$P")"
@@ -259,6 +259,46 @@ setup stalepark
 touch -d '-25 hours' "$root/.session-state/parked"
 startev
 if [ ! -f "$root/.session-state/resume-pending" ] && [ ! -f "$root/.session-state/parked" ]; then pass 'parked older than 24 h -> removed, no resume-pending'; else fail 'parked older than 24 h -> removed, no resume-pending'; fi
+
+# 20. CONTINUE.md evidence (plan 074 S7): the close-out stamp of THIS session
+#     at or after the ask counts; another session's, an older one, or a
+#     hook-only stamp does not. Old carriers still count via shim S-EV (logged).
+compat="$XDG_RUNTIME_DIR/claude-continuity-compat.log"
+# stamp SID EPOCH [BY]: a CONTINUE.md with that line-1 stamp.
+stamp() {
+  if [ -n "${3:-}" ]; then printf '<!-- continue v1 written= sid= by=%s -->\n' "$3"
+  else printf '<!-- continue v1 written=x epoch=%s sid=%s head=h branch=main transcript=/t/x.jsonl -->\n' "$2" "$1"; fi >"$root/.session-state/CONTINUE.md"
+  printf '# CONTINUE - x\n\n## Now\nn\n\n## Next\ngo on\n' >>"$root/.session-state/CONTINUE.md"
+}
+nocarrier() { rm -f "$root/.session-state/closesess-ran" "$root/.session-state/resume-next" "$root/.session-state/active-plan"; }
+grep -qF " S-EV $work/resumenext resumenext" "$compat" 2>/dev/null \
+  && pass 'old carrier (resume-next) accepted via S-EV, logged' || fail 'old carrier (resume-next) accepted via S-EV, logged'
+export AUTOPARK_AUTOCLEAR_RESUME=1
+for c in "contok:self:0" "contold:self:-120" "contother:other:0" "conthook:self:0:hook"; do
+  IFS=: read -r n who off by <<EOF
+$c
+EOF
+  setup "$n"; nocarrier
+  { u 'work'; a "$P" 150000; } >"$tp"
+  askref
+  w="$sid"; [ "$who" = self ] || w=someone-else
+  stamp "$w" $(( $(date +%s) + off )) "$by"
+  job
+  if [ "$n" = contok ]; then
+    if resumed && ! grep -qF " S-EV $root " "$compat" 2>/dev/null; then pass 'CONTINUE.md by this session after the ask -> /next-task, no S-EV'; else fail "CONTINUE.md by this session -> /next-task ($(tr '\n' '|' <"$keys"))"; fi
+  else
+    if logged 'SKIP no close-out' && [ ! -s "$keys" ]; then pass "CONTINUE.md $n -> nothing typed"; else fail "CONTINUE.md $n -> nothing typed"; fi
+  fi
+done
+export AUTOPARK_AUTOCLEAR_RESUME=0
+# Stop path: PARKED with CONTINUE.md written after the ask parks at once.
+sid=asks3 root="$work/asks3" tp="$work/asks3/transcript.jsonl"
+mkdir -p "$root/.session-state"
+{ u 'work'; a 'step' 160000; } >"$tp"
+stop step >/dev/null
+stamp "$sid" $(( $(date +%s) + 5 ))
+out="$(stop "$P")"
+if [ -z "$out" ] && [ -f "$root/.session-state/parked" ]; then pass 'PARKED with CONTINUE.md after the ask -> parks at once'; else fail "PARKED with CONTINUE.md -> parks at once ($out)"; fi
 
 # 19. No job leaves its lock behind, whatever it skipped on.
 left="$(ls -d "$flags"/*.clearing 2>/dev/null | tr '\n' ' ')"

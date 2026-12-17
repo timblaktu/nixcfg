@@ -92,8 +92,8 @@ let
   # (frontierPromptBody) with interactive framing: $ARGUMENTS plan-file handling and the PLAN
   # SELECTION precedence. The policy body below the PLAN SELECTION block is identical to Mode B's.
   nextTaskMd = ''
-    Read the plan file specified below (or, if not specified, resolve it via the PLAN SELECTION
-    precedence: the .session-state/active-plan pointer, else ask the user),
+    First follow .session-state/CONTINUE.md (CONTINUE below). Then read the plan file specified
+    below (or, if not specified, the plan CONTINUE.md names; see PLAN SELECTION),
     then find and execute the ACTIONABLE FRONTIER of tasks in the Progress Tracking table using
     the policy below. Independent tasks run concurrently; only genuinely dependent tasks are
     serialized. Document findings in each task's section, update each task's status with today's
@@ -102,7 +102,7 @@ let
     Plan file: $ARGUMENTS
 
     HOW TO READ THE PLAN (token budget, plan 072 T14): do NOT Read the whole plan file. Run
-    `claude-closeout plan-head [PLAN]` (no argument = the active-plan pointer). It prints the
+    `claude-closeout plan-head [PLAN]` (no argument = the plan CONTINUE.md names). It prints the
     preamble, the ACTIVE FOCUS banner (newest part), the progress-table rows, constraint/rollout/
     frontier sections and the full block of every NOT-COMPLETE task, then an OUTLINE with the line
     range of every heading. Work from that. When you need anything else (an elided banner tail, a
@@ -114,31 +114,29 @@ let
     DoD + remaining (<= 6 KB); history goes to <plan>-archive.md (`claude-closeout archive`).
     A PreToolUse hook WARNs when an edit makes the shape worse.
 
-    RESUME-NEXT (check this BEFORE anything else, including plan selection):
-    If "$CLAUDE_PROJECT_DIR/.session-state/resume-next" exists and is non-empty, it is the work
-    this session was doing when it parked or closed out (often owner-requested side work that
-    is not a plan task). It takes precedence over the plan frontier for this invocation:
-    1. Read it, then rename it to ".session-state/resume-next.done" (overwrite) so it is
-       followed exactly once.
-    2. Resume that work FIRST, as the owner's in-flight request (same rules as any task:
-       Present/STOP before anything outward-facing or destructive it did not already approve).
-    3. Only when it is finished or blocked on the owner, continue with the plan below. Report
-       it in the summary as "RESUME-NEXT" with its outcome.
-    A plan file passed as an argument does not skip this step.
+    CONTINUE (check this BEFORE anything else, including plan selection):
+    "$CLAUDE_PROJECT_DIR/.session-state/CONTINUE.md" is the ONE note of what this worktree was
+    doing when its last session closed out or parked (the SessionStart hook usually injected it
+    already; run `claude-closeout continue show` when it is not in your context). Its "## Next"
+    is the work to resume FIRST, whether or not it is a plan task (often owner-requested side
+    work): same rules as any task (Present/STOP before anything outward-facing or destructive it
+    did not already approve). Its "## Open threads" and "## Decisions + why" are binding context.
+    Heed its header flags: STALE or BRANCH CHANGED means confirm with the owner before acting.
+    Only when that work is finished or blocked on the owner, continue with the plan below.
+    Report it in the summary as "CONTINUE" with its outcome. A plan file passed as an argument
+    does not skip this step.
+    Crossover (shim S-RN, removed in plan 074 S9): if "$CLAUDE_PROJECT_DIR/.session-state/resume-next"
+    exists, is non-empty and is NEWER than CONTINUE.md (or there is no CONTINUE.md), an older
+    session wrote it instead: read it, rename it to ".session-state/resume-next.done" (overwrite),
+    resume it first the same way, and report it as "RESUME-NEXT".
 
     PLAN SELECTION (when no plan file argument is provided):
-    FIRST, the explicit per-worktree pointer (highest precedence):
-    - If "$CLAUDE_PROJECT_DIR/.session-state/active-plan" exists and is non-empty, read the
-      first line: it names the active plan file path. Resolve it the same way the
-      SessionStart resume hook does: if the path is absolute (starts with "/") use it
-      as-is; otherwise resolve it relative to the worktree root "$CLAUDE_PROJECT_DIR".
-      If the resolved file exists, use that plan.
-      (This is the "pull" half of plan 044's dual-channel resume: it works even when
-      the SessionStart hook's context injection silently fails. The pointer wins
-      because it was set deliberately for this worktree.)
-
-    OTHERWISE (no pointer, or it resolves to a missing file): ask the user which plan to
-    work on.
+    Use the plan `claude-closeout continue plan` prints: the "- Plan:" line in CONTINUE.md's
+    "## Where" (during the crossover it falls back to the old .session-state/active-plan
+    pointer). This is the "pull" half of the dual-channel resume: it works even when the
+    SessionStart hook's context injection silently fails.
+    If it prints nothing: when CONTINUE.md's Next is not plan work, do that and stop; otherwise
+    ask the user which plan to work on.
 
     ${frontierPromptBody}
   '';
@@ -321,14 +319,7 @@ let
       # whole-plan burndown (= --all --on-failure stop, opt-in asserted).
       BURNDOWN_ALIAS=false
 
-      # 044-substrate integration (plan-045 T4). On any stop AFTER the opt-in gate passes,
-      # an EXIT trap writes $BURNDOWN_PROJECT_DIR/.session-state/HANDOFF.md so a fresh session's 044
-      # SessionStart hook (and a human) can rehydrate. HANDOFF_ARMED gates the trap so pre-gate
-      # exits (bad args, plan-not-found, gate refusal, --dry-run) leave no breadcrumb. REASON
-      # and STATUS are captured by print_exit_summary / save_state at each stop.
-      HANDOFF_ARMED=false
-      HANDOFF_REASON=""
-      HANDOFF_STATUS=""
+      # Worktree root, used for the arg-free plan fallback (CONTINUE.md "- Plan:").
       BURNDOWN_PROJECT_DIR=""
 
       # Event-journal context (plan-045 T6): run_task sets these at its top so the event
@@ -343,7 +334,7 @@ let
 
       # Count of tasks that actually reached COMPLETE (return 0), as distinct from
       # task_counter (loop iterations attempted). A blocking failure increments the
-      # iteration counter but NOT this, so the exit summary / HANDOFF report "completed"
+      # iteration counter but NOT this, so the exit summary reports "completed"
       # honestly instead of mislabeling a failed attempt as a completion. (plan-045 polish)
       COMPLETED_COUNT=0
 
@@ -357,8 +348,8 @@ let
 
       Arguments:
         [plan-file]       Path to markdown file with Progress Tracking table.
-                          Optional: if omitted, falls back to the per-worktree
-                          .session-state/active-plan pointer (plan-045 T4, mirrors /next-task).
+                          Optional: if omitted, uses the plan named by the per-worktree
+                          .session-state/CONTINUE.md ("- Plan:" under "## Where", as /next-task).
 
       Execution model (layer-based, plan 059):
         Each iteration launches ONE orchestrating ${claudeWrapper} -p over the whole independent
@@ -428,7 +419,6 @@ let
                         the orchestrator report + plan TASK edits, not here. Delimited per run by a
                         "run_start" marker. Inspect with jq.
         Run state:      ${taskCfg.stateFile}  (latest status snapshot, key=value)
-        Handoff:        .session-state/HANDOFF.md  (rehydration breadcrumb on every post-gate stop)
         To resume a partial burndown: just re-run the same command - an IN_PROGRESS task is
         re-attempted first (the agent's status-transition discipline makes tasks idempotent).
 
@@ -506,26 +496,17 @@ let
           exit 1
       fi
 
-      # Resolve the worktree root the same way the 044 resume hook does, so the active-plan
-      # pointer and HANDOFF.md we read/write live exactly where a fresh session's SessionStart
-      # hook looks: "''${CLAUDE_PROJECT_DIR:-<git toplevel>}/.session-state/". (plan-045 T4)
+      # Resolve the worktree root the same way the resume hook does, so the plan fallback reads
+      # the same "''${CLAUDE_PROJECT_DIR:-<git toplevel>}/.session-state/" a fresh session does.
       BURNDOWN_PROJECT_DIR="''${CLAUDE_PROJECT_DIR:-$(${pkgs.git}/bin/git rev-parse --show-toplevel 2>/dev/null || pwd)}"
 
-      # (plan-045 T4a) No explicit <plan-file> arg: fall back to the per-worktree
-      # .session-state/active-plan pointer, mirroring nextTaskMd / the resume hook's precedence
-      # (first line; absolute path used as-is, else resolved relative to the worktree root).
-      # This is the "pull" half of 044's dual-channel resume applied to the unattended driver.
+      # No explicit <plan-file> arg: use the plan CONTINUE.md names ("- Plan:" in "## Where"),
+      # via the same continue_plan_path parser every other reader uses (it falls back to the
+      # old .session-state/active-plan pointer during the crossover, shim S-AP).
       if [[ -z "$PLAN_FILE" ]]; then
-          active_plan_file="$BURNDOWN_PROJECT_DIR/.session-state/active-plan"
-          if [[ -f "$active_plan_file" ]]; then
-              plan_rel="$(head -n1 "$active_plan_file" 2>/dev/null | tr -d '[:space:]')"
-              if [[ -n "$plan_rel" ]]; then
-                  case "$plan_rel" in
-                      /*) PLAN_FILE="$plan_rel" ;;
-                      *)  PLAN_FILE="$BURNDOWN_PROJECT_DIR/$plan_rel" ;;
-                  esac
-                  echo -e "''${BLUE}No plan file given; using .session-state/active-plan -> $PLAN_FILE''${NC}"
-              fi
+          PLAN_FILE="$(PATH=${pkgs.gawk}/bin:${pkgs.coreutils}/bin:$PATH ${pkgs.bash}/bin/bash -c '. "$1" && continue_plan_path "$2"' _ ${./continue-lib.sh} "$BURNDOWN_PROJECT_DIR" 2>/dev/null || true)"
+          if [[ -n "$PLAN_FILE" ]]; then
+              echo -e "''${BLUE}No plan file given; using the plan .session-state/CONTINUE.md names -> $PLAN_FILE''${NC}"
           fi
       fi
 
@@ -533,7 +514,7 @@ let
       if [[ -z "$PLAN_FILE" ]]; then
           echo -e "''${RED}Error: Plan file required''${NC}"
           echo "Usage: run-tasks <plan-file> [options]"
-          echo "  (or set .session-state/active-plan to a plan path for arg-free runs)"
+          echo "  (or name the plan in .session-state/CONTINUE.md, '- Plan:' under '## Where', for arg-free runs)"
           echo "Use -h for help"
           exit 1
       fi
@@ -685,7 +666,6 @@ let
       save_state() {
           local tasks_run=$1
           local status=$2
-          HANDOFF_STATUS="$status"  # captured for the T4 EXIT-trap HANDOFF.md write
           local actionable_now=$(actionable_count)
           local ip_now=$(in_progress_count)
           local pending_now=$(pending_count)
@@ -721,7 +701,6 @@ let
       print_exit_summary() {
           local reason=$1
           local tasks_run=$2
-          HANDOFF_REASON="$reason"  # captured for the T4 EXIT-trap HANDOFF.md write
           local runtime=$(($(date +%s) - START_TIME))
           local runtime_fmt=$(format_runtime $runtime)
           local ip=$(in_progress_count)
@@ -737,69 +716,6 @@ let
           echo -e "  Logs:      ''${LOG_DIR}/"
           echo -e "  Events:    ''${EVENTS_LOG}"
           echo -e "''${CYAN}===============================================''${NC}"
-      }
-
-      # --- 044 substrate integration (plan-045 T4) --------------------------------------
-      # Point the per-worktree .session-state/active-plan at this run's plan, so a fresh session's
-      # 044 SessionStart hook (Source B) and /next-task resolve the same plan with zero paste.
-      # Idempotent; written once at run start after the opt-in gate passes (so we never point
-      # at a plan we refused to run). Path stored relative to the worktree root when it lives
-      # under it (the hook resolves relative paths against the worktree root), else absolute.
-      write_active_plan() {
-          local proj="$BURNDOWN_PROJECT_DIR"
-          [[ -n "$proj" ]] || return 0
-          ${pkgs.coreutils}/bin/mkdir -p "$proj/.session-state" 2>/dev/null || return 0
-          local rel="$PLAN_FILE_ABS"
-          case "$PLAN_FILE_ABS" in
-              "$proj"/*) rel="''${PLAN_FILE_ABS#"$proj"/}" ;;
-          esac
-          printf '%s\n' "$rel" > "$proj/.session-state/active-plan" 2>/dev/null || return 0
-      }
-
-      # Write/refresh $BURNDOWN_PROJECT_DIR/.session-state/HANDOFF.md on ANY post-gate stop (blocking
-      # failure, safety-limit, all-done, interrupt, normal completion). The 044 resume hook
-      # surfaces this verbatim (Source A) so a fresh session - and a human - rehydrate why the
-      # run stopped and what to do next. Installed as an EXIT trap (armed only after the gate)
-      # so every exit path is covered, including unanticipated `set -e` aborts. Best-effort:
-      # never fails the run if the write is impossible.
-      write_handoff() {
-          [[ "$HANDOFF_ARMED" == true ]] || return 0
-          local proj="$BURNDOWN_PROJECT_DIR"
-          [[ -n "$proj" ]] || return 0
-          ${pkgs.coreutils}/bin/mkdir -p "$proj/.session-state" 2>/dev/null || return 0
-
-          local next_task next_status branch now ip
-          next_task="$(get_next_task_name 2>/dev/null || echo unknown)"
-          ip="$(in_progress_count)"
-          if [[ "$ip" != "0" ]]; then next_status="IN_PROGRESS"; else next_status="PENDING"; fi
-          branch="$(get_current_branch)"
-          now="$(date '+%Y-%m-%d %H:%M:%S %Z')"
-
-          ${pkgs.coreutils}/bin/cat > "$proj/.session-state/HANDOFF.md" << EOF
-      # Unattended burndown handoff (run-tasks-${accountName})
-
-      _Written $now by the burndown driver on stop. The plan file is the source of truth for
-      task status; this is the rehydration breadcrumb the 044 SessionStart hook surfaces._
-
-      - **Worktree branch:** ''${branch:-<unknown>}
-      - **Plan:** $PLAN_FILE_ABS
-      - **Active task (resume here):** $next_task (TASK:$next_status)
-      - **Why the run stopped:** ''${HANDOFF_REASON:-<unspecified>} (status: ''${HANDOFF_STATUS:-<unspecified>})
-      - **Tasks completed this run:** ''${COMPLETED_COUNT:-0} (of ''${task_counter:-0} iterations attempted)
-      - **Logs:** $LOG_DIR/
-      - **State file:** $STATE_FILE
-
-      ## Next concrete step
-
-      Resume the burndown by re-running the driver (the IN_PROGRESS task, if any, is re-attempted first):
-
-          run-tasks-${accountName} $PLAN_FILE_ABS --all
-
-      If the stop was a BLOCKING-FAILURE, inspect the latest log under $LOG_DIR/ and resolve the
-      hard error before re-running; the failing task was left TASK:IN_PROGRESS on purpose so a
-      resume re-attempts it. If it was ENVIRONMENT_NOT_CAPABLE or USER_INPUT_REQUIRED, handle it
-      interactively with /next-task instead.
-      EOF
       }
 
       # --- Unattended Burndown opt-in gate + branch isolation (plan-045 T3) -------------
@@ -1178,7 +1094,7 @@ let
           # to no-op. A fresh `claude -p` fires SessionStart with source=startup
           # (empirically verified 2026-06-21), which the hook's matcher
           # (startup|resume|clear|compact) matches; without this signal it would re-inject
-          # the active-plan task block on top of the task prompt below (double-drive).
+          # CONTINUE.md on top of the task prompt below (double-drive).
           # The env var propagates through the wrapper to the hook subprocess (verified).
           {
               json_output=$(CLAUDE_BURNDOWN=1 $CLAUDE_CMD -p $model_flag --output-format json --permission-mode bypassPermissions "$task_prompt" 2>"''${log_base}.stderr")
@@ -1256,8 +1172,8 @@ let
           # (build/test regression, crash, missing non-dependency prerequisite); it leaves that task
           # TASK:IN_PROGRESS and starts no further tasks, while the independents it already finished stay
           # committed. Map it to return 9 so the main-loop case applies the failure policy: --on-failure
-          # stop (default) halts the whole run leaving the task IN_PROGRESS and the EXIT trap writes
-          # HANDOFF.md; --on-failure skip advances. Checked before the other sentinels so a real failure is
+          # stop (default) halts the whole run leaving the task IN_PROGRESS;
+          # --on-failure skip advances. Checked before the other sentinels so a real failure is
           # never masked by a co-emitted line.
           if echo "$json_result" | ${pkgs.ripgrep}/bin/rg -q '^BLOCKING_FAILURE'; then
               local failed_task
@@ -1500,15 +1416,7 @@ let
       # committed (a refused/aborted pre-flight leaves no empty dir). (plan-045 polish)
       mkdir -p "$LOG_DIR"
 
-      # 044 substrate integration (plan-045 T4). Now that the gate has passed and we are
-      # committed to a real run: (c) point .session-state/active-plan at this plan for the run's
-      # duration, and (b) arm the HANDOFF.md EXIT trap so ANY subsequent stop leaves a
-      # rehydration breadcrumb. Both are deliberately AFTER the gate so a refused/aborted
-      # pre-flight never writes substrate files.
-      write_active_plan
-      HANDOFF_ARMED=true
-      trap 'write_handoff' EXIT
-      task_counter=0  # referenced by write_handoff (and the INT trap) before the main loop sets it
+      task_counter=0  # referenced by the INT trap before the main loop sets it
 
       # Open the event journal for this run (plan-045 T6): a run_start marker delimits this
       # run from prior ones in the durable, append-only events.jsonl and records the starting
@@ -1517,7 +1425,7 @@ let
       EVENT_COMPLETE_BEFORE="$(complete_count)"  # so the run_start marker records completed=0 (plan 059 T4)
       append_event "run_start" "-" "0"
 
-      # Trap Ctrl+C (the EXIT trap above also fires on this path's `exit 130`, writing HANDOFF.md)
+      # Trap Ctrl+C
       trap 'print_exit_summary "Interrupted by user (Ctrl+C)" "$task_counter"; save_state "$task_counter" "interrupted"; exit 130' INT
 
       # Main loop (task_counter initialized above, before the traps that reference it)
@@ -1679,8 +1587,6 @@ let
                   else
                       # Default policy: STOP THE WHOLE RUN. Leave the task as the agent left it
                       # (typically TASK:IN_PROGRESS) so a resume re-attempts it; do NOT advance.
-                      # The EXIT trap (plan-045 T4) writes .session-state/HANDOFF.md with this stop's
-                      # reason/status as the run unwinds, so a fresh session rehydrates the failure.
                       echo -e "''${RED}✗ Blocking failure - stopping run (--on-failure stop). Task left IN_PROGRESS.''${NC}"
                       print_exit_summary "Blocking failure (stopped; task left IN_PROGRESS)" "$task_counter"
                       save_state "$task_counter" "blocking_failure"
