@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Handler for tmuxpane: URLs (tmuxpane:<handle>, or legacy tmuxpane:<session>/w<window-id>/p<pane-id>).
   Validates the URL, asks WSL to switch the tmux client to that pane, then

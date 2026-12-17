@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Focus the Edge tab whose title matches -Match and jump it to #<Anchor> (adds ?r=<now> so a
   tab opened before the last re-render reloads). Opens -Url#Anchor if no tab matches.
