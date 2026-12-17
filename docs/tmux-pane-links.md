@@ -42,7 +42,7 @@ The naming convention is enforced in one place. Every interactive Claude Code se
 1. a pane whose `@handle` equals the handle
 2. else a pane whose current directory is that worktree or inside it (covers plain shells, and sessions started before the wrapper stamped names)
 
-If several panes match, the one in the most recently active window wins. If none match, the click fails and the log says `no pane named <handle>`.
+If several panes match, the one in the most recently active window wins. If none match but the worktree exists (`~/src/<handle>`, or `$TMUXPANE_SRC_ROOT/<handle>`), the click opens a new tmux window there, named after the handle and stamped with it, so every link does something visible and the next click finds that window by name. Only when the worktree does not exist either does the click fail, and the log says `no pane named <handle> and no worktree at ...`.
 
 ## Contract for a page that wants these links
 
@@ -73,7 +73,7 @@ To remove the Windows half: `tmux-pane-links-register --unregister`. To turn the
 | Symptom | Look at |
 |---|---|
 | Click does nothing | `%LOCALAPPDATA%\tmuxpane\log\launch.log` (did Edge start the launcher? `ps1 rc=`) |
-| Launcher ran, no switch | `%LOCALAPPDATA%\tmuxpane\log\tmuxpane.log` (`REJECT`, `rc=3` no pane with that name, `ERROR ...`); check `tmux list-panes -a -F '#{pane_id} #{@handle} #{pane_current_path}'` |
+| Launcher ran, no switch | `%LOCALAPPDATA%\tmuxpane\log\tmuxpane.log` (`REJECT`, `rc=3` no pane with that name and no worktree to open one in, `ERROR ...`); check `tmux list-panes -a -F '#{pane_id} #{@handle} #{pane_current_path}'` |
 | `prefix` + `g` does nothing | `$XDG_RUNTIME_DIR/pane-backlink.log` |
 | Prompt every click | The "Always allow" box was not ticked (per Edge profile) |
 

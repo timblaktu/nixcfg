@@ -129,6 +129,25 @@ in
         # Run all tests with: nix flake check
         # Run a specific test: nix build .#checks.x86_64-linux.regression-test
 
+        # Auto-park hook (programs.claude-code.autoPark): fixture transcripts + a
+        # fake tmux. A session whose turn went on after its PARKED reply must be
+        # skipped by the auto-clear job with nothing typed; a normal park is cleared.
+        autopark-hook =
+          let
+            hook = pkgs.writeShellScript "autopark-hook-under-test"
+              (''
+                export PATH=${lib.makeBinPath [ pkgs.jq pkgs.coreutils pkgs.util-linux pkgs.gnused pkgs.gnugrep ]}:$PATH
+              '' + builtins.readFile ../programs/claude-code/_hm/autopark-hook.sh);
+          in
+          pkgs.runCommand "autopark-hook"
+            {
+              meta = { description = "Auto-park hook: busy-session guard and parked JSON fixtures"; timeout = 60; };
+              nativeBuildInputs = [ pkgs.bash pkgs.jq pkgs.coreutils pkgs.gnugrep ];
+            } ''
+            bash ${../programs/claude-code/_hm/autopark-hook-test.sh} ${hook}
+            touch $out
+          '';
+
         # === DOC MODULE-COUNT SSOT GUARD (Plan 069 T1) ===
         # The exported-module counts are asserted in several prose docs. Those
         # numbers drift silently when a module is added/removed and a doc isn't
@@ -555,6 +574,88 @@ in
           echo "ok: (d) re-run is idempotent"
 
           echo "✅ all claude-code memory-share cases passed"
+          touch $out
+        '';
+
+        # === OPEN SENT FILES LOCALLY (open-local.sh) ===
+        # The PostToolUse(SendUserFile) hook that opens each sent viewable file
+        # on this machine. A stub opener (CLAUDE_OPEN_LOCAL_CMD) records calls.
+        claude-code-open-local = pkgs.runCommand "claude-code-open-local"
+          {
+            meta = {
+              description = "PostToolUse SendUserFile hook opens sent files locally";
+              maintainers = [ ];
+              timeout = 60;
+            };
+            src = ../programs/claude-code/_hm/open-local.sh;
+            nativeBuildInputs = [ pkgs.jq pkgs.coreutils ];
+          } ''
+          fail() { echo "FAIL: $1"; exit 1; }
+          t=$(mktemp -d)
+          mkdir -p "$t/proj"
+          printf '# doc\n' > "$t/proj/doc.md"
+          printf 'x\n' > "$t/proj/mod.nix"
+          log="$t/calls.log"
+          cat > "$t/stub" <<EOF
+          #!${pkgs.runtimeShell}
+          printf '%s\n' "\$1" >> "$log"
+          echo "FOCUSED tab=[\$(basename "\$1")]"
+          EOF
+          chmod +x "$t/stub"
+          hook() { # $1 = files JSON array, $2 = display
+            jq -nc --argjson f "$1" --arg d "$2" --arg cwd "$t/proj" \
+              '{hook_event_name:"PostToolUse", tool_name:"SendUserFile", cwd:$cwd,
+                tool_input:{files:$f, status:"normal", display:$d}}' \
+              | bash "$src" hook
+          }
+          export CLAUDE_OPEN_LOCAL_CMD="$t/stub"
+          unset CLAUDE_BURNDOWN CLAUDE_OPEN_LOCAL
+
+          # (a) viewable file -> opened, result reported to the session
+          res=$(hook "[\"$t/proj/doc.md\"]" render)
+          [ "$(cat "$log")" = "$t/proj/doc.md" ] || fail "a: stub not called with the doc"
+          printf '%s' "$res" | jq -e '.hookSpecificOutput.additionalContext | test("FOCUSED tab=\\[doc.md\\]")' >/dev/null \
+            || fail "a: result not in additionalContext: $res"
+          echo "ok: (a) viewable doc opened and reported"
+
+          # (b) relative path resolved against the hook cwd
+          : > "$log"; hook '["doc.md"]' "" >/dev/null
+          [ "$(cat "$log")" = "$t/proj/doc.md" ] || fail "b: relative path not resolved"
+          echo "ok: (b) relative path resolved"
+
+          # (c) display=attach, non-viewable type, missing file -> nothing
+          : > "$log"
+          res=$(hook "[\"$t/proj/doc.md\"]" attach); [ -z "$res" ] || fail "c: attach produced output"
+          res=$(hook "[\"$t/proj/mod.nix\"]" render); [ -z "$res" ] || fail "c: .nix produced output"
+          res=$(hook "[\"$t/proj/gone.md\"]" render); [ -z "$res" ] || fail "c: missing file produced output"
+          [ ! -s "$log" ] || fail "c: stub called: $(cat "$log")"
+          echo "ok: (c) attach / non-viewable / missing skipped"
+
+          # (d) disabled and burndown -> nothing
+          res=$(CLAUDE_OPEN_LOCAL=0 hook "[\"$t/proj/doc.md\"]" render); [ -z "$res" ] || fail "d: disabled ran"
+          res=$(CLAUDE_BURNDOWN=1 hook "[\"$t/proj/doc.md\"]" render); [ -z "$res" ] || fail "d: burndown ran"
+          [ ! -s "$log" ] || fail "d: stub called"
+          echo "ok: (d) CLAUDE_OPEN_LOCAL=0 and CLAUDE_BURNDOWN=1 skip"
+
+          # (e) slow opener -> hook returns after the wait, says still opening
+          cat > "$t/slow" <<EOF
+          #!${pkgs.runtimeShell}
+          sleep 20
+          EOF
+          chmod +x "$t/slow"
+          s=$(date +%s)
+          res=$(CLAUDE_OPEN_LOCAL_CMD="$t/slow" CLAUDE_OPEN_LOCAL_WAIT=1 hook "[\"$t/proj/doc.md\"]" render)
+          [ $(( $(date +%s) - s )) -lt 8 ] || fail "e: hook blocked on a slow opener"
+          printf '%s' "$res" | grep -q 'still opening' || fail "e: no still-opening note: $res"
+          echo "ok: (e) slow opener does not block the hook"
+
+          # (f) detect: WSL + edge-focus on PATH -> edge-focus
+          mkdir -p "$t/bin"; cp "$t/stub" "$t/bin/edge-focus"
+          got=$(env -u CLAUDE_OPEN_LOCAL_CMD WSL_DISTRO=test PATH="$t/bin:$PATH" bash "$src" detect)
+          [ "$got" = "$t/bin/edge-focus" ] || fail "f: WSL opener is '$got'"
+          echo "ok: (f) WSL picks edge-focus"
+
+          echo "✅ all claude-code open-local cases passed"
           touch $out
         '';
 

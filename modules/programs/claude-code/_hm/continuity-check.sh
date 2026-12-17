@@ -23,6 +23,9 @@
 #   5. Deploy-state claims: plan lines saying "not pushed / live / switched /
 #      rolled out" (quoted text ignored) are listed as an OK note so the
 #      /closesess status sweep verifies each; never a WARN (see the section).
+#   6. Lean plan shape (plan-archive.sh shape: long open rows, banner or open
+#      task block over budget, finished blocks inline) and HANDOFF.md over
+#      MEMCHECK_BUDGET_HANDOFF_KB: one WARN line each.
 #
 # Output: one `OK: ...` or `WARN: ...` line per finding.
 # Exit:   0 when there is no WARN, 1 otherwise. Internal errors never hang.
@@ -159,6 +162,38 @@ claim_lines="$(awk '
   }' "$plan" 2>/dev/null)"
 if [ -n "$claim_lines" ]; then
   ok "note: deploy-state claims (not pushed/live/switched) on plan lines $claim_lines; verify each against the live state"
+fi
+
+# --- 6. Lean plan shape + HANDOFF size (plan 072 T14 step 4) ---
+# One summary line each, so the resume hook's injected text stays short; the
+# per-item list is `claude-closeout shape`.
+pa="${PLAN_ARCHIVE:-$(dirname -- "$0")/plan-archive.sh}"
+if [ -r "$pa" ]; then
+  shape="$(timeout 10 bash "$pa" shape "$plan" 2>/dev/null)" || true
+  if [ -n "$shape" ]; then
+    what="$(printf '%s\n' "$shape" | awk '
+      /^SHAPE: row / { r++; if (r <= 4) ids = ids (ids ? "," : "") $3; next }
+      /^SHAPE: banner/ { b = 1; next }
+      /^SHAPE: open task block/ { o++; next }
+      /finished task blocks/ { f = $2 }
+      END {
+        s = ""
+        if (r) s = s sprintf("%d long open rows (%s%s); ", r, ids, r > 4 ? ",..." : "")
+        if (b) s = s "banner over budget; "
+        if (o) s = s sprintf("%d open task blocks over budget; ", o)
+        if (f) s = s sprintf("%s finished blocks inline; ", f)
+        sub(/; $/, "", s); print s
+      }')"
+    warn "plan shape: $what. List: claude-closeout shape; /closesess fixes it (claude-closeout archive, then one-line rows + current-state banner)."
+  fi
+fi
+ho="$proj/.session-state/HANDOFF.md"
+if [ -f "$ho" ]; then
+  ho_b="$(wc -c < "$ho" | tr -d ' ')"
+  ho_max=$(( ${MEMCHECK_BUDGET_HANDOFF_KB:-8} * 1024 ))
+  if [ "$ho_b" -gt "$ho_max" ]; then
+    warn "HANDOFF.md is $((ho_b / 1024)) KB (budget $((ho_max / 1024)) KB): keep it to what was done, ## Next, blockers, notify map; detail belongs in the plan."
+  fi
 fi
 
 [ "$warns" -eq 0 ]

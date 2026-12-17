@@ -127,14 +127,46 @@ let
       export INBOX_LIB=${./inbox-lib.sh}
     '' + builtins.readFile ./inbox-hook.sh);
 
+  # Deliver, don't point (cfg.hooks.deliverCheck): catch local docs the user
+  # was pointed at but never sent with SendUserFile.
+  deliverCheckScript = pkgs.writeShellScript "claude-deliver-check"
+    (''
+      export PATH=${makeBinPath [ pkgs.jq pkgs.coreutils pkgs.gnugrep pkgs.gnused ]}:$PATH
+    '' + builtins.readFile ./deliver-check.sh);
+
+  # Open sent files locally (cfg.hooks.openLocal): PostToolUse on SendUserFile
+  # runs the platform opener (edge-focus on WSL, open, xdg-open). Openers
+  # such as edge-focus come from the user's PATH, which is kept after ours.
+  openLocalScript = pkgs.writeShellScript "claude-open-local"
+    (''
+      export PATH=${makeBinPath [ pkgs.jq pkgs.coreutils ]}:$PATH
+    '' + builtins.readFile ./open-local.sh);
+
+  # bashSafety.blockRgReplace: is there an rg call with a bundled -r group?
+  # Scoped to rg's own arguments (see rg-replace-check.sh).
+  rgReplaceCheckScript = pkgs.writeShellScript "claude-rg-replace-check"
+    (''
+      export PATH=${makeBinPath [ pkgs.gawk pkgs.gnused ]}:$PATH
+    '' + builtins.readFile ./rg-replace-check.sh);
+
   # Plan 072 T3 - session capture (see user-plans/072-T2-design.md 3a). Same
   # pattern as resumeHookScript: bash bodies in their own files, the Nix
   # wrapper only prepends PATH and exports store paths.
   # continuity-check.sh is also a standalone command (/closesess calls it).
   continuityCheckScript = pkgs.writeShellScript "claude-continuity-check"
     (''
-      export PATH=${makeBinPath [ pkgs.git pkgs.coreutils pkgs.gawk ]}:$PATH
-    '' + builtins.readFile ./continuity-check.sh);
+      export PATH=${makeBinPath [ pkgs.git pkgs.coreutils pkgs.gawk pkgs.gnused ]}:$PATH
+    '' + planShapeEnv + builtins.readFile ./continuity-check.sh);
+  # Plan 072 T14 step 4 - lean plan shape. plan-archive.sh moves history out
+  # of a plan (`claude-closeout archive`) and reports shape violations
+  # (`claude-closeout shape`, `claude-closeout check`, the PreToolUse advisory).
+  planShapeEnv = ''
+    export PLAN_ARCHIVE=${./plan-archive.sh}
+    export PLAN_ROW_CHARS=${toString cfg.hooks.memoryCuration.startupBudget.planRowChars}
+    export PLAN_BANNER_KB=${toString cfg.hooks.memoryCuration.startupBudget.planBannerKB}
+    export PLAN_TASK_BLOCK_KB=${toString cfg.hooks.memoryCuration.startupBudget.planTaskBlockKB}
+    export MEMCHECK_BUDGET_HANDOFF_KB=${toString cfg.hooks.memoryCuration.startupBudget.handoffKB}
+  '';
   preCompactHookScript = pkgs.writeShellScript "claude-pre-compact-hook"
     (''
       export PATH=${makeBinPath [ pkgs.coreutils ]}:$PATH
@@ -166,7 +198,8 @@ let
       export CONTINUITY_CHECK=${continuityCheckScript}
       export SESSION_RUBRIC=${./session-rubric.md}
       export TRANSCRIPT_LIB=${./transcript-lib.jq}
-    '' + builtins.readFile ./closeout.sh);
+      export PLAN_HEAD=${./plan-head.sh}
+    '' + planShapeEnv + builtins.readFile ./closeout.sh);
 
   # Commands on PATH so slash commands (/closesess, /memcheck) and the user can
   # call the same engines the hooks use. Thin exec wrappers around the store
@@ -207,7 +240,13 @@ let
     export MEMCHECK_MAX_BYTES=${toString cfg.hooks.memoryCuration.indexMaxBytes}
     export MEMCHECK_MAX_LINES=${toString cfg.hooks.memoryCuration.indexMaxLines}
     export MEMCHECK_MAX_CHARS=${toString cfg.hooks.memoryCuration.maxIndexLineChars}
-  '';
+    export MEMCHECK_BUDGET_GLOBAL_KB=${toString cfg.hooks.memoryCuration.startupBudget.globalKB}
+    export MEMCHECK_BUDGET_PROJECT_KB=${toString cfg.hooks.memoryCuration.startupBudget.projectKB}
+    export MEMCHECK_BUDGET_RULES_KB=${toString cfg.hooks.memoryCuration.startupBudget.rulesKB}
+    export MEMCHECK_BUDGET_MEMORY_KB=${toString cfg.hooks.memoryCuration.startupBudget.memoryKB}
+    export MEMCHECK_BUDGET_TOTAL_KB=${toString cfg.hooks.memoryCuration.startupBudget.totalKB}
+    export MEMCHECK_STARTUP_LINE=${if cfg.hooks.memoryCuration.startupBudget.enable then "1" else "0"}
+  '' + planShapeEnv;
   memBoolEnv = b: if b then "1" else "0";
   memoryGateScript = pkgs.writeShellScript "claude-memory-gate"
     (memoryCurationEnv + ''
@@ -223,6 +262,8 @@ let
     '' + builtins.readFile ./memory-warn.sh);
   memorySessionStartScript = pkgs.writeShellScript "claude-memory-sessionstart"
     (memoryCurationEnv + builtins.readFile ./memory-sessionstart.sh);
+  tier1BudgetWarnScript = pkgs.writeShellScript "claude-tier1-budget-warn"
+    (memoryCurationEnv + builtins.readFile ./tier1-budget-warn.sh);
 
   # Auto-park (cfg.autoPark): Stop asks a large session to close out and park
   # (once); SessionStart clears the parked state. The marker goes through the one
@@ -231,9 +272,22 @@ let
     (''
       export PATH=${makeBinPath [ pkgs.jq pkgs.coreutils pkgs.util-linux pkgs.gnused pkgs.gnugrep ]}:$PATH
       export AUTOPARK_THRESHOLD=${toString cfg.autoPark.thresholdTokens}
-      export AUTOPARK_AUTOCLEAR_SECS=${toString (if cfg.autoPark.autoClear.enable then cfg.autoPark.autoClear.idleMinutes * 60 else 0)}
+      export AUTOPARK_REASK_STEP=${toString cfg.autoPark.reaskStepTokens}
+      export AUTOPARK_STOP_MARGIN=${toString cfg.autoPark.stopMarginTokens}
+      export AUTOPARK_AUTOCLEAR=${if cfg.autoPark.autoClear.enable then "1" else "0"}
+      export AUTOPARK_AUTOCLEAR_SECS=${toString cfg.autoPark.autoClear.delaySeconds}
+      export AUTOPARK_AUTOCLEAR_RESUME=${if cfg.autoPark.autoClear.resume then "1" else "0"}
+      export AUTOPARK_AUTOCLEAR_SKIP_INVIEW=${if cfg.autoPark.autoClear.skipInView then "1" else "0"}
       export AUTOPARK_TMUX_STATE=${lib.optionalString cfg.tmuxStatus.enable "${tmuxCmdState.mkHelper { }}/bin/tmux-cmd-state"}
     '' + builtins.readFile ./autopark-hook.sh);
+  # settings.json invokes the hook through this STABLE path, never the store
+  # path: a session started before a switch keeps its loaded hook entries, so a
+  # store path there would keep running the OLD hook until the process restarts.
+  # home-manager re-points the symlink on every switch, so running sessions pick
+  # up the current hook. The hook is module-global (cfg.autoPark is not per
+  # account), so one path serves every account.
+  autoparkHookRelPath = ".local/share/claude-code/hooks/claude-autopark-hook";
+  autoparkHookPath = "${config.home.homeDirectory}/${autoparkHookRelPath}";
 
   # Plan 046 T11 — RTK-Tokensave PreToolUse Bash hook (graceful pass-through).
   # RTK (`rtk hook claude`) reads the Bash tool-call JSON on stdin and emits a
@@ -664,6 +718,21 @@ in
           when interactive, BLOCK headless; honors `CLAUDE_HOOKS_BYPASS`.
         '';
       };
+      blockSharedRbind = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Block a recursive bind mount (`mount --rbind`, `mount -R`, `-o rbind`)
+          unless the same command also cuts propagation (`--make-rslave`,
+          `--make-rprivate`, `--make-slave`, `--make-private`) or runs inside
+          `unshare`. systemd makes `/` and `/sys/fs/cgroup` SHARED, so an rbind
+          copy joins the host mounts' peer groups and a later `umount -R` of the
+          copy propagates back and unmounts the HOST's submounts. A chroot built
+          with `mount --rbind /sys R/sys` + `umount -R` once removed the host's
+          /sys/fs/cgroup; systemd then failed host-wide (memory
+          wsl-system-switch-unmounted-cgroups). Honors `CLAUDE_HOOKS_BYPASS`.
+        '';
+      };
     };
 
     # Plan 056 P7 — secret-dump prevention interlocks. Mechanical enforcement of
@@ -950,6 +1019,59 @@ in
       };
     };
 
+    # Deliver, don't point (deliver-check.sh). The user may read from the
+    # phone app, where a path, file:// link or browser window shows nothing:
+    # only SendUserFile reaches them. These hooks catch a doc the session
+    # pointed at but never sent. Silent when nothing is missing.
+    deliverCheck = {
+      enable = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Enable the deliver-check hooks. A "doc" is an existing local file
+          ending .md/.html/.htm/.svg/.png/.jpg/.jpeg/.gif/.pdf named by an
+          absolute path or file:// URI (not under /nix/store); "sent" means a
+          SendUserFile call anywhere in the session listed it.
+        '';
+      };
+      beforeAsk = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          PreToolUse hook on AskUserQuestion: deny the question ONCE when it
+          refers to an unsent doc, telling the model to send it first and ask
+          again. The same question is never denied twice.
+        '';
+      };
+      atStop = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Stop hook: block the end of a turn ONCE when the final message
+          points at an unsent doc. Never blocks when stop_hook_active is set.
+        '';
+      };
+    };
+
+    # Open sent files locally (open-local.sh). SendUserFile reaches the phone;
+    # on a desktop host the same files are also opened on this machine, so the
+    # owner sees them on the PC without the model remembering a second step.
+    openLocal = {
+      enable = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          PostToolUse hook on SendUserFile: open each sent file that exists,
+          is viewable (.md/.html/.htm/.svg/.png/.jpg/.jpeg/.gif/.pdf) and was
+          not sent with display "attach", using the platform opener:
+          edge-focus on WSL, open on macOS, xdg-open on a Linux desktop
+          (DISPLAY/WAYLAND_DISPLAY), nothing elsewhere. Runtime knobs:
+          CLAUDE_OPEN_LOCAL=0 disables it, CLAUDE_OPEN_LOCAL_CMD overrides
+          the opener. Skipped under CLAUDE_BURNDOWN=1.
+        '';
+      };
+    };
+
     # Plan 072 T7 - cross-session inbox bus, mid-session. SessionStart already
     # announces unread mail (resume hook part I); these make a RUNNING session
     # notice messages that arrive later. All worktrees, no per-worktree opt-in.
@@ -1129,8 +1251,75 @@ in
         description = ''
           On session startup/resume/clear, inject one line of context when the
           current repo's `MEMORY.md` is over budget or has index lines over
-          `maxIndexLineChars`. Silent when healthy; never blocks.
+          `maxIndexLineChars`. Silent when healthy; never blocks. Also carries
+          the `startupBudget` total line when that is enabled.
         '';
+      };
+      # Plan 072 T14 - budget for the files Claude Code loads at EVERY session
+      # start (Tier 1). memcheck.sh --startup reports them; SessionStart shows
+      # the total; a PreToolUse advisory warns (never blocks) when an edit
+      # grows a Tier 1 file and leaves its group over budget.
+      startupBudget = {
+        enable = mkOption {
+          type = types.bool;
+          default = true;
+          description = ''
+            Startup-context budget: a `startupContext:` line at every session
+            start (requires `sessionStartWarn`) with the always-loaded total vs
+            budget, and a PreToolUse Edit/Write warning when an edit grows a
+            Tier 1 file (global CLAUDE.md template, project CLAUDE.md /
+            CLAUDE.local.md, `.claude/rules` files without `paths:`,
+            `MEMORY.md`) and leaves its group over budget. Warn-only.
+          '';
+        };
+        globalKB = mkOption {
+          type = types.ints.positive;
+          default = 14;
+          description = "Budget (KiB) for the global CLAUDE.md (measured on the generated file; the warning fires on its template source).";
+        };
+        projectKB = mkOption {
+          type = types.ints.positive;
+          default = 10;
+          description = "Budget (KiB) for project CLAUDE.md + .claude/CLAUDE.md + CLAUDE.local.md (per directory; the report sums cwd and its ancestors).";
+        };
+        rulesKB = mkOption {
+          type = types.ints.positive;
+          default = 4;
+          description = "Budget (KiB) for all `.claude/rules/**/*.md` files with no `paths:` frontmatter (they load at startup).";
+        };
+        memoryKB = mkOption {
+          type = types.ints.positive;
+          default = 10;
+          description = "Soft budget (KiB) for `MEMORY.md`. The hard block stays at `indexMaxBytes`.";
+        };
+        totalKB = mkOption {
+          type = types.ints.positive;
+          default = 34;
+          description = "Budget (KiB) for the sum of the four Tier 1 groups (~14.5k tokens at ~2.35 bytes/token).";
+        };
+        handoffKB = mkOption {
+          type = types.ints.positive;
+          default = 8;
+          description = "Budget (KiB) for `.session-state/HANDOFF.md` (read on demand, not at startup): reported by `--startup` and WARNed by `claude-closeout check`.";
+        };
+        # Plan 072 T14 step 4 - lean plan shape (warn-only; `claude-closeout
+        # shape` / `check` report it, the PreToolUse advisory warns when an
+        # edit of user-plans/NNN-*.md makes it worse).
+        planRowChars = mkOption {
+          type = types.ints.positive;
+          default = 400;
+          description = "Budget (characters) for one open progress-table row of a user-plan (ID, short title, type, deps, status; notes go in the task block).";
+        };
+        planBannerKB = mkOption {
+          type = types.ints.positive;
+          default = 4;
+          description = "Budget (KiB) for a plan's ACTIVE FOCUS / RESUME SCOPE banner (current state only; history goes to the plan archive).";
+        };
+        planTaskBlockKB = mkOption {
+          type = types.ints.positive;
+          default = 6;
+          description = "Budget (KiB) for one open task block of a user-plan (current state, DoD, remaining; session history goes to the plan archive).";
+        };
       };
     };
 
@@ -1210,8 +1399,12 @@ in
         with "PARKED - owner: /clear then /next-task". When that reply arrives,
         the session writes `.session-state/parked` (JSON: worktree, session_id,
         context_tokens, threshold, parked_at; fields are only ever added) and its
-        tmux pane shows the blue `parked` marker until /clear. Then /clear +
-        /next-task resume it from its handoff. Nothing is compacted and the
+        tmux pane shows the blue `parked` marker. Then /clear +
+        /next-task resume it from its handoff. Between the /clear and the
+        owner's next prompt the session stays visibly waiting:
+        `.session-state/resume-pending` (the parked JSON + cleared_at) exists,
+        the blue marker is re-set, and the powerline status line shows
+        "PARKED - type /next-task". Nothing is compacted and the
         process never exits. Every turn re-sends the whole context, so frequent
         parking is the intended behaviour: lower the threshold freely, and do not
         add logic that delays parking.
@@ -1219,32 +1412,76 @@ in
     };
     thresholdTokens = mkOption {
       type = types.ints.positive;
-      default = 200000;
+      default = 150000;
       description = ''
         Context size (input + cache read + cache creation tokens of the last
-        assistant turn) at which a session is asked to park. A fresh session
-        starts around 100k-125k.
+        assistant turn) at which a session is asked to park. Sessions often
+        start near 75k once project context and /next-task are loaded, and
+        /closesess itself uses context, so a 100k limit left room for only
+        about one turn; 150k leaves several.
+      '';
+    };
+    stopMarginTokens = mkOption {
+      type = types.ints.unsigned;
+      default = 25000;
+      description = ''
+        At the END of a turn, also ask the session to park once its context is
+        within this many tokens of `thresholdTokens`: the next prompt would
+        cross the threshold at once and leave room for nothing but /closesess
+        (a close-out was seen to add ~25k tokens).
+        Checks during a turn keep the full threshold. 0 disables the margin.
+      '';
+    };
+    reaskStepTokens = mkOption {
+      type = types.ints.positive;
+      default = 20000;
+      description = ''
+        An ignored park request repeats once the context is this many tokens
+        above its size at the previous request (not while /closesess is already
+        running). The request is also checked mid-turn (PostToolUse, and before an
+        AskUserQuestion dialog), not only at turn end. Runtime override of the
+        threshold for RUNNING sessions: write the number to
+        $XDG_RUNTIME_DIR/claude-autopark/threshold.
       '';
     };
     autoClear = {
       enable = mkOption {
         type = types.bool;
-        default = false;
+        default = true;
         description = ''
-          After a session parks, resume it without the owner: the session's own
-          Stop hook starts a detached job for its own tmux pane. After
-          `idleMinutes` the job checks that the session is still parked, the pane
-          is not in view, the transcript has not changed, the input box is empty
-          and no dialog is showing; only then it types /clear and, once the new
-          session has started, /next-task. Any failed check leaves the PARKED
-          marker for the owner. It never exits, relaunches or resumes a session.
+          Clear a session as soon as it has parked, so the owner finds a blank
+          session and only types /next-task. No hook, API or model tool can run
+          /clear (it is a keystroke command), so the session's own Stop hook starts
+          a detached job that types it into the session's own tmux pane. After
+          `delaySeconds` the job checks that the session is still parked, the
+          transcript has not changed, the input box is empty and no dialog is
+          showing (retrying for up to 20 s while the parking turn finishes); only
+          then it types /clear. Any failed check leaves the PARKED marker for the
+          owner. It never exits or relaunches a session; see `resume` for /next-task.
           Log: $XDG_RUNTIME_DIR/claude-autopark/autoclear.log.
         '';
       };
-      idleMinutes = mkOption {
-        type = types.ints.positive;
-        default = 10;
-        description = "Minutes a parked session must sit untouched before auto-clear acts.";
+      delaySeconds = mkOption {
+        type = types.ints.unsigned;
+        default = 0;
+        description = "Extra seconds to wait after parking before /clear (0 = as soon as the session is idle).";
+      };
+      resume = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Also type /next-task after /clear, so a parked session picks up its plan's
+          next task by itself. Only when the worktree's .session-state/active-plan
+          names an existing plan and .session-state/closesess-ran holds the parked
+          session's id (it wrote its handoff); otherwise it stops at /clear and logs
+          why. Typed once the cleared session's input box is idle (startup hooks
+          done). Off: the owner types /next-task.
+        '';
+      };
+      skipInView = mkOption {
+        type = types.bool;
+        default = false;
+        description = "Do not clear a pane the owner is looking at (active pane, active window, attached session).";
       };
     };
   };
@@ -1312,6 +1549,9 @@ in
   # Plan 072 T5: claude-closeout / claude-continuity-check / claude-memcheck on
   # PATH (the /closesess command depends on them; module-global like the hooks).
   config.home.packages = lib.mkIf cfg.enable sessionToolPackages;
+  config.home.file = lib.mkIf (cfg.enable && cfg.autoPark.enable) {
+    ${autoparkHookRelPath}.source = autoparkHookScript;
+  };
 
   config.programs.claude-code._internal.hooks =
     let
@@ -1678,11 +1918,35 @@ in
             # next arg) as the replacement and SILENTLY rewrites every match in the
             # output, giving corrupted search results the model then misattributes
             # (memory ripgrep-r-replace-trap; upstream anthropics/claude-code #62016).
-            # ripgrep is already recursive by default. Flag only when the command
-            # invokes rg AND carries such a bundled -r group; a lone "-r TEXT" and
-            # the explicit "--replace=" long form are legitimate and PASS.
-            if printf '%s' "$cmd" | ${pkgs.gnugrep}/bin/grep -Eq '(^|[[:space:]]|/)rg([[:space:]]|$)' && printf '%s' "$cmd" | ${pkgs.gnugrep}/bin/grep -Eq '(^|[[:space:]])-([a-zA-Z]*r[a-zA-Z]+|[a-zA-Z]+r[a-zA-Z]*)([[:space:]]|=|$)'; then
+            # ripgrep is already recursive by default. Flag only a bundled -r group
+            # among the rg invocation's OWN arguments (not jq -r / sort -rn in the
+            # same pipeline, not quoted or heredoc text); a lone "-r TEXT" and the
+            # explicit "--replace=" long form are legitimate and PASS.
+            if printf '%s' "$cmd" | ${rgReplaceCheckScript}; then
               gr_gate "bashSafety.blockRgReplace" "🚫 bashSafety: rg called with a bundled -r flag (e.g. -rn/-rln/-nr). WHY: in ripgrep -r is --replace (NOT grep's recursive), so it SILENTLY replaces every match with a literal string and corrupts the search output - the exact identifiers-garbled-to-n trap; ripgrep is already recursive by default. TO PROCEED NOW: drop the -r and use 'rg -n PATTERN' or plain 'rg'; if you truly meant to substitute matches, write it explicitly as 'rg --replace=TEXT'. If this is intended or a false positive, approve this prompt or relaunch claude with CLAUDE_HOOKS_BYPASS=1. TO AVOID IN FUTURE: never pass -r/-rn to rg for recursion. See docs/claude-code-session-guardrails.md."
+            fi
+            exit 0
+          '';
+          continueOnError = false;
+          timeout = 5;
+        })
+        ++ lib.optional cfg.hooks.bashSafety.blockSharedRbind (mkHook {
+          matcher = "Bash";
+          command = ''
+            ${guardrailPrelude}
+            cmd="$(${pkgs.jq}/bin/jq -r '.tool_input.command // empty' 2>/dev/null)"
+            [ -z "$cmd" ] && exit 0
+            # A recursive bind mount of a SHARED source (systemd's default for /
+            # and /sys/fs/cgroup) joins the host mounts' peer groups; a later
+            # `umount -R` of the copy propagates back and unmounts the host's
+            # submounts (memory wsl-system-switch-unmounted-cgroups). Flag a
+            # `mount` invocation carrying --rbind, a short group with R (-R), or
+            # an -o list containing rbind, unless the same command also cuts
+            # propagation (--make-r?slave / --make-r?private) or uses unshare.
+            if printf '%s' "$cmd" | ${pkgs.gnugrep}/bin/grep -Eq '(^|[[:space:];&|/])mount[[:space:]]' \
+              && printf '%s' "$cmd" | ${pkgs.gnugrep}/bin/grep -Eq '(^|[[:space:]])(--rbind|-[a-zA-Z]*R[a-zA-Z]*|-o[[:space:]]*[^[:space:]]*rbind)([[:space:]]|$)' \
+              && ! printf '%s' "$cmd" | ${pkgs.gnugrep}/bin/grep -Eq -- '--make-r?(slave|private)|(^|[[:space:];&|/])unshare[[:space:]]'; then
+              gr_block "bashSafety.blockSharedRbind" "🚫 bashSafety: recursive bind mount (--rbind / -R / -o rbind) without cutting mount propagation. WHY: / and /sys/fs/cgroup are SHARED mounts here, so the rbind copy joins the host's peer groups and a later 'umount -R' of it unmounts the HOST's submounts (a chroot doing exactly this once removed /sys/fs/cgroup and took systemd + nix down host-wide). TO PROCEED NOW: in the SAME command follow the rbind with 'mount --make-rslave DST' (e.g. mount --rbind /sys R/sys && mount --make-rslave R/sys), or run the whole setup inside 'unshare -m --propagation private ...'; for a deliberate exception relaunch claude with CLAUDE_HOOKS_BYPASS=1. TO AVOID IN FUTURE: never rbind /sys, /dev, /proc or / without --make-rslave. See docs/claude-code-session-guardrails.md."
             fi
             exit 0
           '';
@@ -1847,7 +2111,24 @@ in
         Stop = [
           (mkHook {
             matcher = "";
-            command = "${autoparkHookScript} stop";
+            command = "${autoparkHookPath} stop";
+            continueOnError = true;
+            timeout = 10;
+          })
+        ];
+        # Mid-turn check: Stop fires only when a turn ENDS.
+        PostToolUse = [
+          (mkHook {
+            matcher = "";
+            command = "${autoparkHookPath} tool";
+            continueOnError = true;
+            timeout = 10;
+          })
+        ];
+        PreToolUse = [
+          (mkHook {
+            matcher = "AskUserQuestion";
+            command = "${autoparkHookPath} tool-now";
             continueOnError = true;
             timeout = 10;
           })
@@ -1855,7 +2136,16 @@ in
         SessionStart = [
           (mkHook {
             matcher = "startup|clear";
-            command = "${autoparkHookScript} start";
+            command = "${autoparkHookPath} start";
+            continueOnError = true;
+            timeout = 5;
+          })
+        ];
+        # The owner typed: drop the "waiting for /next-task" state.
+        UserPromptSubmit = [
+          (mkHook {
+            matcher = "";
+            command = "${autoparkHookPath} prompt";
             continueOnError = true;
             timeout = 5;
           })
@@ -1975,7 +2265,21 @@ in
               '';
               continueOnError = false;
               timeout = 10;
-            });
+            })
+          # Plan 072 T14: Tier 1 growth advisory (additionalContext only,
+          # never blocks; logged as WARN in guardrails.log).
+          ++ lib.optional mc.startupBudget.enable (mkHook {
+            matcher = "Edit|MultiEdit|Write";
+            command = ''
+              ${guardrailPrelude}
+              __tb_out="$(${tier1BudgetWarnScript})" || exit 0
+              [ -n "$__tb_out" ] || exit 0
+              gr_log memoryCuration.startupBudget WARN
+              printf '%s\n' "$__tb_out"
+            '';
+            continueOnError = true;
+            timeout = 10;
+          });
           PostToolUse = lib.optional (mc.warnDuplicates || mc.warnOrphans) (mkHook {
             matcher = "Write";
             command = "${memoryWarnScript}";
@@ -2011,6 +2315,40 @@ in
             timeout = 5;
           });
         };
+
+      # Deliver, don't point: a local doc the user was pointed at but never
+      # sent with SendUserFile is invisible on the phone app. AskUserQuestion
+      # is denied once per question; Stop blocks once (stop_hook_active).
+      deliverCheckHooks =
+        let dc = cfg.hooks.deliverCheck;
+        in lib.optionalAttrs dc.enable {
+          PreToolUse = lib.optional dc.beforeAsk (mkHook {
+            matcher = "AskUserQuestion";
+            command = "${deliverCheckScript} ask";
+            continueOnError = true;
+            timeout = 5;
+          });
+          Stop = lib.optional dc.atStop (mkHook {
+            matcher = "";
+            command = "${deliverCheckScript} stop";
+            continueOnError = true;
+            timeout = 5;
+          });
+        };
+
+      # Open sent files locally: after SendUserFile, the platform opener shows
+      # the same files on this machine (edge-focus on WSL). Waits up to 15s
+      # for the openers, so the timeout sits above that.
+      openLocalHooks = lib.optionalAttrs cfg.hooks.openLocal.enable {
+        PostToolUse = [
+          (mkHook {
+            matcher = "SendUserFile";
+            command = "${openLocalScript} hook";
+            continueOnError = true;
+            timeout = 25;
+          })
+        ];
+      };
     in
     mergeHookSets [
       # Base scaffold — every known event present so cleanHooks/hasHooks can
@@ -2031,6 +2369,8 @@ in
       tmuxStatusHooks
       memoryCurationHooks
       inboxBusHooks
+      deliverCheckHooks
+      openLocalHooks
       # Plan 046 T5 — user-defined custom hooks. Freeform attrs keyed by event
       # name; concatenated alongside the categorized hooks so users can express
       # arbitrary entry types (http, mcp_tool, prompt, agent) and per-entry

@@ -1,4 +1,4 @@
-# Dot-sourced by Open-TmuxPane.ps1 and Focus-Dashboard.ps1.
+﻿# Dot-sourced by Open-TmuxPane.ps1 and Focus-Dashboard.ps1.
 # Defines [FocusW32] and Invoke-Foreground. The C# is compiled ONCE to a cached DLL
 # (saves ~0.4 s per call); bump $ver when the C# changes.
 $ver = 1

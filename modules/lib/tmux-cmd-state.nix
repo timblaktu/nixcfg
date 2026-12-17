@@ -33,7 +33,7 @@ rec {
   # attention:30 > error:25 > running:20 > done:10.
   # `parked` (added for claude-code autoPark): the session finished its close-out
   # and waits for /clear + /next-task. It is NOT clearOnView (it must stay visible
-  # until acted on) and it is sticky against `done` (see the writer).
+  # until acted on) and it is sticky against `done` and `attention` (see the writer).
   stateNames = [ "attention" "error" "running" "parked" "done" ];
 
   # States that clear when the containing window is viewed (decision D3). Drives
@@ -48,11 +48,15 @@ rec {
   # renaming / reprioritising a state is a one-place edit here.
   statePriority = { attention = 30; error = 25; running = 20; parked = 15; done = 10; };
 
-  # States a `done` write does not replace. Hooks of one Claude Code event run in
-  # parallel, so the Stop -> done mapping can land after the auto-park hook's
-  # `parked`; parked must survive that. `running` (a new prompt) and `clear` still
-  # replace it.
-  stickyOverDone = [ "parked" ];
+  # States that a `done` or `attention` write does not replace. Hooks of one
+  # Claude Code event run in parallel, so the Stop -> done mapping can land after
+  # the auto-park hook's `parked`; and an idle parked session gets the
+  # Notification -> attention "waiting for input" alert about a minute later
+  # (which on the active window would even UNSET the marker). parked must survive
+  # both: it means "type /next-task" until the owner does. `running` (a new
+  # prompt) and `clear` still replace it.
+  stickyStates = [ "parked" ];
+  yieldingWrites = [ "done" "attention" ];
 
   # The ONE writer. `tmux-cmd-state <state>`:
   #   running                 -> set unconditionally (a command is in flight)
@@ -67,7 +71,8 @@ rec {
       # case-pattern generated from the state set, so adding/renaming a
       # clearOnView state is a one-line edit here - never a hand-edited case arm.
       clearPattern = lib.concatStringsSep "|" clearOnViewStates;
-      stickyPattern = lib.concatStringsSep "|" stickyOverDone;
+      stickyPattern = lib.concatStringsSep "|" stickyStates;
+      yieldingPattern = lib.concatStringsSep "|" yieldingWrites;
     in
     pkgs.writeShellApplication {
       name = "tmux-cmd-state";
@@ -83,9 +88,10 @@ rec {
         _window_active() { [ "$("$t" display -p -t "$TMUX_PANE" '#{window_active}' 2>/dev/null)" = 1 ]; }
         _current() { "$t" display -p -t "$TMUX_PANE" '#{@cmd_state}' 2>/dev/null || true; }
 
-        if [ "$state" = "done" ]; then
-          case "$(_current)" in ${stickyPattern}) exit 0 ;; esac
-        fi
+        case "$state" in
+          ${yieldingPattern})
+            case "$(_current)" in ${stickyPattern}) exit 0 ;; esac ;;
+        esac
 
         case "$state" in
           clear|"")

@@ -32,9 +32,12 @@ _start_service_sessions() {
 # 1. We're in an interactive shell
 # 2. Not already in a tmux session
 # 3. Not in a nested SSH session to the same host
-# 4. Terminal supports it (not dumb terminal)
+# 4. Terminal supports it (TERM set and not dumb). On NixOS-WSL with systemd,
+#    WSL starts a hidden `/bin/login -f <user>` shell with no TERM; if it
+#    attached it would win the race to start the server and stay attached
+#    forever as an invisible client, spoiling resurrect's saved client session.
 tmux_auto_attach() {
-    if [[ $- == *i* && -z "$TMUX" && "$TERM" != "dumb" ]]; then
+    if [[ $- == *i* && -z "$TMUX" && -n "${TERM:-}" && "$TERM" != "dumb" ]]; then
         # Check if we're in a nested SSH session to the same host
         if [[ -n "$SSH_CLIENT" || -n "$SSH_TTY" ]]; then
             # Get the hostname we SSH'd from (first field of SSH_CLIENT)
@@ -50,56 +53,121 @@ tmux_auto_attach() {
     fi
 }
 
-_tmux_attach_or_create() {
-    # Build grep exclusion pattern for service sessions
-    local exclude_pattern="_bootstrap"
-    local session
+# ERE alternation of session names never chosen for attach: _bootstrap plus
+# the service sessions.
+_tmux_exclude_pattern() {
+    local pattern="_bootstrap" session
     while IFS= read -r session; do
         [[ -z "$session" ]] && continue
-        exclude_pattern="${exclude_pattern}|${session}"
+        pattern="${pattern}|${session}"
     done < <(_get_service_sessions)
+    printf '%s\n' "$pattern"
+}
 
-    # If tmux server is running, attach to first non-service session
-    if tmux list-sessions 2>/dev/null >&/dev/null; then
-        local target
-        target=$(tmux list-sessions -F '#{session_name}' 2>/dev/null \
-            | grep -Ev "^(${exclude_pattern})$" \
-            | head -n 1)
+# Path of resurrect's `last` save symlink (@resurrect-dir, else its default).
+_tmux_resurrect_last() {
+    local dir
+    dir=$(tmux show-options -gqv @resurrect-dir 2>/dev/null)
+    [[ -n "$dir" ]] || dir="${XDG_DATA_HOME:-$HOME/.local/share}/tmux/resurrect"
+    case "$dir" in "~"*) dir="$HOME${dir#"~"}" ;; esac
+    printf '%s/last\n' "$dir"
+}
+
+# The session the user was attached to when resurrect last saved: field 2 of
+# the save's `state<TAB>client_session<TAB>client_last_session` line. Prints
+# nothing if there is no save, no state line, or it names an excluded session.
+_tmux_saved_session() {
+    local exclude="$1" save name
+    save=$(_tmux_resurrect_last)
+    [[ -e "$save" ]] || return 0
+    name=$(awk -F'\t' '$1 == "state" { print $2; exit }' "$save" 2>/dev/null)
+    [[ -n "$name" ]] || return 0
+    printf '%s\n' "$name" | grep -Eqx "(${exclude})" && return 0
+    printf '%s\n' "$name"
+}
+
+# Pick the session to attach to (prints nothing if none qualifies):
+# 1. the saved client session from the resurrect save, if it exists now;
+# 2. else the most recently attached non-excluded session;
+# 3. else the first non-excluded session (list order; ties in 2 keep it).
+_tmux_pick_target() {
+    local exclude="$1" want
+    want=$(_tmux_saved_session "$exclude")
+    if [[ -n "$want" ]] && tmux has-session -t "=$want" 2>/dev/null; then
+        printf '%s\n' "$want"
+        return 0
+    fi
+    tmux list-sessions -F '#{session_last_attached} #{session_name}' 2>/dev/null \
+        | grep -Ev "^[0-9]* (${exclude})$" \
+        | sort -s -t ' ' -k1,1nr \
+        | head -n 1 \
+        | cut -d ' ' -f 2-
+}
+
+_tmux_attach_or_create() {
+    local exclude target want count prev_count i
+    exclude=$(_tmux_exclude_pattern)
+
+    # If tmux server is running, attach to the best non-service session
+    if tmux list-sessions >/dev/null 2>&1; then
+        target=$(_tmux_pick_target "$exclude")
         if [[ -n "$target" ]]; then
             _start_service_sessions &
             tmux attach -t "$target"
             return
         fi
-        # Only service sessions exist — fall through to create working session
+        # Only service sessions exist - fall through to create working session
     fi
 
-    # No tmux server or no working sessions — bootstrap.
+    # No tmux server or no working sessions - bootstrap.
     # Use a temporary bootstrap session so continuum can auto-restore the real
     # sessions from the resurrect save file. Once restore completes, we kill
     # the bootstrap and attach to the restored session.
     local bootstrap="_bootstrap"
-    tmux new-session -d -s "$bootstrap"
+    tmux new-session -d -s "$bootstrap" 2>/dev/null
 
     # Continuum restore is triggered by run-shell during plugin init, which
-    # fires asynchronously after new-session. Poll briefly for restored sessions.
-    local i
-    for i in 1 2 3 4 5; do
-        sleep 0.3
-        # Check if any non-service, non-bootstrap session exists
-        local real
-        real=$(tmux list-sessions -F '#{session_name}' 2>/dev/null \
-            | grep -Ev "^(${exclude_pattern})$" \
-            | head -n 1)
-        if [[ -n "$real" ]]; then
-            tmux kill-session -t "$bootstrap" 2>/dev/null
-            _start_service_sessions &
-            tmux attach -t "$real"
-            return
-        fi
-    done
+    # fires asynchronously after new-session, and a large save takes many
+    # seconds to restore. With a save present, wait up to 60 s for the saved
+    # client session (or, if the save names none, for the restored session
+    # list to stop growing), then attach to the best restored session.
+    target=""
+    if [[ -e "$(_tmux_resurrect_last)" ]]; then
+        want=$(_tmux_saved_session "$exclude")
+        printf 'tmux: waiting for session restore%s...\n' "${want:+ ($want)}" >&2
+        prev_count=-1
+        i=0
+        while (( i < 120 )); do
+            sleep 0.5
+            i=$(( i + 1 ))
+            if [[ -n "$want" ]]; then
+                if tmux has-session -t "=$want" 2>/dev/null; then
+                    target="$want"
+                    break
+                fi
+            else
+                count=$(tmux list-sessions -F '#{session_name}' 2>/dev/null \
+                    | grep -Evc "^(${exclude})$")
+                if (( count > 0 && count == prev_count )); then
+                    target=$(_tmux_pick_target "$exclude")
+                    [[ -n "$target" ]] && break
+                fi
+                prev_count=$count
+            fi
+        done
+        # Timed out: take whatever was restored, if anything.
+        [[ -n "$target" ]] || target=$(_tmux_pick_target "$exclude")
+    fi
 
-    # Continuum did not restore anything — rename bootstrap and attach
-    tmux rename-session -t "$bootstrap" main 2>/dev/null
+    if [[ -n "$target" ]]; then
+        tmux kill-session -t "=$bootstrap" 2>/dev/null
+        _start_service_sessions &
+        tmux attach -t "$target"
+        return
+    fi
+
+    # Fresh machine (no save) or nothing restored - rename bootstrap and attach
+    tmux rename-session -t "=$bootstrap" main 2>/dev/null
     _start_service_sessions &
     tmux attach -t main
 }

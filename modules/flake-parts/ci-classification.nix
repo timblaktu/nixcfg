@@ -186,6 +186,8 @@ let
       "user-configured"
       "wsl-dev-team-setup-username-user"
       "claude-code-memory-share"
+      "claude-code-open-local"
+      "autopark-hook"
       "opencode-json-syntax"
       "opencode-mcp-structure"
       "skill-injection-awscli"

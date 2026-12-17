@@ -101,6 +101,31 @@ let
 
     Plan file: $ARGUMENTS
 
+    HOW TO READ THE PLAN (token budget, plan 072 T14): do NOT Read the whole plan file. Run
+    `claude-closeout plan-head [PLAN]` (no argument = the active-plan pointer). It prints the
+    preamble, the ACTIVE FOCUS banner (newest part), the progress-table rows, constraint/rollout/
+    frontier sections and the full block of every NOT-COMPLETE task, then an OUTLINE with the line
+    range of every heading. Work from that. When you need anything else (an elided banner tail, a
+    COMPLETE task's detail, a cut row), Read just those lines with offset/limit from the OUTLINE.
+    Before editing the plan, Read the lines you will change (offset/limit) - never the whole file.
+    LEAN PLAN SHAPE (keep it when you edit): a table row = ID, short title, type, deps, status
+    (<= 400 chars; progress notes go in the task block); the banner = current state only, revised
+    in place (<= 4 KB), never a prepended session journal; an open task block = current state +
+    DoD + remaining (<= 6 KB); history goes to <plan>-archive.md (`claude-closeout archive`).
+    A PreToolUse hook WARNs when an edit makes the shape worse.
+
+    RESUME-NEXT (check this BEFORE anything else, including plan selection):
+    If "$CLAUDE_PROJECT_DIR/.session-state/resume-next" exists and is non-empty, it is the work
+    this session was doing when it parked or closed out (often owner-requested side work that
+    is not a plan task). It takes precedence over the plan frontier for this invocation:
+    1. Read it, then rename it to ".session-state/resume-next.done" (overwrite) so it is
+       followed exactly once.
+    2. Resume that work FIRST, as the owner's in-flight request (same rules as any task:
+       Present/STOP before anything outward-facing or destructive it did not already approve).
+    3. Only when it is finished or blocked on the owner, continue with the plan below. Report
+       it in the summary as "RESUME-NEXT" with its outcome.
+    A plan file passed as an argument does not skip this step.
+
     PLAN SELECTION (when no plan file argument is provided):
     FIRST, the explicit per-worktree pointer (highest precedence):
     - If "$CLAUDE_PROJECT_DIR/.session-state/active-plan" exists and is non-empty, read the
