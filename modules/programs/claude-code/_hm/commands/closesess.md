@@ -75,4 +75,4 @@ Use the compact close-out status block from your instructions (DONE / EVIDENCE o
 - **Verdict**: clear to end here, or what is unfinished and who owns it.
 - **Next steps**: an ordered list, one line each: the task (plan task ID when there is one), who acts (the next session on its own, or the user), and the decision or dependency that blocks it, if any. Include every open follow-up, not only the next task.
 - **Resume**: which worktree to launch in and the exact command (e.g. `cd <worktree> && <wrapper> --next-task`), and whether the next task will run on its own or will stop for a user decision.
-- Always send the deliverables (CONTINUE.md, decision docs, reports) with SendUserFile, before the report's questions: the user may be on the phone app, where paths and links show nothing.
+- Send real deliverables the owner reads (decision docs, reports) with SendUserFile, before the report's questions: the user may be on the phone app, where paths and links show nothing. Never send CONTINUE.md or anything else under `.session-state/`: it is plumbing for the next session, and sending it opens it in the owner's browser for no reason.
