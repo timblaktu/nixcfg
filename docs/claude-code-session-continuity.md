@@ -177,6 +177,77 @@ How hooks are written and configured in general: [hooks guide](https://code.clau
 
 On every path the reading side is the same injector. What differs is only how fresh the model-written part is, and the header says so. The hook-captured parts (decisions, your prompts) are current on every path.
 
+## Startup after a host restart
+
+A host restart (C3) is the one path where many sessions start at the same moment, so it is the one path where the injector's time limit matters.
+
+### One pane coming back
+
+[tmux-resurrect](https://github.com/tmux-plugins/tmux-resurrect) restores each pane and replays its command through `claude-tmux-restore` ([`tmux.nix`](../modules/programs/tmux/tmux.nix)). That script relaunches Claude through the account wrapper (`claudemax`, ...), so the session gets its config dir and history back, in one of two modes. A pane whose last command was `/next-task` comes back as a **fresh** session, and a detached *typer* types `/next-task` into it once the input box is idle (it is not passed as a startup prompt, because sessions booting together used to handle it before their commands were loaded). Any other pane comes back with `claude --continue`, which reopens its last conversation.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant TR as tmux-resurrect
+  participant R as claude-tmux-restore
+  participant T as typer (detached)
+  participant CC as Claude Code
+  participant MH as memory hook
+  participant RH as resume hook (injector)
+  participant M as model
+  TR->>R: replay pane command
+  alt pane last ran /next-task
+    R-)T: fork the typer
+    R->>CC: exec claudemax (fresh session)
+  else any other pane
+    R->>CC: exec claudemax --continue
+  end
+  Note over CC,RH: SessionStart (source startup or resume):<br/>every matching hook starts in parallel,<br/>each with its own timeout
+  par
+    CC->>MH: SessionStart JSON
+    MH-->>CC: startupContext line
+  and
+    CC->>RH: SessionStart JSON
+    RH-->>CC: inbox + warning + CONTINUE.md
+  end
+  CC->>M: additionalContext from the hooks that finished in time
+  T->>T: poll the pane until the input box is idle twice
+  T->>CC: send-keys /next-task + Enter
+  CC->>M: /next-task
+  M->>M: reads CONTINUE.md again (claude-closeout continue show)
+```
+
+Steps 6-9 are the **push** channel: the hook puts CONTINUE.md in front of the model before you type anything. Steps 12-13 are the **pull** channel: `/next-task` reads the file itself. The design has both because SessionStart output can fail to arrive (Claude Code issue #10373), and the next subsection shows a second way it can fail.
+
+### Many panes at once: the time limit
+
+Every SessionStart hook has a `timeout` in [`hooks.nix`](../modules/programs/claude-code/_hm/hooks.nix). The injector's limit is in the `SessionStart` entry whose command is `resumeHookPath`. When a hook passes its limit, Claude Code cancels it, logs `hook_cancelled ... timedOut` in the transcript, and **drops its output**. Because of `continueOnError = true` the session starts anyway, without that hook's context. On an idle machine the injector takes about one second. After a restart, every saved pane (30+) runs its hooks inside the same half minute, all competing for CPU and disk, and a single run can take several times longer than usual.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant P as 30+ restored panes
+  participant CC as Claude Code (one of them)
+  participant RH as resume hook (injector)
+  participant M as model
+  P->>P: all start within ~30 s, all run their SessionStart hooks
+  CC->>RH: SessionStart JSON (timer starts)
+  Note over RH: slow: CPU and disk shared with every<br/>other pane's hooks and startup
+  CC--xRH: timer expires: hook cancelled, output dropped
+  CC->>M: start without inbox notice, warning or CONTINUE.md
+  Note over M: --continue pane: has its old conversation<br/>/next-task pane: the typer's /next-task reads the file (pull)
+```
+
+What a cancelled injector costs, part by part:
+
+| part | lost for this start? | what still covers it |
+|---|---|---|
+| inbox notice | yes | the UserPromptSubmit and Stop inbox hooks announce unread mail at the next prompt or turn end (the files were never marked surfaced) |
+| two-sessions warning | yes | the `continue write` guard still refuses to overwrite another session's close-out |
+| CONTINUE.md | yes | a `--continue` pane has its whole old conversation; a `/next-task` pane gets the file through the pull channel. A fresh session that nobody gives `/next-task` has neither until someone does. |
+
+How to check one session: search its transcript (`~/.claude-<acct>/projects/<key>/<sid>.jsonl`) for `hookName":"SessionStart` near its start. If the injector finished, a `hook_success` for `claude-resume-hook` and a `hook_additional_context` that begins with `CONTINUE.md for this worktree` are both there. If it was cancelled, a `hook_cancelled` with `"timedOut":true` is there instead.
+
 ## Auto-park
 
 When a session's context passes `autoPark.thresholdTokens` (default 150000), the autopark hook ([`autopark-hook.sh`](../modules/programs/claude-code/_hm/autopark-hook.sh)) asks it to close out, and once it has, clears it and resumes it without you.
@@ -237,6 +308,7 @@ Known limits by design:
 
 - **A crash loses the model-written part since the last close-out.** `--continue` brings the conversation back; the file's hook-owned parts are current.
 - **No enforcement of one session per worktree.** The warning only reaches the session that starts second; the write guard protects the file, not the work.
+- **The injector has a time limit.** When many sessions start at once (a host restart), a slow run can be cancelled and that session starts without the injected context; the pull channel and `--continue` cover it ([details](#many-panes-at-once-the-time-limit)).
 - **The Previous conversation link** names the transcript of the session that wrote the last close-out, not of a session cleared without one.
 
 ## Tests
