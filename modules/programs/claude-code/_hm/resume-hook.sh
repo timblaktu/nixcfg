@@ -141,6 +141,27 @@ fi
 part_w=""
 if command -v continue_other_sessions >/dev/null 2>&1 && others="$(continue_other_sessions "$proj")"; then
   part_w="WARNING: another claude session already runs in this worktree (pid ${others}). Two sessions in one worktree race on git and on .session-state/; tell the owner, and prefer a separate worktree. Nothing is blocked."
+  # Name background sessions (Claude Code daemon jobs, typically from "send to
+  # background" in the exit dialog) and how the owner switches to or stops one.
+  if command -v continue_session_kind >/dev/null 2>&1; then
+    cfg="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+    for opid in $others; do
+      IFS="$(printf '\t')" read -r okind oid oname odetail <<EOF
+$(continue_session_kind "$opid")
+EOF
+      [ "$okind" = bg ] || continue
+      if [ -n "$oid" ]; then
+        odesc="background session ${oid}"
+        [ -n "$oname" ] && odesc="${odesc} (\"${oname}\")"
+        [ -n "$odetail" ] && odesc="${odesc}, last status: ${odetail}"
+        part_w="${part_w}
+- pid ${opid} is Claude Code ${odesc}. It keeps running with no terminal. The owner can open it with \`CLAUDE_CONFIG_DIR=${cfg} claude attach ${oid}\` or stop it (conversation kept) with \`CLAUDE_CONFIG_DIR=${cfg} claude stop ${oid}\`."
+      else
+        part_w="${part_w}
+- pid ${opid} is a Claude Code background session. It keeps running with no terminal. Find its id with \`CLAUDE_CONFIG_DIR=${cfg} claude agents --cwd ${proj}\`, then \`claude attach <id>\` or \`claude stop <id>\` (conversation kept)."
+      fi
+    done
+  fi
 fi
 
 # --- Assemble: I, W, N, S-A (empty parts skipped; the INBOX notice leads) ---

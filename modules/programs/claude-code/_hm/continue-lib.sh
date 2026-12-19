@@ -385,6 +385,50 @@ continue_other_sessions() {
   printf '%s\n' "${others# }"
 }
 
+# continue_session_kind PID -> one tab-separated line "KIND<TAB>ID<TAB>NAME<TAB>DETAIL"
+# for a claude process found by continue_other_sessions. KIND is "bg" for a
+# Claude Code background session (run by its daemon; it outlives the terminal
+# that started it, e.g. after "send to background" in the exit dialog), else
+# "interactive". A background session is a process, or a near ancestor, whose
+# argv names bg-pty-host or bg-spare. ID is the daemon's short id (the one
+# `claude attach|logs|stop` take): the first 8 chars of the process's
+# --session-id, else the <id> in an ancestor's .../pty/<id>.sock; empty for a
+# claimed spare worker. NAME/DETAIL come from $CLAUDE_CONFIG_DIR/jobs/ID/state.json
+# when jq is available. Reads /proc and files only (it runs inside the
+# time-limited SessionStart hook, so it never calls `claude`).
+continue_session_kind() {
+  local pid="$1" pr="${CONTINUE_PROC_ROOT:-/proc}" p="$1" i=0 args kind=interactive id="" sid="" name="" detail="" sf
+  while [ "${p:-0}" -gt 1 ] && [ "$i" -lt 4 ]; do
+    args="$({ tr '\0' ' ' <"$pr/$p/cmdline"; } 2>/dev/null)"
+    case " $args " in
+      *" bg-pty-host "* | *" --bg-pty-host "* | *" bg-spare "* | *" --bg-spare "*)
+        kind=bg
+        if [ -z "$id" ]; then
+          case "$args" in */pty/*.sock*) id="${args#*/pty/}" id="${id%%.sock*}" ;; esac
+        fi
+        ;;
+    esac
+    if [ "$p" = "$pid" ]; then
+      case " $args " in *" --session-id "*)
+        sid="${args#* --session-id }" sid="${sid%% *}" ;;
+      esac
+    fi
+    p="$(gawk '/^PPid:/ { print $2 }' "$pr/$p/status" 2>/dev/null)" i=$((i + 1))
+  done
+  if [ "$kind" = bg ]; then
+    [ -n "$sid" ] && id="${sid:0:8}"
+    case "$id" in *[!0-9a-f]*) id="" ;; esac
+    sf="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/jobs/$id/state.json"
+    if [ -n "$id" ] && [ -f "$sf" ] && command -v jq >/dev/null 2>&1; then
+      name="$(jq -j '.name // empty | gsub("[\t\n]"; " ")' "$sf" 2>/dev/null)"
+      detail="$(jq -j '.detail // .needs // empty | gsub("[\t\n]"; " ") | .[0:160]' "$sf" 2>/dev/null)"
+    fi
+  else
+    id=""
+  fi
+  printf '%s\t%s\t%s\t%s\n' "$kind" "$id" "$name" "$detail"
+}
+
 # continue_write PROJ BODY_FILE TRANSCRIPT - validate BODY_FILE, merge
 # Decisions, stamp and atomically replace CONTINUE.md. Prints one summary line;
 # exit 1 (file untouched) on any validation error, naming the problem.

@@ -150,6 +150,28 @@ expect "self, own child search, prefix sibling, nested repo, non-claude not name
 fakeproc 301 .claude-wrapped "$repo" 1
 CONTINUE_PROC_ROOT="$fp" CLAUDE_PID=100 run clear
 expect "two others -> both named" 'has "(pid 300 301)."'
+expect "interactive others -> no background hint" '! has "background session"'
+# Background sessions (Claude Code daemon): named, with attach/stop commands.
+fakecmd() { pid="$1"; shift; printf '%s\0' "$@" >"$fp/$pid/cmdline"; }
+rm -rf "$fp/300" "$fp/301"
+export CLAUDE_CONFIG_DIR="$work/cfg"
+mkdir -p "$CLAUDE_CONFIG_DIR/jobs/24acc915"
+printf '{"name":"deploy fixes","detail":"awaiting OK to land T41"}\n' >"$CLAUDE_CONFIG_DIR/jobs/24acc915/state.json"
+fakeproc 400 claude "$work" 1
+fakecmd 400 claude bg-pty-host --bg-pty-host /tmp/d/pty/24acc915.sock 80 24 -- claude
+fakeproc 401 .claude-wrapped "$repo" 400
+fakecmd 401 .claude-wrapped --session-id 24acc915-eb44-4504-9e5d-d04c9544a8e9
+CONTINUE_PROC_ROOT="$fp" CLAUDE_PID=100 run clear
+expect "bg session -> named with id, name, status" 'has "pid 401 is Claude Code background session 24acc915 (\"deploy fixes\"), last status: awaiting OK to land T41"'
+expect "bg session -> attach and stop commands" 'has "CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_DIR claude attach 24acc915" && has "claude stop 24acc915"'
+expect "bg session -> generic warning kept" 'has "(pid 401)." && has "Nothing is blocked"'
+rm -rf "$fp/400" "$fp/401"
+fakeproc 402 .claude-wrapped "$repo" 1
+fakecmd 402 claude bg-spare --bg-spare /tmp/d/spare/4d0c1a7a.claim.sock
+CONTINUE_PROC_ROOT="$fp" CLAUDE_PID=100 run clear
+expect "claimed spare -> bg without id, agents hint" 'has "pid 402 is a Claude Code background session" && has "claude agents --cwd $repo"'
+rm -rf "$fp/402"
+unset CLAUDE_CONFIG_DIR
 rm -rf "$fp" "$repo/nested"
 
 # 8. headless burndown driver -> silent.
