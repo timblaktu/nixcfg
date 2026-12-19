@@ -2112,7 +2112,12 @@ in
             matcher = "startup|resume|clear|compact";
             command = resumeHookPath;
             continueOnError = true;
-            timeout = 10;
+            # ~1 s idle, but after a host restart 30+ restored panes run their
+            # SessionStart hooks together and one run took 15.4 s; at the old
+            # 10 s Claude Code cancelled it and dropped the injected CONTINUE.md.
+            # It runs once per start, so a slow run costs nothing; a cancelled
+            # one loses the session's context.
+            timeout = 60;
           })
         ];
       };
