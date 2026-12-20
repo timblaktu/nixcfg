@@ -278,6 +278,20 @@ in
         };
 
         config = lib.mkMerge [
+          # status-right must be set BEFORE the plugins load. tmux-continuum's
+          # continuum.tmux prepends its autosave hook (#(.../continuum_save.sh))
+          # to whatever status-right holds when it runs; home-manager emits
+          # plugins before extraConfig, so a status-right set in extraConfig
+          # wiped the hook on every re-source (autoReload on a new shell,
+          # prefix-r) and autosave silently stopped. Order 900 lands after
+          # home-manager's base settings (mkBefore = 500) and before its
+          # plugins block (default 1000).
+          (lib.mkIf config.programs.tmux.enable {
+            xdg.configFile."tmux/tmux.conf".text = lib.mkOrder 900 ''
+              set -g status-right "${statusRight}"
+            '';
+          })
+
           # Core tmux configuration
           {
             programs.tmux = {
@@ -443,7 +457,8 @@ in
                 set -g status-left "${statusLeft}"
                 set -g status-right-style "${activeScheme.status_right_style}"
                 set -g status-right-length 80
-                set -g status-right "${statusRight}"
+                # status-right itself is set BEFORE the plugins (see the
+                # lib.mkOrder 900 block below programs.tmux), not here.
 
                 # ---- WINDOW CONFIG
                 setw -g window-status-style "''$style_normal"
