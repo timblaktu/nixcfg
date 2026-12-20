@@ -57,6 +57,19 @@ let
       ${optionalString (!cfg.obfuscate) ''printf '%s' "$1"; return 0''}
       printf '%s' "''${1:0:1}"
     }
+    # The directory the session was STARTED in (workspace.project_dir), not the
+    # agent's current directory (workspace.current_dir): a `cd` into a subfolder
+    # must not change what the status line shows, since the owner reads it to
+    # tell sessions apart. current_dir is only a fallback for older versions.
+    cc_session_dir() {
+      printf '%s' "$1" | jq -r '.workspace.project_dir // .workspace.current_dir // "~"'
+    }
+    # The session's name: the basename of its start directory, the same name
+    # the account wrapper passes as `--name` (Remote Control title). Constant
+    # for the life of the session.
+    cc_session_name() {
+      if [[ "$1" == "$HOME" || "$1" == "~" ]]; then printf '~'; else printf '%s' "''${1##*/}"; fi
+    }
   '';
 
   # Create statusline scripts using pkgs.writers
@@ -126,7 +139,7 @@ let
     MODEL=$(cc_model_abbrev "$(echo "$JSON_INPUT" | jq -r '.model.display_name // "Claude"')")
     
     ACCOUNT=$(cc_acct_abbrev "$ACCOUNT")
-    DIR=$(echo "$JSON_INPUT" | jq -r '.workspace.current_dir // "~"')
+    DIR=$(cc_session_dir "$JSON_INPUT")
     # Tokens currently in this session's context (input + cache read + cache
     # creation of the last response, the same count the auto-park hook uses),
     # measured against the auto-park threshold, else the model's full window.
@@ -174,20 +187,8 @@ let
     FG_CTX="\033[38;5;82m"
     RESET="\033[0m"
     
-    # Abbreviate directory
-    if [[ "$DIR" == "$HOME" ]]; then
-      DIR_ABBR="~"
-    elif [[ "$DIR" == "$HOME"/* ]]; then
-      REL_PATH="''${DIR#$HOME/}"
-      IFS='/' read -ra PARTS <<< "$REL_PATH"
-      if [[ ''${#PARTS[@]} -gt 3 ]]; then
-        DIR_ABBR="~/''${PARTS[0]:0:1}/…/''${PARTS[-1]}"
-      else
-        DIR_ABBR="~/$REL_PATH"
-      fi
-    else
-      DIR_ABBR="''${DIR##*/}"
-    fi
+    # Session name (basename of the start directory)
+    DIR_ABBR=$(cc_session_name "$DIR")
     
     # Git branch detection using git
     cd "$DIR" 2>/dev/null || true
@@ -280,19 +281,11 @@ let
     MODEL=$(cc_model_abbrev "$(echo "$JSON" | jq -r '.model.display_name // "Claude"')")
     
     ACCOUNT=$(cc_acct_abbrev "$ACCOUNT")
-    DIR=$(echo "$JSON" | jq -r '.workspace.current_dir // "~"')
+    DIR=$(cc_session_dir "$JSON")
     COST=$(echo "$JSON" | jq -r '.cost.total_cost_usd // 0')
-    
-    # Smart directory abbreviation
-    DIR_BASE=$(basename "$DIR")
-    if [[ "$DIR" == "$HOME" ]]; then
-      DIR_DISPLAY="~"
-    elif [[ "$DIR" == "$HOME"/* ]]; then
-      DIR_PARENT=$(dirname "''${DIR#$HOME/}" | head -c 1)
-      [[ "$DIR_PARENT" == "/" || "$DIR_PARENT" == "." ]] && DIR_DISPLAY="~/$DIR_BASE" || DIR_DISPLAY="~/$DIR_PARENT…/$DIR_BASE"
-    else
-      DIR_DISPLAY="/$DIR_BASE"
-    fi
+
+    # Session name (basename of the start directory)
+    DIR_DISPLAY=$(cc_session_name "$DIR")
     
     # Git branch/worktree detection
     cd "$DIR" 2>/dev/null || true
@@ -366,7 +359,7 @@ let
     MODEL=$(cc_model_abbrev "$(echo "$JSON_INPUT" | jq -r '.model.display_name // "Claude"')")
     
     ACCOUNT=$(cc_acct_abbrev "$ACCOUNT")
-    DIR=$(echo "$JSON_INPUT" | jq -r '.workspace.current_dir // "~"')
+    DIR=$(cc_session_dir "$JSON_INPUT")
     COST=$(echo "$JSON_INPUT" | jq -r '.cost.total_cost_usd // 0')
     SESSION_ID=$(echo "$JSON_INPUT" | jq -r '.session_id // ""')
     DURATION=$(echo "$JSON_INPUT" | jq -r '.cost.total_duration_ms // 0')
@@ -385,24 +378,8 @@ let
     DIM='\033[2m'
     BOLD='\033[1m'
     
-    # Directory with breadcrumb
-    if [[ "$DIR" == "$HOME" ]]; then
-      DIR_DISPLAY="~"
-    elif [[ "$DIR" == "$HOME"/* ]]; then
-      REL="''${DIR#$HOME/}"
-      IFS='/' read -ra PARTS <<< "$REL"
-      if [[ ''${#PARTS[@]} -gt 2 ]]; then
-        DIR_DISPLAY="~"
-        for ((i=0; i<''${#PARTS[@]}-1; i++)); do
-          DIR_DISPLAY+="/''${PARTS[$i]:0:1}"
-        done
-        DIR_DISPLAY+="/''${PARTS[-1]}"
-      else
-        DIR_DISPLAY="~/$REL"
-      fi
-    else
-      DIR_DISPLAY="''${DIR}"
-    fi
+    # Session name (basename of the start directory)
+    DIR_DISPLAY=$(cc_session_name "$DIR")
     
     # Enhanced git info
     cd "$DIR" 2>/dev/null || true
@@ -459,7 +436,7 @@ let
     ACCOUNT=$(echo "$JSON" | jq -r '.account // "user"')
     MODEL=$(cc_model_abbrev "$(echo "$JSON" | jq -r '.model.display_name // "Claude"')")
     ACCOUNT=$(cc_acct_abbrev "$ACCOUNT")
-    DIR=$(echo "$JSON" | jq -r '.workspace.current_dir // "~"')
+    DIR=$(cc_session_dir "$JSON")
     COST=$(echo "$JSON" | jq -r '.cost.total_cost_usd // 0')
     LINES_ADDED=$(echo "$JSON" | jq -r '.cost.total_lines_added // 0')
     LINES_REMOVED=$(echo "$JSON" | jq -r '.cost.total_lines_removed // 0')
@@ -476,11 +453,9 @@ let
     DIM='\033[2m'
     BOLD='\033[1m'
     
-    # Directory
-    DIR_NAME=$(basename "$DIR")
-    DIR_PARENT=$(dirname "$DIR")
-    [[ "$DIR_PARENT" == "$HOME" ]] && DIR_PARENT="~"
-    [[ "$DIR_PARENT" == "/" ]] && DIR_PARENT=""
+    # Session name (basename of the start directory)
+    DIR_NAME=$(cc_session_name "$DIR")
+    DIR_PARENT=""
     
     # Git info with ahead/behind indicators
     cd "$DIR" 2>/dev/null || true
@@ -543,9 +518,9 @@ let
     ACCOUNT=$(echo "$JSON" | jq -r '.account // "user"')
     MODEL=$(cc_model_abbrev "$(echo "$JSON" | jq -r '.model.display_name // "Claude"')")
     ACCOUNT=$(cc_acct_abbrev "$ACCOUNT")
-    DIR=$(echo "$JSON" | jq -r '.workspace.current_dir // "~"')
+    DIR=$(cc_session_dir "$JSON")
     COST=$(echo "$JSON" | jq -r '.cost.total_cost_usd // 0')
-    
+
     # Fast hash-based color (no external commands)
     HASH=0
     for ((i=0; i<''${#ACCOUNT}; i++)); do
@@ -558,15 +533,8 @@ let
     COLOR="''${COLORS[$COLOR_INDEX]}"
     RESET='\033[0m'
     
-    # Fast directory abbreviation (no subshells)
-    case "$DIR" in
-      "$HOME") DIR_DISPLAY="~" ;;
-      "$HOME"/*) 
-        REL="''${DIR#$HOME/}"
-        DIR_DISPLAY="~/''${REL##*/}"
-        ;;
-      *) DIR_DISPLAY="''${DIR##*/}" ;;
-    esac
+    # Session name (basename of the start directory)
+    DIR_DISPLAY=$(cc_session_name "$DIR")
     
     # Cached git info (updates every 5 seconds)
     GIT_CACHE="$CACHE_DIR/git-$(echo -n "$DIR" | md5sum | cut -c1-8)"
