@@ -135,15 +135,30 @@ if [ "$mode" = autoclear ]; then
   # whose result would land in a session that was just cleared. Prints the
   # reason, or nothing. AUTOPARK_CLAUDE_PID is set by the Stop hook that started
   # this job; AUTOPARK_PROC_ROOT is a test seam (default /proc).
+  # Only tasks of THIS conversation count: a background command keeps running
+  # across /clear, and one started before it (a forgotten `while :` poll) would
+  # otherwise block every later park of the worktree for good. A task belongs to
+  # this conversation when its id appears in the transcript or in one of its
+  # subagent transcripts (<transcript-without-.jsonl>/subagents/*.jsonl), where
+  # the tool result that started it names it. The tasks/ directory does not
+  # tell: it is keyed by the claude process's first session id, not the current one.
   bg_reason() {
     pr="${AUTOPARK_PROC_ROOT:-/proc}" cp="${AUTOPARK_CLAUDE_PID:-}"
     case "$cp" in '' | *[!0-9]*) return 0 ;; esac
-    ids=""
+    ids="" stale=""
     for st in "$pr"/[0-9]*/status; do
       [ "$(sed -n 's/^PPid:[[:space:]]*//p' "$st" 2>/dev/null)" = "$cp" ] || continue
       out="$(readlink -- "${st%/status}/fd/1" 2>/dev/null)" || continue
-      case "$out" in */tasks/*.output) out="${out##*/}"; ids="$ids ${out%.output}" ;; esac
+      case "$out" in */tasks/*.output) ;; *) continue ;; esac
+      id="${out##*/}" id="${id%.output}"
+      # An unreadable transcript keeps the task counted (fail safe: no clear).
+      if [ -r "$tp" ] && ! grep -qF -- "$id" "$tp" "${tp%.jsonl}"/subagents/*.jsonl 2>/dev/null; then
+        stale="$stale $id"
+      else
+        ids="$ids $id"
+      fi
     done
+    [ -z "$stale" ] || say "NOTE ignoring background task(s) from an earlier conversation:$stale"
     [ -z "$ids" ] || printf 'background task running:%s' "$ids"
   }
   # A busy skip ends the job (the EXIT trap releases the lock): when the woken

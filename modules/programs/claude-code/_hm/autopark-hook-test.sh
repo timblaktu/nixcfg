@@ -245,9 +245,21 @@ printf 'Name:\tzsh\nPPid:\t999\n' >"$proc/103/status"
 ln -s /tmp/claude-1000/key/other/tasks/notmine.output "$proc/103/fd/1"
 export AUTOPARK_PROC_ROOT="$proc" AUTOPARK_CLAUDE_PID=4242
 setup bgbash
-{ u 'work'; a "$P" 150000; s stop_hook_summary; } >"$tp"
+{ u 'work'; u 'Command running in background with ID: bgtask7.'; a "$P" 150000; s stop_hook_summary; } >"$tp"
 job
 if logged 'SKIP session busy again: background task running: bgtask7' && [ ! -s "$keys" ]; then pass 'background Bash running -> SKIP, nothing typed'; else fail "background Bash running -> SKIP ($(grep -F " $sid " "$log" | tail -n 1))"; fi
+# A background agent's Bash task is named only in its subagent transcript.
+setup bgagent
+{ u 'work'; a "$P" 150000; s stop_hook_summary; } >"$tp"
+mkdir -p "${tp%.jsonl}/subagents"; u 'Command running in background with ID: bgtask7.' >"${tp%.jsonl}/subagents/agent-x.jsonl"
+job
+if logged 'SKIP session busy again: background task running: bgtask7' && [ ! -s "$keys" ]; then pass 'background agent Bash running -> SKIP'; else fail "background agent Bash running -> SKIP ($(grep -F " $sid " "$log" | tail -n 1))"; fi
+rm -rf "${tp%.jsonl}/subagents"
+# A task started before a /clear (its id is not in this conversation) does not block.
+setup bgstale
+{ u 'work'; a "$P" 150000; s stop_hook_summary; } >"$tp"
+job
+if logged 'NOTE ignoring background task(s) from an earlier conversation: bgtask7' && logged 'OK sent /clear'; then pass 'task from an earlier conversation -> ignored, cleared'; else fail "task from an earlier conversation -> ignored, cleared ($(grep -F " $sid " "$log" | tail -n 1))"; fi
 rm -f "$proc/101/fd/1"; ln -s /dev/pts/3 "$proc/101/fd/1"
 setup bgdone
 { u 'work'; a "$P" 150000; s stop_hook_summary; } >"$tp"
