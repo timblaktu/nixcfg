@@ -54,10 +54,22 @@ in
       # name takes precedence over - and is not overwritten by - the prompt-derived
       # summary. Emitted only for the interactive path (server mode + headless have
       # already exec'd); a name the caller passed explicitly is respected.
+      # `--remote-control <name>` only names the link created AT LAUNCH. A link
+      # created later (a bare `/remote-control` after a failed start, or Remote
+      # Control re-activating after /clear) takes the session's custom title, else
+      # the AI title derived from the first prompt (e.g. "Next task from
+      # CONTINUE.md"). So also pass `--name <basename>`, which sets that custom title
+      # (claude-code 2.1.332: bridge title = launch RC name, else custom title, else
+      # AI title).
       rcAutoNameBlock = lib.optionalString remoteControlAutoName ''
-        if [[ ! "$*" =~ (^|[[:space:]])(--remote-control|--rc)([[:space:]]|=|$) ]]; then
-          __rc_name="''${PWD##*/}"
-          [ -n "$__rc_name" ] && set -- --remote-control "$__rc_name" "$@"
+        __rc_name="''${PWD##*/}"
+        if [ -n "$__rc_name" ]; then
+          if [[ ! "$*" =~ (^|[[:space:]])(-n|--name)([[:space:]]|=|$) ]]; then
+            set -- --name "$__rc_name" "$@"
+          fi
+          if [[ ! "$*" =~ (^|[[:space:]])(--remote-control|--rc)([[:space:]]|=|$) ]]; then
+            set -- --remote-control "$__rc_name" "$@"
+          fi
         fi
       '';
 
