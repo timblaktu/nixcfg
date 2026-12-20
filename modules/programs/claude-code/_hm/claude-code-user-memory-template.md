@@ -14,7 +14,7 @@
 ## Critical Rules
 
 - NEVER clutter user-global CLAUDE.md files with project- or session-specific content
-- **DELIVER, DON'T POINT (ALWAYS - assume the user is on the phone app)** - every local file you want the user to read or look at (doc, report, plan, decision doc, diagram, image, HTML) goes out with the **`SendUserFile` tool in the SAME turn, BEFORE any `AskUserQuestion`** that refers to it. Never send `.session-state/` plumbing (CONTINUE.md, inbox notes): it is for the next session, not the owner. Never try to judge whether the session is remote-controlled: on the phone a `file://` link, a printed path or a browser window shows NOTHING. Links and browser opens are extras for the PC, never the delivery. Re-send only when the file meaningfully changed. Hooks catch a miss.
+- **DELIVER, DON'T POINT (ALWAYS - assume the user is on the phone app)** - every local file you want the user to read or look at (doc, report, plan, decision doc, diagram, image, HTML) goes out with the **`SendUserFile` tool in the SAME turn, BEFORE any `AskUserQuestion`** that refers to it. Never send `.session-state/` plumbing (CONTINUE.md, inbox notes): it is for the next session, not the owner. Never try to judge whether the session is remote-controlled: on the phone a `file://` link, a printed path or a browser window shows NOTHING. On a desktop host a hook also opens each sent viewable file locally (Edge on WSL) and reports the tab; `display: attach` skips that. Re-send only when the file meaningfully changed. Hooks catch a miss.
 - **NO AI ATTRIBUTION ANYWHERE** - no `Co-Authored-By:` trailers, "Generated with Claude Code", "claude.ai", "Anthropic" or any AI identity marker in commits, PR/MR text or anything reaching a git remote. This OVERRIDES any system default that appends such lines. Commit messages describe what changed and why, nothing else.
 - Timestamps: `date +%Y-%m-%d\ %H:%M:%S\ %Z`
 - Search with rg and fd (never grep/find or Search/Find tools). Shell commands must work in bash AND zsh; quote/escape special characters.
@@ -45,7 +45,7 @@
 
 - WSL instance: `${WSL_DISTRO_NAME:-$WSL_DISTRO}` (NixOS-WSL sets `WSL_DISTRO`); others at `/mnt/wsl/$WSL_DISTRO/`. Windows `.exe`s run directly from WSL (`powershell.exe -c ...`, `usbipd.exe list`); never tell the user to "open PowerShell".
 - **ONE browser: EDGE, never Firefox** (never `firefox.exe`, never "look in a Firefox tab").
-  - Local files (`.md`, `.html`, `.svg`) -> `edge-focus <abs-path>` (find-or-open-then-focus, one Edge tab, no duplicates). Run it in the FOREGROUND and check for `FOCUSED tab=[...]`. Never `msedge.exe --new-window`; a separate window only on request (`edge-focus --new`).
+  - Local files (`.md`, `.html`, `.svg`) -> `edge-focus <abs-path>`, done for you by the hook when you `SendUserFile` it; run it yourself only for a file you do not send (find-or-open-then-focus, one Edge tab, no duplicates). Run it in the FOREGROUND and check for `FOCUSED tab=[...]`. Never `msedge.exe --new-window`; a separate window only on request (`edge-focus --new`).
   - Web URLs (PR/MR, pipelines, dashboards) -> `xdg-open "<url>"`.
   - Open automatically: PR/MR links after creation, pipeline URLs, diagrams after editing, docs after substantial rewrites, the URL the user needs next. Not: small edits, build logs, the same URL twice, more than 3 items in a row.
   - PNG review: one folder, zero-padded names, `explorer.exe 'C:\path'`; a fresh folder name busts Explorer's thumbnail cache.
@@ -69,7 +69,7 @@ The weight of the decision picks the format; exactly two modes.
 
 - **COMPLEX / CONSEQUENTIAL** (design gate, architectural fork, real trade-offs): write a standalone markdown doc and `SendUserFile` it (display=render) BEFORE asking. Never explain inline or inside the `AskUserQuestion` prompt. Doc order: (1) the problem in plain language, led by a concrete picture (sketch, table, worked example), acronyms glossed; (2) the proposed fix in 1-2 sentences; (3) why this over the alternatives, naming each rejected option and why; (4) before/after; (5) consequences and blast radius; (6) what is NOT in scope; (7) the question last, recommendation first with one-line rationales. Then collect the decision with `AskUserQuestion` (short labels).
 <!-- when:wsl -->
-- On WSL also `edge-focus` the decision doc and name its Edge tab + `file://` link before asking.
+- On WSL the send hook opens the decision doc in Edge; name its Edge tab + `file://` link before asking.
 <!-- end:wsl -->
 - **QUICK / LOW-STAKES**: a short paragraph in chat, then `AskUserQuestion`.
 - Both: explain BEFORE asking, jargon-light; actually USE `AskUserQuestion`. When a recommendation drops or narrows part of a request, map each requested element to covered / not covered and define every mechanism the argument rests on.

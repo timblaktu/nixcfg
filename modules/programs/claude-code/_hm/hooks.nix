@@ -139,6 +139,14 @@ let
       export PATH=${makeBinPath [ pkgs.jq pkgs.coreutils pkgs.gnugrep pkgs.gnused ]}:$PATH
     '' + builtins.readFile ./deliver-check.sh);
 
+  # Open sent files locally (cfg.hooks.openLocal): PostToolUse on SendUserFile
+  # runs the platform opener (edge-focus on WSL, open, xdg-open). Openers
+  # such as edge-focus come from the user's PATH, which is kept after ours.
+  openLocalScript = pkgs.writeShellScript "claude-open-local"
+    (''
+      export PATH=${makeBinPath [ pkgs.jq pkgs.coreutils ]}:$PATH
+    '' + builtins.readFile ./open-local.sh);
+
   # bashSafety.blockRgReplace: is there an rg call with a bundled -r group?
   # Scoped to rg's own arguments (see rg-replace-check.sh).
   rgReplaceCheckScript = pkgs.writeShellScript "claude-rg-replace-check"
@@ -719,6 +727,21 @@ in
           when interactive, BLOCK headless; honors `CLAUDE_HOOKS_BYPASS`.
         '';
       };
+      blockSharedRbind = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Block a recursive bind mount (`mount --rbind`, `mount -R`, `-o rbind`)
+          unless the same command also cuts propagation (`--make-rslave`,
+          `--make-rprivate`, `--make-slave`, `--make-private`) or runs inside
+          `unshare`. systemd makes `/` and `/sys/fs/cgroup` SHARED, so an rbind
+          copy joins the host mounts' peer groups and a later `umount -R` of the
+          copy propagates back and unmounts the HOST's submounts. A chroot built
+          with `mount --rbind /sys R/sys` + `umount -R` once removed the host's
+          /sys/fs/cgroup; systemd then failed host-wide (memory
+          wsl-system-switch-unmounted-cgroups). Honors `CLAUDE_HOOKS_BYPASS`.
+        '';
+      };
     };
 
     # Plan 056 P7 — secret-dump prevention interlocks. Mechanical enforcement of
@@ -1034,6 +1057,25 @@ in
         description = ''
           Stop hook: block the end of a turn ONCE when the final message
           points at an unsent doc. Never blocks when stop_hook_active is set.
+        '';
+      };
+    };
+
+    # Open sent files locally (open-local.sh). SendUserFile reaches the phone;
+    # on a desktop host the same files are also opened on this machine, so the
+    # owner sees them on the PC without the model remembering a second step.
+    openLocal = {
+      enable = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          PostToolUse hook on SendUserFile: open each sent file that exists,
+          is viewable (.md/.html/.htm/.svg/.png/.jpg/.jpeg/.gif/.pdf) and was
+          not sent with display "attach", using the platform opener:
+          edge-focus on WSL, open on macOS, xdg-open on a Linux desktop
+          (DISPLAY/WAYLAND_DISPLAY), nothing elsewhere. Runtime knobs:
+          CLAUDE_OPEN_LOCAL=0 disables it, CLAUDE_OPEN_LOCAL_CMD overrides
+          the opener. Skipped under CLAUDE_BURNDOWN=1.
         '';
       };
     };
@@ -1906,6 +1948,29 @@ in
           '';
           continueOnError = false;
           timeout = 5;
+        })
+        ++ lib.optional cfg.hooks.bashSafety.blockSharedRbind (mkHook {
+          matcher = "Bash";
+          command = ''
+            ${guardrailPrelude}
+            cmd="$(${pkgs.jq}/bin/jq -r '.tool_input.command // empty' 2>/dev/null)"
+            [ -z "$cmd" ] && exit 0
+            # A recursive bind mount of a SHARED source (systemd's default for /
+            # and /sys/fs/cgroup) joins the host mounts' peer groups; a later
+            # `umount -R` of the copy propagates back and unmounts the host's
+            # submounts (memory wsl-system-switch-unmounted-cgroups). Flag a
+            # `mount` invocation carrying --rbind, a short group with R (-R), or
+            # an -o list containing rbind, unless the same command also cuts
+            # propagation (--make-r?slave / --make-r?private) or uses unshare.
+            if printf '%s' "$cmd" | ${pkgs.gnugrep}/bin/grep -Eq '(^|[[:space:];&|/])mount[[:space:]]' \
+              && printf '%s' "$cmd" | ${pkgs.gnugrep}/bin/grep -Eq '(^|[[:space:]])(--rbind|-[a-zA-Z]*R[a-zA-Z]*|-o[[:space:]]*[^[:space:]]*rbind)([[:space:]]|$)' \
+              && ! printf '%s' "$cmd" | ${pkgs.gnugrep}/bin/grep -Eq -- '--make-r?(slave|private)|(^|[[:space:];&|/])unshare[[:space:]]'; then
+              gr_block "bashSafety.blockSharedRbind" "🚫 bashSafety: recursive bind mount (--rbind / -R / -o rbind) without cutting mount propagation. WHY: / and /sys/fs/cgroup are SHARED mounts here, so the rbind copy joins the host's peer groups and a later 'umount -R' of it unmounts the HOST's submounts (a chroot doing exactly this once removed /sys/fs/cgroup and took systemd + nix down host-wide). TO PROCEED NOW: in the SAME command follow the rbind with 'mount --make-rslave DST' (e.g. mount --rbind /sys R/sys && mount --make-rslave R/sys), or run the whole setup inside 'unshare -m --propagation private ...'; for a deliberate exception relaunch claude with CLAUDE_HOOKS_BYPASS=1. TO AVOID IN FUTURE: never rbind /sys, /dev, /proc or / without --make-rslave. See docs/claude-code-session-guardrails.md."
+            fi
+            exit 0
+          '';
+          continueOnError = false;
+          timeout = 5;
         });
       };
 
@@ -2317,6 +2382,20 @@ in
             timeout = 5;
           });
         };
+
+      # Open sent files locally: after SendUserFile, the platform opener shows
+      # the same files on this machine (edge-focus on WSL). Waits up to 15s
+      # for the openers, so the timeout sits above that.
+      openLocalHooks = lib.optionalAttrs cfg.hooks.openLocal.enable {
+        PostToolUse = [
+          (mkHook {
+            matcher = "SendUserFile";
+            command = "${openLocalScript} hook";
+            continueOnError = true;
+            timeout = 25;
+          })
+        ];
+      };
     in
     mergeHookSets [
       # Base scaffold — every known event present so cleanHooks/hasHooks can
@@ -2339,6 +2418,7 @@ in
       memoryCurationHooks
       inboxBusHooks
       deliverCheckHooks
+      openLocalHooks
       # Plan 046 T5 — user-defined custom hooks. Freeform attrs keyed by event
       # name; concatenated alongside the categorized hooks so users can express
       # arbitrary entry types (http, mcp_tool, prompt, agent) and per-entry
