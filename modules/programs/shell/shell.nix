@@ -127,7 +127,9 @@ in
             VISUAL = "nvim";
             PAGER = "less";
             LESS = "-R";
-            TERM = "xterm-256color";
+            # No TERM here: the terminal (xterm-256color) and tmux
+            # (tmux-256color) each set the right value, and forcing it from
+            # zshenv would mislabel shells inside tmux (no italics/undercurl).
           };
 
           completionInit = ''

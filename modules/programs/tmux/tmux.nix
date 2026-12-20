@@ -137,7 +137,10 @@ in
 
         # Status bar components - pointer char only shown when nested
         pointerChar = "→";
-        statusLeft = "#[''$lock_open]#(pgrep tmux | wc -l | awk '$1 > 1 {print \"${pointerChar}\"}')#[''$style_normal]#{=10;p10:host_short} %b %d %T";
+        # A "..." string, so $lock_open needs no '' escape (that is only for
+        # ''...'' strings); a '' here reached tmux literally and broke the style.
+        # \\\" emits \" so the awk quotes survive tmux's own "..." parsing.
+        statusLeft = "#[$lock_open]#(pgrep tmux | wc -l | awk '$1 > 1 {print \\\"${pointerChar}\\\"}')#[$style_normal]#{=10;p10:host_short} %b %d %T";
         statusRight = "${batterySection} ${cpuRamSection}";
 
         # ---- COMMAND-STATUS WINDOW STYLING ----
@@ -331,14 +334,9 @@ in
                 set -g default-command "exec ${if config.programs.zsh.enable then "${config.programs.zsh.package}/bin/zsh" else "${pkgs.bash}/bin/bash"}"
               '' + ''
                 # ---- TERMINAL AND COLOR SETTINGS ----
-                set -g default-terminal "tmux-256color"
-                set -ga terminal-overrides ",*256col*:Tc"
-                set -ga terminal-overrides ",alacritty:Tc"
-                set -ga terminal-overrides ",xterm-kitty:Tc"
-                set -ga terminal-overrides ",*:bold=\\E[1m"
-                set -ga terminal-overrides ",*:dim=\\E[2m"
-                set -ga terminal-overrides ",*:smul=\\E[4m"
-                set -ga terminal-overrides ",*:sitm=\\E[3m"
+                # default-terminal and terminal-overrides live in the `sensible`
+                # plugin's extraConfig below so they load before any plugin
+                # run-shell (see the comment there).
                 # (Removed 2026-08-17: `terminal-features ",*:focus:0"`. It stripped
                 # the focus capability so tmux never requested focus reports from the
                 # terminal - which also blocks neovim's FocusGained. It was a
@@ -361,9 +359,11 @@ in
                 # every side wherever it sits. #00181e is a darker shade of the
                 # Solarized Dark background (#002b36); on other dark themes it still
                 # reads as "dimmer". Only default-background cells change; text
-                # colours are untouched.
+                # colours are untouched. The active pane needs bg=terminal (the
+                # terminal's own background): bg=default in window-active-style
+                # means "no override", so it would inherit #00181e too.
                 set -g window-style 'bg=#00181e'
-                set -g window-active-style 'bg=default'
+                set -g window-active-style 'bg=terminal'
 
                 # ---- WINDOW MANAGEMENT ----
                 set -g renumber-windows on
@@ -524,7 +524,29 @@ in
               '';
 
               plugins = with pkgs.tmuxPlugins; [
-                sensible
+                {
+                  # Terminal capabilities go FIRST. Home Manager writes each
+                  # plugin's extraConfig before its run-shell, and all plugins
+                  # before programs.tmux.extraConfig. At boot the plugin
+                  # run-shells (resurrect/continuum restore) take seconds, and a
+                  # client that attaches meanwhile is set up without these
+                  # overrides: no Tc/RGB, so hex colours like the inactive-pane
+                  # #00181e fall back to near-black until it reattaches.
+                  plugin = sensible;
+                  extraConfig = ''
+                    set -g default-terminal "tmux-256color"
+                    # Reset first: -ga appends, so every config reload added
+                    # another copy of the whole list.
+                    set -su terminal-overrides
+                    set -ga terminal-overrides ",*256col*:Tc"
+                    set -ga terminal-overrides ",alacritty:Tc"
+                    set -ga terminal-overrides ",xterm-kitty:Tc"
+                    set -ga terminal-overrides ",*:bold=\\E[1m"
+                    set -ga terminal-overrides ",*:dim=\\E[2m"
+                    set -ga terminal-overrides ",*:smul=\\E[4m"
+                    set -ga terminal-overrides ",*:sitm=\\E[3m"
+                  '';
+                }
                 yank
                 {
                   plugin = resurrect;

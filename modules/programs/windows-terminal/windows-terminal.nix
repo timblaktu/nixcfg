@@ -36,6 +36,12 @@
           # Color scheme name
           profiles.defaults.colorScheme = cfg.colorScheme.name;
 
+          # Bold text keeps its colour and only gets a heavier font. WT's
+          # default ("bright") swaps bold colours for the bright palette,
+          # which in Solarized is the grey ramp: bold blue (ls directories)
+          # then looks like plain text and bold black vanishes.
+          profiles.defaults.intenseTextStyle = "bold";
+
           # Keybindings array
           inherit (cfg) keybindings;
 
@@ -142,11 +148,6 @@
 
           echo "  Found settings at: $SETTINGS_PATH"
 
-          # Create backup
-          BACKUP_PATH="$SETTINGS_PATH.backup-$(date +%Y%m%d-%H%M%S)"
-          cp "$SETTINGS_PATH" "$BACKUP_PATH"
-          echo "  Backup created: $BACKUP_PATH"
-
           # Required settings as JSON
           REQUIRED_JSON='${requiredSettingsJson}'
 
@@ -163,6 +164,17 @@
           if [[ $? -eq 0 ]] && [[ -s "$SETTINGS_PATH.tmp" ]]; then
             # Validate the JSON
             if ${pkgs.jq}/bin/jq empty "$SETTINGS_PATH.tmp" 2>/dev/null; then
+              # Compare semantically (jq -S) so WT's own reformatting is not
+              # a change; back up and replace only when settings really differ.
+              # Without this every switch left one more identical backup.
+              if ${pkgs.diffutils}/bin/cmp -s <(${pkgs.jq}/bin/jq -S . "$SETTINGS_PATH") <(${pkgs.jq}/bin/jq -S . "$SETTINGS_PATH.tmp"); then
+                rm -f "$SETTINGS_PATH.tmp"
+                echo "  Settings already up to date (no backup needed)."
+                exit 0
+              fi
+              BACKUP_PATH="$SETTINGS_PATH.backup-$(date +%Y%m%d-%H%M%S)"
+              cp "$SETTINGS_PATH" "$BACKUP_PATH"
+              echo "  Backup created: $BACKUP_PATH"
               mv "$SETTINGS_PATH.tmp" "$SETTINGS_PATH"
               echo "Settings merged successfully!"
 
@@ -230,7 +242,10 @@
                 purple = "#d33682";
                 cyan = "#2aa198";
                 white = "#eee8d5";
-                brightBlack = "#002b36";
+                # base01, Solarized's "comment" grey. It must differ from the
+                # background: palette colour 8 is what zsh autosuggestions
+                # (fg=8) and syntax-highlight comments are drawn in.
+                brightBlack = "#586e75";
                 brightRed = "#cb4b16";
                 brightGreen = "#586e75";
                 brightYellow = "#657b83";
@@ -238,8 +253,9 @@
                 brightPurple = "#6c71c4";
                 brightCyan = "#93a1a1";
                 brightWhite = "#fdf6e3";
-                cursorColor = "#FFFFFF";
-                selectionBackground = "#FFFFFF";
+                # Not pure white: a white selection made selected text white on white.
+                cursorColor = "#93a1a1";
+                selectionBackground = "#264f5a";
               };
               description = "Color scheme definition";
             };
