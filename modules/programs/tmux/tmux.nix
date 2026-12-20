@@ -356,13 +356,14 @@ in
                 # tmux draws borders only BETWEEN panes, so a pane touching the
                 # window edge shows its highlighted border on 2 of 4 sides at most.
                 # Dimming the inactive panes' background marks the active pane on
-                # every side wherever it sits. #00181e is a darker shade of the
-                # Solarized Dark background (#002b36); on other dark themes it still
-                # reads as "dimmer". Only default-background cells change; text
-                # colours are untouched. The active pane needs bg=terminal (the
-                # terminal's own background): bg=default in window-active-style
-                # means "no override", so it would inherit #00181e too.
-                set -g window-style 'bg=#00181e'
+                # every side wherever it sits. #00131a is a darker shade of the
+                # terminal background (#00222b, a darkened Solarized base03); on
+                # other dark themes it still reads as "dimmer". Only
+                # default-background cells change; text colours are untouched.
+                # The active pane needs bg=terminal (the terminal's own
+                # background): bg=default in window-active-style means "no
+                # override", so it would inherit #00131a too.
+                set -g window-style 'bg=#00131a'
                 set -g window-active-style 'bg=terminal'
 
                 # ---- WINDOW MANAGEMENT ----
@@ -531,7 +532,7 @@ in
                   # run-shells (resurrect/continuum restore) take seconds, and a
                   # client that attaches meanwhile is set up without these
                   # overrides: no Tc/RGB, so hex colours like the inactive-pane
-                  # #00181e fall back to near-black until it reattaches.
+                  # #00131a fall back to near-black until it reattaches.
                   plugin = sensible;
                   extraConfig = ''
                     set -g default-terminal "tmux-256color"

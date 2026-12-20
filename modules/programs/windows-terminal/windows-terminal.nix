@@ -232,7 +232,9 @@
               type = types.attrs;
               default = {
                 name = "Solarized Dark (Correct)";
-                background = "#002b36";
+                # Darker than Solarized base03 (#002b36), same hue: owner preference.
+                # tmux's active pane uses bg=terminal, so it follows this value.
+                background = "#00222b";
                 foreground = "#839496";
                 black = "#073642";
                 red = "#dc322f";
