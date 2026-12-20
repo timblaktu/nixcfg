@@ -354,6 +354,17 @@ in
                 set -g pane-border-status top
                 set -g pane-border-format "#{?pane_active,#[fg=colour51 bold],#[fg=colour238]}"
 
+                # ---- ACTIVE PANE HIGHLIGHT ----
+                # tmux draws borders only BETWEEN panes, so a pane touching the
+                # window edge shows its highlighted border on 2 of 4 sides at most.
+                # Dimming the inactive panes' background marks the active pane on
+                # every side wherever it sits. #00181e is a darker shade of the
+                # Solarized Dark background (#002b36); on other dark themes it still
+                # reads as "dimmer". Only default-background cells change; text
+                # colours are untouched.
+                set -g window-style 'bg=#00181e'
+                set -g window-active-style 'bg=default'
+
                 # ---- WINDOW MANAGEMENT ----
                 set -g renumber-windows on
                 set -g bell-action any
