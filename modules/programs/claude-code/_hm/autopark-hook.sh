@@ -384,8 +384,13 @@ tp_size() { stat -c %s -- "$(field transcript_path)" 2>/dev/null || printf 0; }
 turn_get() { jq -r --arg k "$1" '(.[$k] // 0) | if type == "number" then . else 0 end' "$turns_file" 2>/dev/null || printf 0; }
 # turn_end: this hook lets the turn end (another Stop hook may still block it;
 # the transcript then grows past `size` and the watcher sees the turn running).
+# prev_ended_at = the end of the PREVIOUS turn: a stop that follows a block
+# (stop_hook_active) is the same turn ending again, so it does not shift it.
+# Two turn ends after a close-out's end mark = a turn ran after it (VOIDED).
 turn_end() {
-  fact_put "$turns_file" '.sid = $s | .prev_ended_at = (.ended_at // null) | .ended_at = $n | .size = $z' \
+  te_flt='.sid = $s | .prev_ended_at = (.ended_at // null) | .ended_at = $n | .size = $z'
+  [ "$(field stop_hook_active)" != true ] || te_flt='.sid = $s | .ended_at = $n | .size = $z'
+  fact_put "$turns_file" "$te_flt" \
     --arg s "$sid" --argjson n "$(now_s)" --argjson z "$(tp_size)" || true
 }
 record_pane() {

@@ -416,6 +416,12 @@ e1="$(jget "$tf" .ended_at)"
 a 'more' 51000 >>"$tp"
 ev stop '{"last_assistant_message":"more"}' >/dev/null
 if [ "$(jget "$tf" .prev_ended_at)" = "$e1" ] && [ "$(jget "$tf" .size)" = "$(stat -c %s "$tp")" ]; then pass 'second turn end keeps prev_ended_at'; else fail "second turn end keeps prev_ended_at ($(cat "$tf"))"; fi
+jq -c '.prev_ended_at = 7 | .ended_at = 8' "$tf" >"$tf.x" && mv -f "$tf.x" "$tf"
+a 'sent the file' 51500 >>"$tp"
+ev stop '{"last_assistant_message":"sent the file","stop_hook_active":true}' >/dev/null
+if [ "$(jget "$tf" .prev_ended_at)" = 7 ] && [ "$(jget "$tf" .ended_at)" != 8 ] && [ "$(jget "$tf" .size)" = "$(stat -c %s "$tp")" ]; then
+  pass 'end after a block (stop_hook_active) = same turn: prev_ended_at kept'
+else fail "end after a block keeps prev_ended_at ($(cat "$tf"))"; fi
 af="$facts/asks/$sid.json"
 a 'big' 160000 >>"$tp"
 s2="$(jget "$tf" .size)"

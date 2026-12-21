@@ -149,6 +149,20 @@ in
             touch $out
           '';
 
+        # Auto-park watcher decision (autopark-decide.jq): a pure jq function
+        # from one pane's facts to {state, step, why, stuck}, driven by a table:
+        # every state, each HARD GATE clause false alone (never /clear), the
+        # SAFE-TO-TYPE guard and the four stall classes seen live.
+        autopark-decide =
+          pkgs.runCommand "autopark-decide"
+            {
+              meta = { description = "Auto-park watcher decide table: states, HARD GATE, stall classes"; timeout = 60; };
+              nativeBuildInputs = [ pkgs.bash pkgs.jq pkgs.coreutils pkgs.gnugrep ];
+            } ''
+            bash ${../programs/claude-code/_hm/autopark-decide-test.sh} ${../programs/claude-code/_hm/autopark-decide.jq}
+            touch $out
+          '';
+
         # Session continuity file (.session-state/CONTINUE.md): the real
         # `claude-closeout continue ...` in a temp git repo - heading/cap/plan
         # validation, stamp, Decisions merge and trim, check exit codes, render.

@@ -188,6 +188,7 @@ let
       "claude-code-memory-share"
       "claude-code-open-local"
       "autopark-hook"
+      "autopark-decide"
       "continue-cli"
       "continue-inject"
       "decision-capture"
