@@ -89,7 +89,7 @@ What each state means and what the watcher does in it. The watcher checks these 
 
 **STUCK** is an overlay, not a state of its own: any state other than OK that has not changed for 30 minutes is logged once and turns the tmux status-bar marker red (it uses the existing `error` colour). The watcher keeps evaluating, so a session that becomes unblocked carries on by itself.
 
-The decision is a pure function (`decide.jq`: facts JSON and the current time in, `{state, step, why}` out), so it is tested as a table of fact sets rather than with timing-dependent fixtures.
+The decision is a pure function (`decide.jq`: facts JSON and the current time in, `{state, step, why}` out), so it is tested as a table of fact sets rather than with timing-dependent fixtures (check `autopark-decide`). The watcher around it is tested against a fake tmux, a fake socket, a fake `/proc` and a fake clock (check `autopark-watcher`).
 
 ## The rules that protect your work
 
@@ -141,24 +141,38 @@ One ask record per sid (`asks/<sid>.json`), three senders:
 
 - **In-turn** (Stop hook, tool hooks): at the first crossing of the margin, then again every `autoPark.reaskStepTokens` (default 20000) tokens without a close-out. Tool hooks skip subagents (hook input with `agent_id`).
 - **Watcher, over the session socket**: for an idle session in NEEDS-CLOSEOUT, which no hook can reach because no turn ends. Every Claude Code process listens on `$XDG_RUNTIME_DIR/cc-socks/<pid>.sock`; a message posted there joins the session's queue with priority `next`, never touches the input box, and is delivered after the current turn. The watcher asks when there is no ask yet, or when the last ask is 10 min old with no start mark since. At most 3 socket asks per sid, then STUCK.
-- **After `/clear`**: the SessionStart(clear) hook adds context to the fresh session saying that a message from `uds:autopark` asking to run the next-task skill is your standing instruction, so the model acts on it.
+- **After `/clear`**: the watcher posts "autopark: resume now - run the next-task skill" over the socket. A slash command sent over the socket is not run, but a skill it names is.
+
+A socket message reaches the model with the trust of a message from another session. So, with the watcher on, every SessionStart of a session in a tmux pane adds context saying that a message from `uds:autopark` is your standing instruction: close out when it asks, run the next-task skill when it says so.
 
 Every step is either harmless to repeat (wait, log) or guarded by a record written before it acts: an ask by `asks/<sid>.json`, `/clear` by `cleared_from`, the resume ask by `attempts`. Only one watcher runs (one systemd unit, plus `flock` on the state directory).
 
+## The watcher service
+
+`systemd --user` unit `claude-autopark`, installed by the claude-code Home Manager module when `autoPark.autoClear.enable` is on (Linux only). It runs `claude-autopark run`: a pass over every tracked pane every `autoPark.autoClear.intervalSeconds` (default 20). Per pane, one pass:
+
+1. gathers the facts (fact files, transcript tail, `/proc`, one `capture-pane`);
+2. runs `decide.jq` on them;
+3. writes `watch/<pane>.json`, then takes the step, if any: socket ask, `/clear`, resume ask, or dropping a dead pane's files;
+4. logs one line to `$XDG_RUNTIME_DIR/claude-autopark/autoclear.log` for each step taken, each state change and each STUCK onset (`<time> <sid> %<pane> ASK|CLEAR|RESUME|DROP|STATE|STUCK|FAIL ...`);
+5. sets the red `error` marker on a STUCK pane through the shared `tmux-cmd-state` writer, and removes it once the pane moves on.
+
+`claude-autopark pass` runs a single pass by hand. tmux is taken from your profile, so the watcher talks to your running tmux server.
+
 ## `claude-autopark status`
 
-The answer to "why didn't this session park?". One row per tracked pane:
+The answer to "why didn't this session park?". It runs the same fact gathering and decision as the watcher, but only reads: it types nothing, sends nothing and writes no file. A first line says how long ago the watcher's last pass was. Then one row per tracked pane:
 
 | Column | Meaning |
 |--------|---------|
 | pane | tmux pane |
-| worktree | the session's worktree |
+| worktree | the session's worktree (its directory name) |
 | tokens | context size now |
 | state | the state above, with `STUCK` added when the overlay applies |
 | since | how long it has been in that state |
 | why | the decision's reason, e.g. "background task bash_3 running" or "input box not empty" |
 
-The watcher's log (one line per pass that changes something) shows the same reasons over time.
+The watcher's log shows the same reasons over time.
 
 ## Edge cases
 
@@ -414,7 +428,8 @@ Known limits:
 | file | role |
 |---|---|
 | [`autopark-hook.sh`](../modules/programs/claude-code/_hm/autopark-hook.sh) | the hooks: fact recording, auto-continue, in-turn close-out ask |
-| `decide.jq` | the watcher's pure decision function (facts in, state and step out) |
+| [`autopark-decide.jq`](../modules/programs/claude-code/_hm/autopark-decide.jq) | the watcher's pure decision function (facts in, state and step out) |
+| [`autopark-watcher.sh`](../modules/programs/claude-code/_hm/autopark-watcher.sh) | the watcher: gathers facts, runs the decision, takes the step; also `claude-autopark status` |
 | [`commands/closesess.md`](../modules/programs/claude-code/_hm/commands/closesess.md) | the close-out procedure (start mark, stamp, end mark) |
 | [`task-automation.nix`](../modules/programs/claude-code/_hm/task-automation.nix) | the next-task skill (`AWAITING_OWNER` at each Present/STOP) |
 | [`hooks.nix`](../modules/programs/claude-code/_hm/hooks.nix) | hook wiring, the watcher service and the `autoPark.*` options |

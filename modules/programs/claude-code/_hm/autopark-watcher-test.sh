@@ -1,0 +1,271 @@
+# Fixture test for autopark-watcher.sh (flake check `autopark-watcher`).
+#   bash autopark-watcher-test.sh <watcher>
+# Drives the real watcher (gather -> autopark-decide.jq -> one step) against
+# fact files, a fake tmux (records keystrokes and markers), a fake socat (a
+# "socket" is a file the message is appended to), a fake /proc and a fake
+# clock (AUTOPARK_NOW). Never touches a real tmux server or Claude session.
+set -u
+w="$1"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+fails=0 n=0
+pass() { n=$((n + 1)); printf 'ok   %s\n' "$1"; }
+fail() { n=$((n + 1)); printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
+check() { if eval "$2"; then pass "$1"; else fail "$1"; fi; }
+
+export XDG_RUNTIME_DIR="$work/run"
+export AUTOPARK_PROC_ROOT="$work/proc" AUTOPARK_SOCK_DIR="$work/socks"
+export AUTOPARK_THRESHOLD=150000 AUTOPARK_STOP_MARGIN=25000
+export FAKE="$work/fake"
+unset CLAUDE_PID TMUX TMUX_PANE
+dir="$XDG_RUNTIME_DIR/claude-autopark"
+log="$dir/autoclear.log"
+mkdir -p "$dir/panes" "$dir/turns" "$dir/asks" "$dir/watch" "$AUTOPARK_PROC_ROOT" "$AUTOPARK_SOCK_DIR" "$FAKE" "$work/bin"
+: >"$FAKE/keys"
+: >"$FAKE/marks"
+: >"$log"
+
+# Fake tmux. capture-pane prints $FAKE/screen.<pane> (default: an empty input
+# box); with screen.<pane>.once present the NEXT capture shows that file instead
+# (a draft typed between two captures). send-keys is recorded; Enter runs
+# $FAKE/onenter.<pane> (stands in for SessionStart(clear)). display answers the
+# socket path and the pane's @cmd_state (kept by the fake marker writer).
+{ printf '#!%s\n' "$BASH"; cat <<'EOF'; } >"$work/bin/tmux"
+pane=""
+for a in "$@"; do case "$a" in %*) pane="${a#%}" ;; esac; done
+case "$1" in
+  capture-pane)
+    if [ -f "$FAKE/screen.$pane" ]; then cat -- "$FAKE/screen.$pane"
+    else printf '%s\n' 'some output' '----' '❯ ' '----' '' '' ''; fi
+    if [ -f "$FAKE/screen.$pane.once" ]; then mv -f -- "$FAKE/screen.$pane.once" "$FAKE/screen.$pane"; fi ;;
+  send-keys)
+    printf '%s\n' "$*" >>"$FAKE/keys"
+    if [ "${!#}" = Enter ] && [ -f "$FAKE/onenter.$pane" ]; then bash "$FAKE/onenter.$pane"; fi ;;
+  display)
+    case "$*" in
+      *socket_path*) printf '%s\n' "$FAKE/tmux-sock" ;;
+      *cmd_state*) cat -- "$FAKE/state.$pane" 2>/dev/null || printf '\n' ;;
+    esac ;;
+  *) exit 1 ;;
+esac
+EOF
+# Fake socat: `socat -t 2 - UNIX-CONNECT:<path>`; the socket must exist.
+{ printf '#!%s\n' "$BASH"; cat <<'EOF'; } >"$work/bin/socat"
+s="${!#}"; s="${s#UNIX-CONNECT:}"
+[ -e "$s" ] || exit 1
+cat >>"$s"
+EOF
+# Fake tmux-cmd-state writer: records TMUX + TMUX_PANE + state.
+{ printf '#!%s\n' "$BASH"; cat <<'EOF'; } >"$work/bin/tmux-cmd-state"
+printf '%s %s %s\n' "${TMUX:-}" "${TMUX_PANE:-}" "$1" >>"$FAKE/marks"
+if [ "$1" = clear ]; then rm -f -- "$FAKE/state.${TMUX_PANE#%}"; else printf '%s\n' "$1" >"$FAKE/state.${TMUX_PANE#%}"; fi
+EOF
+chmod +x "$work/bin/tmux" "$work/bin/socat" "$work/bin/tmux-cmd-state"
+export PATH="$work/bin:$PATH" AUTOPARK_TMUX_STATE="$work/bin/tmux-cmd-state"
+
+N=1000000
+u() { jq -cn --arg t "$1" '{type: "user", isSidechain: false, message: {role: "user", content: $t}}'; }
+a() { jq -cn --arg t "$1" --argjson n "${2:-1000}" '{type: "assistant", isSidechain: false, message: {role: "assistant", content: [{type: "text", text: $t}], usage: {input_tokens: 10, cache_read_input_tokens: ($n - 10), cache_creation_input_tokens: 0}}}'; }
+size() { stat -c %s -- "$1"; }
+run_pass() { AUTOPARK_NOW="$1" "$w" pass; }
+keys_for() { grep -c -- "-t %$1 " "$FAKE/keys" || true; }
+clears_for() { grep -c -- "-t %$1 -l /clear" "$FAKE/keys" || true; }
+sock_lines() { if [ -f "$AUTOPARK_SOCK_DIR/$1.sock" ]; then wc -l <"$AUTOPARK_SOCK_DIR/$1.sock"; else printf 0; fi; }
+watch() { jq -r "$2" "$dir/watch/$1.json" 2>/dev/null; }
+loglines() { grep -c -- "$1" "$log" || true; }
+stamp() { # stamp ROOT SID EPOCH: a close-out CONTINUE.md stamp
+  printf '<!-- continue v1 written=x epoch=%s sid=%s head=abc branch=b transcript=/t -->\n# CONTINUE - x\n' "$3" "$2" >"$1/.session-state/CONTINUE.md"
+}
+# session PANE PID SID: a live claude process with a socket, a worktree and a
+# transcript at 160k tokens whose last turn ended and nothing ran since.
+session() {
+  sp="$1" spid="$2" ssid="$3"
+  root="$work/$ssid" tp="$work/$ssid/t.jsonl"
+  mkdir -p "$root/.session-state/closeout-started" "$root/.session-state/closeout-done" "$AUTOPARK_PROC_ROOT/$spid"
+  : >"$AUTOPARK_SOCK_DIR/$spid.sock"
+  { u 'work on the plan'; a 'did it' 160000; } >"$tp"
+  jq -cn --arg p "$sp" --arg s "$ssid" --arg t "$tp" --arg r "$root" --argjson c "$spid" \
+    '{pane: $p, sid: $s, transcript: $t, root: $r, claude_pid: $c, source: "startup", at: 1}' >"$dir/panes/$sp.json"
+  jq -cn --argjson e $((N - 2000)) --argjson z "$(size "$tp")" '{started_at: ($e - 100), ended_at: $e, size: $z}' >"$dir/turns/$ssid.json"
+}
+# complete PANE PID SID: session + a complete close-out after an ask, the turn
+# ended after the end mark, and the watcher saw an empty box for 100 s.
+complete() {
+  session "$@"
+  printf '%s\n' $((N - 500)) >"$root/.session-state/closeout-started/$3"
+  stamp "$root" "$3" $((N - 400))
+  printf '%s\n' $((N - 300)) >"$root/.session-state/closeout-done/$3"
+  jq -cn --argjson n $((N - 600)) '{first_tokens: 150000, last_tokens: 150000, last_at: $n, count: 1, via: "stop"}' >"$dir/asks/$3.json"
+  jq -cn --argjson n $((N - 700)) --argjson e $((N - 200)) --argjson z "$(size "$tp")" \
+    '{started_at: $n, ended_at: $e, prev_ended_at: ($n - 100), size: $z}' >"$dir/turns/$3.json"
+  jq -cn --arg s "$3" --argjson n $((N - 100)) --argjson z "$(size "$tp")" --arg r "$root" --arg t "$tp" \
+    '{state: "WAITING", since: $n, sid: $s, input_empty_since: $n, transcript_size: $z, root: $r, transcript: $t}' >"$dir/watch/$1.json"
+}
+
+# --- A. Full cycle: ask -> close-out -> guarded /clear -> resume ask -> STUCK -> resumed
+session 5 4242 s1
+root5="$root" tp5="$tp"
+run_pass $N
+msg="$(head -n 1 "$AUTOPARK_SOCK_DIR/4242.sock" 2>/dev/null)"
+check 'idle over the threshold -> one socket close-out ask' '[ "$(sock_lines 4242)" = 1 ]'
+check 'socket ask is one JSON user line, priority next, from uds:autopark' \
+  '[ "$(printf "%s" "$msg" | jq -r "[.type, .message.role, .priority, .from] | join(\",\")")" = "user,user,next,uds:autopark" ]'
+check 'socket ask names the closesess skill' 'printf "%s" "$msg" | jq -r .message.content | grep -q "closesess skill"'
+check 'ask recorded: asks/<sid>.json socket=1 via socket, old flag file' \
+  '[ "$(jq -r "[.socket, .via, .count] | join(\",\")" "$dir/asks/s1.json")" = "1,socket,1" ] && [ "$(cat "$dir/s1")" = 160000 ]'
+check 'ASK logged' '[ "$(loglines "s1 %5 ASK NEEDS-CLOSEOUT")" = 1 ]'
+check 'nothing typed for the ask' '[ "$(keys_for 5)" = 0 ]'
+run_pass $((N + 20))
+check 'asked 20 s ago -> no second ask' '[ "$(sock_lines 4242)" = 1 ] && [ "$(watch 5 .state)" = NEEDS-CLOSEOUT ]'
+# The session closes out: start mark, CONTINUE.md stamp, end mark, then the turn ends.
+printf '%s\n' $((N + 30)) >"$root5/.session-state/closeout-started/s1"
+stamp "$root5" s1 $((N + 40))
+printf '%s\n' $((N + 50)) >"$root5/.session-state/closeout-done/s1"
+a 'closed out' 165000 >>"$tp5"
+jq -c --argjson e $((N + 60)) --argjson z "$(size "$tp5")" '.ended_at = $e | .size = $z' "$dir/turns/s1.json" >"$work/x" && mv -f "$work/x" "$dir/turns/s1.json"
+printf '%s\n' 'output' '----' '❯ half-typed draft' '----' >"$FAKE/screen.5"
+run_pass $((N + 70))
+check 'draft in the input box -> WAITING, nothing typed' '[ "$(watch 5 .state)" = WAITING ] && [ "$(watch 5 .why)" = "input box not empty" ] && [ "$(keys_for 5)" = 0 ]'
+rm -f "$FAKE/screen.5"
+run_pass $((N + 90))
+run_pass $((N + 110))
+check 'box empty for 20 s only -> still WAITING' '[ "$(watch 5 .state)" = WAITING ] && [ "$(keys_for 5)" = 0 ]'
+# Enter = SessionStart(clear): the pane gets a new sid and a fresh transcript
+# holding only the echo of the /clear command.
+cat >"$FAKE/onenter.5" <<EOF
+u2='{"type":"user","isSidechain":false,"message":{"role":"user","content":"<command-name>/clear</command-name>"}}'
+printf '%s\n' "\$u2" >"$root5/t2.jsonl"
+jq -cn --arg t "$root5/t2.jsonl" --arg r "$root5" '{pane: "5", sid: "s2", transcript: \$t, root: \$r, claude_pid: 4242, source: "clear", at: 2}' >"$dir/panes/5.json"
+EOF
+run_pass $((N + 125))
+check 'empty >= 30 s, gate holds -> /clear + Enter typed once' \
+  '[ "$(clears_for 5)" = 1 ] && grep -qx -- "send-keys -t %5 Enter" "$FAKE/keys" && [ "$(keys_for 5)" = 2 ]'
+check 'cleared_from written, CLEAR logged' '[ "$(watch 5 .cleared_from)" = s1 ] && [ "$(loglines "s1 %5 CLEAR READY-TO-CLEAR")" = 1 ]'
+run_pass $((N + 130))
+check 'new sid after the gated /clear -> resume ask over the socket' \
+  '[ "$(sock_lines 4242)" = 2 ] && [ "$(tail -n 1 "$AUTOPARK_SOCK_DIR/4242.sock" | jq -r .message.content)" = "autopark: resume now - run the next-task skill" ]'
+check 'resume recorded (resume_sid, attempts=1), RESUME logged' \
+  '[ "$(watch 5 "[.state, .resume_sid, .attempts] | join(\",\")")" = "CLEARED,s2,1" ] && [ "$(loglines "s2 %5 RESUME CLEARED")" = 1 ]'
+run_pass $((N + 150))
+check 'resume asked 20 s ago -> wait' '[ "$(sock_lines 4242)" = 2 ]'
+run_pass $((N + 320))
+check 'no turn 3 min after the resume ask -> asked once more' '[ "$(sock_lines 4242)" = 3 ] && [ "$(watch 5 .attempts)" = 2 ]'
+run_pass $((N + 520))
+check 'still no turn -> STUCK logged, red (error) marker via the writer with the tmux socket' \
+  '[ "$(loglines "s2 %5 STUCK CLEARED")" = 1 ] && grep -qx -- "$FAKE/tmux-sock,0,0 %5 error" "$FAKE/marks" && [ "$(sock_lines 4242)" = 3 ]'
+run_pass $((N + 540))
+check 'STUCK logged once, marker not re-written' '[ "$(loglines "s2 %5 STUCK")" = 1 ] && [ "$(grep -c "%5 error" "$FAKE/marks")" = 1 ]'
+{ u 'Another Claude session sent a message: autopark: resume now - run the next-task skill'; a 'resuming' 40000; } >>"$root5/t2.jsonl"
+run_pass $((N + 560))
+check 'the next-task turn started -> OK, marker cleared' '[ "$(watch 5 .state)" = OK ] && grep -qx -- "$FAKE/tmux-sock,0,0 %5 clear" "$FAKE/marks"'
+check '/clear was the only keystroke, typed once in the whole cycle' '[ "$(keys_for 5)" = 2 ]'
+
+N=$((N + 10000)) # each section later than the last: every pass visits every pane
+# --- B. The facts are gathered again right before typing: a draft typed
+#     between the decision and the keystroke stops the /clear.
+complete 6 4343 b1
+printf '%s\n' 'output' '----' '❯ ' '----' >"$FAKE/screen.6"
+printf '%s\n' 'output' '----' '❯ typed just now' '----' >"$FAKE/screen.6.once"
+run_pass $N
+check 're-gather before typing sees the draft -> nothing typed' '[ "$(keys_for 6)" = 0 ] && [ "$(watch 6 .state)" = WAITING ] && [ "$(watch 6 .cleared_from)" = null ]'
+
+N=$((N + 10000)) # each section later than the last: every pass visits every pane
+# --- C. /clear is never typed twice for the same sid.
+complete 7 4545 c1
+run_pass $N
+run_pass $((N + 20))
+check '/clear sent, sid unchanged -> wait, no second /clear' '[ "$(clears_for 7)" = 1 ] && [ "$(watch 7 .state)" = READY-TO-CLEAR ]'
+run_pass $((N + 90))
+check '/clear not taking after 60 s -> STUCK, still one /clear' '[ "$(clears_for 7)" = 1 ] && [ "$(loglines "c1 %7 STUCK READY-TO-CLEAR")" = 1 ]'
+
+N=$((N + 10000)) # each section later than the last: every pass visits every pane
+# --- D. A background task of this conversation holds the clear; one from an
+#     earlier conversation does not.
+complete 8 4646 d1
+mkdir -p "$AUTOPARK_PROC_ROOT/5555/fd"
+printf 'Name:\tbash\nPPid:\t4646\n' >"$AUTOPARK_PROC_ROOT/5555/status"
+ln -s /tmp/claude/tasks/bgtask1.output "$AUTOPARK_PROC_ROOT/5555/fd/1"
+printf '%s\n' '{"type":"user","isSidechain":false,"message":{"role":"user","content":[{"type":"tool_result","content":"started bgtask1"}]}}' >>"$work/d1/t.jsonl"
+jq -c --argjson z "$(size "$work/d1/t.jsonl")" '.size = $z' "$dir/turns/d1.json" >"$work/x" && mv -f "$work/x" "$dir/turns/d1.json"
+jq -c --argjson z "$(size "$work/d1/t.jsonl")" '.transcript_size = $z' "$dir/watch/8.json" >"$work/x" && mv -f "$work/x" "$dir/watch/8.json"
+run_pass $N
+check 'background task of this conversation -> WAITING, nothing typed' \
+  '[ "$(keys_for 8)" = 0 ] && [ "$(watch 8 .why)" = "background task running (1)" ]'
+rm -f "$AUTOPARK_PROC_ROOT/5555/fd/1"
+ln -s /tmp/claude/tasks/oldtask9.output "$AUTOPARK_PROC_ROOT/5555/fd/1"
+run_pass $((N + 20))
+check 'a task from an earlier conversation does not count -> /clear' '[ "$(clears_for 8)" = 1 ]'
+rm -rf "$AUTOPARK_PROC_ROOT/5555"
+
+N=$((N + 10000)) # each section later than the last: every pass visits every pane
+# --- E. The old detached auto-clear job holds its lock: the watcher does not type.
+complete 9 4747 e1
+mkdir -p "$dir/e1.clearing"
+run_pass $N
+check 'old auto-clear job running -> nothing typed' '[ "$(keys_for 9)" = 0 ] && watch 9 .why | grep -q "old auto-clear job"'
+rmdir "$dir/e1.clearing"
+
+N=$((N + 10000)) # each section later than the last: every pass visits every pane
+# --- F. A dialog holds the clear.
+complete 13 4848 f1
+printf '%s\n' 'Bash command' '' 'Do you want to proceed?' '❯ 1. Yes' '  2. No' >"$FAKE/screen.13"
+run_pass $N
+check 'dialog open -> WAITING, nothing typed' '[ "$(keys_for 13)" = 0 ] && [ "$(watch 13 .why)" = "a dialog is open" ]'
+
+N=$((N + 10000)) # each section later than the last: every pass visits every pane
+# --- G. The claude process is gone: the pane's files are dropped.
+session 10 9999 g1
+rm -rf "$AUTOPARK_PROC_ROOT/9999"
+printf '{"state":"OK","sid":"g1"}\n' >"$dir/watch/10.json"
+run_pass $N
+check 'dead claude process -> pane + watch files removed, DROP logged' \
+  '[ ! -e "$dir/panes/10.json" ] && [ ! -e "$dir/watch/10.json" ] && [ "$(loglines "g1 %10 DROP GONE")" = 1 ]'
+
+N=$((N + 10000)) # each section later than the last: every pass visits every pane
+# --- H. An unreachable socket is logged as a failure (and counted as an ask).
+session 11 4949 h1
+rm -f "$AUTOPARK_SOCK_DIR/4949.sock"
+run_pass $N
+check 'socket missing -> FAIL logged, ask recorded' '[ "$(loglines "h1 %11 FAIL ask NEEDS-CLOSEOUT")" = 1 ] && [ "$(jq -r .socket "$dir/asks/h1.json")" = 1 ]'
+
+N=$((N + 10000)) # each section later than the last: every pass visits every pane
+# --- I. The owner typed /clear after a full close-out: resume; without a full
+#     close-out: nothing.
+complete 12 5050 i0
+mkdir -p "$work/i1"
+printf '%s\n' '{"type":"user","isSidechain":false,"isMeta":true,"message":{"role":"user","content":"hook context"}}' >"$work/i1/t.jsonl"
+jq -cn --arg t "$work/i1/t.jsonl" --arg r "$work/i0" '{pane: "12", sid: "i1", transcript: $t, root: $r, claude_pid: 5050, source: "clear", at: 3}' >"$dir/panes/12.json"
+run_pass $N
+check 'owner /clear after a gated close-out -> resume ask' \
+  '[ "$(sock_lines 5050)" = 1 ] && [ "$(watch 12 .state)" = CLEARED ] && [ "$(keys_for 12)" = 0 ]'
+N=$((N + 10000))
+complete 14 5151 j0
+rm -f "$work/j0/.session-state/closeout-done/j0"
+mkdir -p "$work/j1"
+: >"$work/j1/t.jsonl"
+jq -cn --arg t "$work/j1/t.jsonl" --arg r "$work/j0" '{pane: "14", sid: "j1", transcript: $t, root: $r, claude_pid: 5151, source: "clear", at: 3}' >"$dir/panes/14.json"
+run_pass $N
+check 'owner /clear without an end mark -> OK, no resume ask' '[ "$(sock_lines 5151)" = 0 ] && [ "$(watch 14 .state)" = OK ]'
+
+N=$((N + 10000)) # each section later than the last: every pass visits every pane
+# --- J. status: one row per pane, read-only.
+before="$(cat "$dir"/watch/*.json | md5sum)"
+out="$(AUTOPARK_NOW=$((N + 40)) "$w" status)"
+printf '%s\n' "$out"
+check 'status: header and the watcher heartbeat' 'printf "%s\n" "$out" | grep -q "^PANE  *WORKTREE  *TOKENS  *STATE  *SINCE  *WHY" && printf "%s\n" "$out" | grep -q "^watcher: last pass"'
+check 'status: a row per pane with state, tokens and why' \
+  'printf "%s\n" "$out" | grep -q "^%13 .*160k *WAITING.*a dialog is open"'
+check 'status: STUCK shown' 'printf "%s\n" "$out" | grep -q "^%7 .*READY-TO-CLEAR STUCK"'
+check 'status acts on nothing' '[ "$(cat "$dir"/watch/*.json | md5sum)" = "$before" ] && [ "$(clears_for 13)" = 0 ]'
+
+# --- K. One watcher: `run` exits while another holds the lock.
+exec 8>"$dir/watch.lock"
+flock -n 8
+AUTOPARK_INTERVAL=1 timeout 5 "$w" run
+rc=$?
+check 'second watcher exits (lock held)' '[ "$rc" = 1 ] && [ "$(loglines "SKIP watcher: another watcher")" = 1 ]'
+exec 8>&-
+
+printf '%s checks\n' "$n"
+[ "$fails" = 0 ] || { printf '%s check(s) failed\n' "$fails"; printf -- '--- log\n'; cat "$log"; exit 1; }
+printf 'all autopark-watcher checks passed\n'

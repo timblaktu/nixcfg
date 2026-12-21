@@ -163,6 +163,29 @@ in
             touch $out
           '';
 
+        # Auto-park watcher (autopark-watcher.sh): the real gather -> decide ->
+        # one-step loop against fact files, a fake tmux (keystrokes, markers),
+        # a fake socket, a fake /proc and a fake clock: socket ask, guarded
+        # /clear (re-checked right before typing, never twice per sid), resume
+        # ask, STUCK marker, `claude-autopark status`, single instance.
+        autopark-watcher =
+          let
+            watcher = pkgs.writeShellScript "autopark-watcher-under-test"
+              (''
+                export PATH=${lib.makeBinPath [ pkgs.jq pkgs.coreutils pkgs.util-linux pkgs.gnused pkgs.gnugrep pkgs.gawk ]}:$PATH
+                export CONTINUE_LIB=${../programs/claude-code/_hm/continue-lib.sh}
+                export AUTOPARK_DECIDE=${../programs/claude-code/_hm/autopark-decide.jq}
+              '' + builtins.readFile ../programs/claude-code/_hm/autopark-watcher.sh);
+          in
+          pkgs.runCommand "autopark-watcher"
+            {
+              meta = { description = "Auto-park watcher: socket ask, guarded /clear, resume, STUCK, status (fakes)"; timeout = 120; };
+              nativeBuildInputs = [ pkgs.bash pkgs.jq pkgs.coreutils pkgs.gnugrep pkgs.util-linux ];
+            } ''
+            bash ${../programs/claude-code/_hm/autopark-watcher-test.sh} ${watcher}
+            touch $out
+          '';
+
         # Session continuity file (.session-state/CONTINUE.md): the real
         # `claude-closeout continue ...` in a temp git repo - heading/cap/plan
         # validation, stamp, Decisions merge and trim, check exit codes, render.

@@ -189,6 +189,7 @@ let
       "claude-code-open-local"
       "autopark-hook"
       "autopark-decide"
+      "autopark-watcher"
       "continue-cli"
       "continue-inject"
       "decision-capture"

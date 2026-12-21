@@ -276,6 +276,7 @@ let
       export AUTOPARK_AUTOCLEAR_SECS=${toString cfg.autoPark.autoClear.delaySeconds}
       export AUTOPARK_AUTOCLEAR_RESUME=${if cfg.autoPark.autoClear.resume then "1" else "0"}
       export AUTOPARK_AUTOCLEAR_SKIP_INVIEW=${if cfg.autoPark.autoClear.skipInView then "1" else "0"}
+      export AUTOPARK_WATCHER=${if cfg.autoPark.autoClear.enable && pkgs.stdenv.hostPlatform.isLinux then "1" else "0"}
       export AUTOPARK_TMUX_STATE=${lib.optionalString cfg.tmuxStatus.enable "${tmuxCmdState.mkHelper { }}/bin/tmux-cmd-state"}
     '' + builtins.readFile ./autopark-hook.sh);
   # settings.json invokes the hook through this STABLE path, never the store
@@ -286,6 +287,26 @@ let
   # account), so one path serves every account.
   autoparkHookRelPath = ".local/share/claude-code/hooks/claude-autopark-hook";
   autoparkHookPath = "${config.home.homeDirectory}/${autoparkHookRelPath}";
+
+  # Auto-park watcher (cfg.autoPark.autoClear): one systemd user service that
+  # every 20 s derives each tmux pane's state from the hooks' fact files
+  # (autopark-decide.jq, a pure function) and takes at most one step: socket
+  # ask, guarded /clear, resume ask. Also the `claude-autopark status` CLI.
+  # tmux is NOT pinned here: it is resolved from the user's PATH at run time,
+  # so the watcher talks to the running server with a matching client (same
+  # rule as the tmux-cmd-state writer).
+  autoparkWatcherScript = pkgs.writeShellScript "claude-autopark-watcher"
+    (''
+      export PATH=${makeBinPath [ pkgs.jq pkgs.coreutils pkgs.util-linux pkgs.gnused pkgs.gnugrep pkgs.gawk pkgs.socat ]}:$PATH
+      export CONTINUE_LIB=${./continue-lib.sh}
+      export AUTOPARK_DECIDE=${./autopark-decide.jq}
+      export AUTOPARK_THRESHOLD=${toString cfg.autoPark.thresholdTokens}
+      export AUTOPARK_STOP_MARGIN=${toString cfg.autoPark.stopMarginTokens}
+      export AUTOPARK_INTERVAL=''${AUTOPARK_INTERVAL:-${toString cfg.autoPark.autoClear.intervalSeconds}}
+      export AUTOPARK_TMUX_STATE=${lib.optionalString cfg.tmuxStatus.enable "${tmuxCmdState.mkHelper { }}/bin/tmux-cmd-state"}
+    '' + builtins.readFile ./autopark-watcher.sh);
+  autoparkCli = pkgs.writeShellScriptBin "claude-autopark" ''exec ${autoparkWatcherScript} "$@"'';
+  autoparkWatcherOn = cfg.autoPark.enable && cfg.autoPark.autoClear.enable && pkgs.stdenv.hostPlatform.isLinux;
 
   # Decision capture (cfg.hooks.decisionCapture): the owner's AskUserQuestion
   # answers go into CONTINUE.md "## Decisions + why" as they are made
@@ -1482,7 +1503,21 @@ in
           then it types /clear. Any failed check leaves the PARKED marker for the
           owner. It never exits or relaunches a session; see `resume` for /next-task.
           Log: $XDG_RUNTIME_DIR/claude-autopark/autoclear.log.
+
+          On Linux this also runs the auto-park watcher, the systemd user
+          service `claude-autopark`: every `intervalSeconds` it derives each
+          tmux pane's state from the hooks' fact files and takes at most one
+          step: a close-out ask over the session socket, `/clear` (only after
+          a complete /closesess and an input box empty for 30 s), then a socket
+          ask to run the next-task skill. A pane that does not move for 30 min
+          is marked STUCK (red tmux marker). `claude-autopark status` shows
+          every pane's state and why it waits. See docs/claude-code-autopark.md.
         '';
+      };
+      intervalSeconds = mkOption {
+        type = types.ints.positive;
+        default = 20;
+        description = "Seconds between two passes of the auto-park watcher over all panes.";
       };
       delaySeconds = mkOption {
         type = types.ints.unsigned;
@@ -1573,7 +1608,20 @@ in
   # `types.attrs` merge would not have filtered).
   # Plan 072 T5: claude-closeout / claude-continuity-check / claude-memcheck on
   # PATH (the /closesess command depends on them; module-global like the hooks).
-  config.home.packages = lib.mkIf cfg.enable sessionToolPackages;
+  config.home.packages = lib.mkIf cfg.enable (sessionToolPackages ++ lib.optional cfg.autoPark.enable autoparkCli);
+  # The auto-park watcher service (see autoparkWatcherScript). One instance:
+  # the unit, plus a flock on its state directory.
+  config.systemd.user.services.claude-autopark = lib.mkIf (cfg.enable && autoparkWatcherOn) {
+    Unit.Description = "Claude Code auto-park watcher (close-out ask, guarded /clear, resume)";
+    Service = {
+      ExecStart = "${autoparkWatcherScript} run";
+      Restart = "always";
+      RestartSec = 20;
+      # tmux from the user's profile (see autoparkWatcherScript).
+      Environment = [ "PATH=${config.home.profileDirectory}/bin:/etc/profiles/per-user/${config.home.username}/bin:/run/current-system/sw/bin:/usr/local/bin:/usr/bin:/bin" ];
+    };
+    Install.WantedBy = [ "default.target" ];
+  };
   config.home.file = lib.mkIf cfg.enable (
     lib.optionalAttrs cfg.autoPark.enable
       {

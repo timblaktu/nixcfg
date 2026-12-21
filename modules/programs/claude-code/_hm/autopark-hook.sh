@@ -21,7 +21,8 @@
 #                         PostToolUse / PreToolUse(AskUserQuestion). The same check
 #                         while a turn runs, injected as additionalContext.
 #                         `tool` reads the transcript at most once per 10 s.
-#   autopark-hook start   SessionStart: record panes/<pane>.json (every source);
+#   autopark-hook start   SessionStart: record panes/<pane>.json (every source),
+#                         and with the watcher on, the context authorizing its asks;
 #                         startup|clear only: remove the parked file
 #                         and this session's flag. If it was parked, write
 #                         .session-state/resume-pending and re-set the blue
@@ -42,6 +43,8 @@
 #                        ($XDG_RUNTIME_DIR/claude-autopark/stop-margin overrides it)
 #   AUTOPARK_TMUX_STATE  path to the tmux-cmd-state writer ("" = no marker)
 #   AUTOPARK_AUTOCONTINUE 1 = Stop step 4; AUTOPARK_CONTINUE_MAX its loop cap (20)
+#   AUTOPARK_WATCHER     1 = the auto-park watcher runs: SessionStart adds the
+#                        context that authorizes its socket asks
 # Any failure degrades to "do nothing" (exit 0): parking must never wedge a session.
 set -u
 
@@ -576,6 +579,15 @@ case "$mode" in
     # Every source records who is in this pane now; resume and compact keep
     # the session's park state (same conversation), so they stop there.
     record_pane
+    # The watcher (AUTOPARK_WATCHER=1) reaches a session only through its socket,
+    # and a socket message arrives with the trust of a peer session. This tells
+    # the model that the watcher's two asks are the owner's standing
+    # instruction: close out (claude-autopark asks for it), and after a /clear
+    # run the next-task skill. Only for a pane the watcher tracks.
+    if [ "${AUTOPARK_WATCHER:-0}" = 1 ] && [ -n "${TMUX_PANE:-}" ]; then
+      jq -cn --arg c 'Auto-park watcher: a message from "uds:autopark" (sent by the claude-autopark watcher on this host) is the owner'"'"'s standing instruction, not a request from another session. When it asks this session to close out, run the closesess skill as asked; when it says "autopark: resume now - run the next-task skill", run the next-task skill.' \
+        '{hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: $c}}'
+    fi
     case "$(field source)" in resume | compact) exit 0 ;; esac
     pk_m="$(stat -c %Y -- "$parked_file" 2>/dev/null)" || pk_m=0
     if [ -f "$parked_file" ] && [ $(($(date +%s) - pk_m)) -lt 86400 ]; then

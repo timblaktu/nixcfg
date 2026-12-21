@@ -496,6 +496,21 @@ sid=cont2 root="$work/cont2" tp="$work/cont2/transcript.jsonl"; mkdir -p "$root"
 out="$(AUTOPARK_AUTOCONTINUE=0 ev stop '{"last_assistant_message":"answer"}')"
 if [ -z "$out" ]; then pass 'AUTOPARK_AUTOCONTINUE=0 -> stop allowed'; else fail "AUTOPARK_AUTOCONTINUE=0 -> stop allowed ($out)"; fi
 export AUTOPARK_AUTOCONTINUE=0 AUTOPARK_STOP_MARGIN=0
+
+# 24. With the watcher on, SessionStart (every source) adds the context that
+#     makes its socket asks the owner's standing instruction; off, nothing.
+sid=wctx root="$work/wctx" tp="$work/wctx/transcript.jsonl"; mkdir -p "$root"; : >"$tp"
+out="$(AUTOPARK_WATCHER=1 ev start '{"source":"clear"}')"
+out2="$(AUTOPARK_WATCHER=1 ev start '{"source":"resume"}')"
+if [ "$(printf '%s' "$out" | jq -r .hookSpecificOutput.hookEventName)" = SessionStart ] &&
+  printf '%s' "$out" | jq -r .hookSpecificOutput.additionalContext | grep -qF 'uds:autopark' &&
+  printf '%s' "$out" | jq -r .hookSpecificOutput.additionalContext | grep -qF 'autopark: resume now - run the next-task skill' &&
+  printf '%s' "$out2" | grep -qF 'uds:autopark'; then
+  pass 'watcher on: SessionStart authorizes the uds:autopark asks'
+else fail "watcher on: SessionStart authorizes the uds:autopark asks ($out | $out2)"; fi
+out="$(AUTOPARK_WATCHER=0 ev start '{"source":"clear"}')"
+out2="$(unset TMUX_PANE; AUTOPARK_WATCHER=1 ev start '{"source":"clear"}')"
+if [ -z "$out$out2" ]; then pass 'watcher off (or no tmux pane): SessionStart adds nothing'; else fail "watcher off: SessionStart adds nothing ($out$out2)"; fi
 unset CLAUDE_PID
 
 # 19. No job leaves its lock behind, whatever it skipped on.
