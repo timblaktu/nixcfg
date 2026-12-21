@@ -326,8 +326,14 @@ decide() { printf '%s' "$1" | jq -c -f "$decide_jq" 2>/dev/null; }
 
 # ---- actions -----------------------------------------------------------------
 
+# ask_text TOKENS THRESHOLD [HINT]: HINT (decide's .hint) names what is wrong
+# with an earlier close-out and the exact remedy; it replaces the generic steps.
 ask_text() {
-  printf 'autopark (owner'"'"'s standing instruction): context is %s tokens (park threshold %s). Close out now: finish or checkpoint the current step and start no new work, then run the closesess skill (/closesess); its last step writes the end mark (`claude-closeout done`). Once the close-out is complete and this turn has ended, the watcher clears this session and resumes it with the next-task skill.' "$1" "$2"
+  if [ -n "${3:-}" ]; then
+    printf 'autopark (owner'"'"'s standing instruction): context is %s tokens (park threshold %s) and this session'"'"'s close-out is not valid yet. %s Once it is and this turn has ended, the watcher clears this session and resumes it with the next-task skill.' "$1" "$2" "$3"
+  else
+    printf 'autopark (owner'"'"'s standing instruction): context is %s tokens (park threshold %s). Close out now: finish or checkpoint the current step and start no new work, then run the closesess skill (/closesess); its last step writes the end mark (`claude-closeout done`). Once the close-out is complete and this turn has ended, the watcher clears this session and resumes it with the next-task skill.' "$1" "$2"
+  fi
 }
 resume_text='autopark: resume now - run the next-task skill'
 
@@ -411,7 +417,7 @@ pass_one() {
       tok="$(printf '%s' "$facts" | jq -r '.tokens // 0')"
       record_socket_ask "$g_sid" "$tok" || { say "$g_sid" "$p" "FAIL ask: cannot write the ask record"; return 0; }
       put "$dir/watch/$p.json" "$w_new"
-      if send_sock "$g_pid" "$(ask_text "$tok" "$(printf '%s' "$facts" | jq -r .threshold)")"; then
+      if send_sock "$g_pid" "$(ask_text "$tok" "$(printf '%s' "$facts" | jq -r .threshold)" "$(printf '%s' "$d" | jq -r '.hint // empty')")"; then
         say "$g_sid" "$p" "ASK $state: $why"
       else say "$g_sid" "$p" "FAIL ask $state: socket $sockdir/$g_pid.sock not reachable"; fi
       ;;

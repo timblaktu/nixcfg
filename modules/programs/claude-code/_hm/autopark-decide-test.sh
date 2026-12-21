@@ -71,6 +71,22 @@ row 'VOIDED: a 2nd turn ended after it'       VOIDED         ask        false '.
 row 'VOIDED, turn running'                    VOIDED         wait       false '.turn.started_at = 98500 | .running = true'
 row 'VOIDED, socket asks spent'               VOIDED         none       true  '.turn.started_at = 98500 | .ask.socket = 3'
 row 'VOIDED, then re-asked (no start yet)'    NEEDS-CLOSEOUT wait       false '.turn.started_at = 98500 | .ask.last_at = 99900'
+# Re-ask answered with only `claude-closeout done` (live: %17, %21, %62).
+RECONF='.ask.count = 2 | .ask.last_at = 99800 | .closeout.done = 99850 | .turn.started_at = 99800 | .turn.ended_at = 99860 | .turn.prev_ended_at = 99000'
+row 're-ask, re-confirmed with done only'     READY-TO-CLEAR clear      false "$RECONF"
+row 'first ask, done only (old close-out)'    NEEDS-CLOSEOUT wait       false "$RECONF"' | .ask.count = 1'
+row 'first ask, done only, 11 min later'      NEEDS-CLOSEOUT ask        false "$RECONF"' | .ask.count = 1 | .now = 100500'
+row 're-ask, stale CONTINUE.md -> no clear'   NEEDS-CLOSEOUT wait       false "$RECONF"' | .closeout.continue_at = 95500'
+row 're-ask, stale CONTINUE.md, 11 min later' NEEDS-CLOSEOUT ask        false "$RECONF"' | .closeout.continue_at = 95500 | .now = 100500'
+row 're-confirmed, then voided again'         VOIDED         ask        false "$RECONF"' | .turn.started_at = 99900 | .now = 100500'
+hint_of() { printf '%s' "$BASE" | jq -c "$1" | jq -r -f "$decide" | jq -r '.hint // "-"'; }
+n=$((n + 1)); case "$(hint_of "$RECONF"' | .closeout.continue_at = 95500 | .now = 100500')" in
+  *'CONTINUE.md (written '*') is older than'*'claude-closeout continue write'*) pass 'hint: stale CONTINUE.md names the file and the remedy' ;;
+  *) fail "hint: stale CONTINUE.md ($(hint_of "$RECONF"' | .closeout.continue_at = 95500 | .now = 100500'))" ;; esac
+n=$((n + 1)); case "$(hint_of '.turn.started_at = 98500')" in
+  *'`claude-closeout done` is enough'*) pass 'hint: voided says done is enough when nothing changed' ;;
+  *) fail "hint: voided ($(hint_of '.turn.started_at = 98500'))" ;; esac
+n=$((n + 1)); if [ "$(hint_of '.ask = null | .closeout = {}')" = - ]; then pass 'hint: none on a first ask'; else fail 'hint: first ask has a hint'; fi
 
 # --- HARD GATE: each clause false alone -> no /clear
 row 'gate 1 false: no end mark'               CLOSING        wait       false '.closeout.done = null'

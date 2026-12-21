@@ -80,7 +80,10 @@
 #
 # HARD GATE (all on the same pass):
 #   1 closeout.done exists
-#   2 ask.last_at <= started <= continue_at <= done
+#   2 ask.last_at <= started <= continue_at <= done; on a RE-ask (ask.count
+#     >= 2) also started <= continue_at <= done with ask.last_at <= done: the
+#     session re-confirmed its CONTINUE.md is current with `claude-closeout
+#     done` (the hook's "parked" rule) instead of redoing the whole close-out
 #   3 turn.ended_at >= done and no turn running since
 #   4 no background task, no dialog
 # SAFE-TO-TYPE: input empty now and continuously for >= 30 s
@@ -105,7 +108,8 @@ def g1($f): done($f) != null;
 # $need_ask: a watcher-typed /clear needs an ask; an owner-typed one does not.
 def g2($f; $need_ask):
   done($f) != null and started($f) != null and cont($f) != null
-  and (if ask_at($f) == null then ($need_ask | not) else ask_at($f) <= started($f) end)
+  and (if ask_at($f) == null then ($need_ask | not)
+       else ask_at($f) <= started($f) or ((($f.ask.count | num) // 1) >= 2 and ask_at($f) <= done($f)) end)
   and started($f) <= cont($f) and cont($f) <= done($f);
 def g3($f): done($f) != null and (($f.turn.ended_at | num) // -1) >= done($f) and (($f.running // false) | not);
 def g4($f): (($f.bg_tasks // 0) == 0) and (($f.dialog // false) | not);
@@ -129,18 +133,30 @@ def base:
      or ($sid_changed and ($w.cleared_from != null and $w.cleared_from == $w.sid or $prev_gate))) as $owed
   | (if $w.resume_sid == .sid then ($w.attempts // 0) else 0 end) as $att
   | ($now - (($w.step_at | num) // 0)) as $since_step
-  # A close-out ask is due: none yet; a close-out finished since the last ask
-  # (voided or invalid: last ask <= end mark); or the last ask is 10 min old
-  # and no close-out started since it.
+  # A close-out ask is due: none yet; or the last ask is 10 min old and either
+  # a close-out finished since it (voided or out of order: last ask <= end
+  # mark) or no close-out started since it. Never sooner: a session that
+  # answers with only `claude-closeout done` would otherwise be re-asked every
+  # pass and go STUCK in a minute (seen live 2026-12-21).
   | ($ask == null
-     or (done($f) != null and ask_at($f) != null and ask_at($f) <= done($f))
-     or (($now - (ask_at($f) // 0)) >= ask_retry and (started($f) == null or started($f) < ask_at($f)))) as $ask_due
+     or (($now - (ask_at($f) // 0)) >= ask_retry
+         and ((done($f) != null and ask_at($f) != null and ask_at($f) <= done($f))
+              or started($f) == null or started($f) < ask_at($f)))) as $ask_due
+  # What is wrong with the close-out, for the re-ask text.
+  | def hm: strflocaltime("%H:%M");
+    (if $ask == null or done($f) == null then null
+     elif voided($f) then "A turn ran after your close-out's end mark. If nothing changed since your CONTINUE.md, running `claude-closeout done` is enough; otherwise run the closesess skill again."
+     elif cont($f) == null then "No .session-state/CONTINUE.md stamp was found for this session: run the closesess skill (its step 5 writes it), then `claude-closeout done`."
+     elif started($f) != null and cont($f) < started($f) then "Your .session-state/CONTINUE.md (written \(cont($f) | hm)) is older than this close-out's start mark (\(started($f) | hm)): rewrite it (`claude-closeout continue write`, step 5 of the closesess skill), then run `claude-closeout done`."
+     elif cont($f) > done($f) then "Your .session-state/CONTINUE.md was rewritten after the end mark: run `claude-closeout done` again."
+     elif ask_at($f) > done($f) then "Your last close-out ended before this ask: run the closesess skill again (or, if nothing changed since your CONTINUE.md, `claude-closeout done`)."
+     else null end) as $hint
   | (($ask.socket // 0) >= socket_max) as $socket_spent
   | def ask_step($state; $why):
       if .running then {state: $state, step: "wait", why: "\($why); a turn is running (the in-turn hooks ask)"}
       elif ($ask_due | not) then {state: $state, step: "wait", why: "\($why); asked \($now - ask_at($f)) s ago, waiting for the close-out"}
       elif $socket_spent then {state: $state, step: "none", why: "\($why); \(socket_max) socket asks unanswered", stuck: true}
-      else {state: $state, step: "ask", why: $why} end;
+      else {state: $state, step: "ask", why: $why} + (if $hint != null then {hint: $hint} else {} end) end;
   if (.alive | not) then {state: "GONE", step: "drop", why: "claude process gone"}
 
   elif $owed and (.has_turn | not) then
@@ -153,7 +169,9 @@ def base:
        and (done($f) == null or done($f) < started($f)) then
     {state: "CLOSING", step: "wait", why: "close-out started, no end mark yet"}
 
-  elif $ask != null and started($f) != null and started($f) >= ask_at($f) and voided($f) then
+  # done >= ask also covers a re-confirmed close-out (start mark before the
+  # ask) that a later turn voided again.
+  elif $ask != null and done($f) != null and done($f) >= ask_at($f) and voided($f) then
     ask_step("VOIDED"; "a turn ran after the close-out's end mark: close out again")
 
   elif $ask != null and g1($f) and g2($f; true) then

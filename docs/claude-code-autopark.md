@@ -98,7 +98,7 @@ The decision is a pure function (`decide.jq`: facts JSON and the current time in
 All four clauses must hold on the same pass:
 
 1. `closeout-done/<sid>` exists (`/closesess` writes it as its very last action).
-2. The order is right: last ask <= start mark <= `CONTINUE.md` stamp (this sid, not written by a hook) <= end mark.
+2. The order is right: last ask <= start mark <= `CONTINUE.md` stamp (this sid, not written by a hook) <= end mark. On a re-ask (the second ask or later), a re-confirmation also counts: start mark <= `CONTINUE.md` stamp <= end mark with the last ask <= end mark. That is a session that judged its `CONTINUE.md` still current and ran only `claude-closeout done`, which is the rule the hooks already use to show "parked".
 3. The turn that ran the close-out ended after the end mark, and no turn has run since.
 4. No background task of this conversation is running, and no dialog is open.
 
@@ -113,7 +113,7 @@ Right before typing `/clear`, and right before sending the resume ask, the watch
 
 ### Is a turn running?
 
-Not read from the screen (the input box is drawn even while a turn runs). The Stop hook records the transcript size in bytes when a turn ends. The watcher reads only the bytes after that offset: a turn is running when they contain a main-thread `user` or `assistant` entry or a queued prompt (`enqueue`). Bookkeeping the harness writes after a turn (dequeues, summaries) does not count.
+Not read from the screen (the input box is drawn even while a turn runs). The Stop hook records the transcript size in bytes and the time when a turn ends. The watcher reads only the bytes after that offset: a turn is running when they contain a main-thread `user` or `assistant` entry or a queued prompt (`enqueue`) stamped after the turn end. Claude Code writes the turn's final reply to disk after the Stop hook has read the size, so that entry, stamped before the turn end, does not count. Bookkeeping the harness writes after a turn (dequeues, summaries) does not count either.
 
 ### Other facts
 
@@ -140,7 +140,7 @@ The hooks only record facts; the watcher only reads them (plus its own memory), 
 One ask record per sid (`asks/<sid>.json`), three senders:
 
 - **In-turn** (Stop hook, tool hooks): at the first crossing (the threshold mid-turn, threshold - margin at a turn end), then again every `autoPark.reaskStepTokens` (default 20000) tokens without a close-out, and at once when a turn has run after a completed close-out (VOIDED). Never while a close-out is under way (a start mark at or after the last ask holds the re-ask for 30 minutes, so a close-out abandoned half-way is asked again later), and never once this session wrote `CONTINUE.md` after the last ask. Tool hooks skip subagents (hook input with `agent_id`).
-- **Watcher, over the session socket**: for an idle session in NEEDS-CLOSEOUT, which no hook can reach because no turn ends. Every Claude Code process listens on `$XDG_RUNTIME_DIR/cc-socks/<pid>.sock`; a message posted there joins the session's queue with priority `next`, never touches the input box, and is delivered after the current turn. The watcher asks when there is no ask yet, or when the last ask is 10 min old with no start mark since. At most 3 socket asks per sid, then STUCK.
+- **Watcher, over the session socket**: for an idle session in NEEDS-CLOSEOUT, which no hook can reach because no turn ends. Every Claude Code process listens on `$XDG_RUNTIME_DIR/cc-socks/<pid>.sock`; a message posted there joins the session's queue with priority `next`, never touches the input box, and is delivered after the current turn. The watcher asks when there is no ask yet, or when the last ask is 10 min old and either no start mark followed it or the close-out that followed it is not valid (VOIDED, or out of order). Never sooner, so a session that answers with only `claude-closeout done` is not re-asked on every pass. A re-ask about an invalid close-out names what is wrong and the exact remedy (for example "your `CONTINUE.md` (written 15:20) is older than this close-out's start mark (15:43): rewrite it, then run `claude-closeout done`", or after VOIDED "if nothing changed, `claude-closeout done` is enough"). At most 3 socket asks per sid, then STUCK.
 - **After `/clear`**: the watcher posts "autopark: resume now - run the next-task skill" over the socket. A slash command sent over the socket is not run, but a skill it names is.
 
 Because the record is shared, a close-out the watcher asked for is not asked for again by the Stop hook when the close-out turn ends (an ask after the start mark would break the HARD GATE order and start the close-out over).

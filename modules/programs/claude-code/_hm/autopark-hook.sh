@@ -254,7 +254,7 @@ closeout_steps='finish or checkpoint the current step and start no new work (do 
 # ask_text TOKENS: the instruction, firmer on a repeat. Call BEFORE the ask is recorded.
 ask_text() {
   if closeout_voided; then
-    printf 'Context is %s tokens (park threshold %s). This session closed out, but a new turn ran after the close-out, so the saved state is stale. Close out again: %s.' \
+    printf 'Context is %s tokens (park threshold %s). This session closed out, but a new turn ran after the close-out. If that turn changed nothing your .session-state/CONTINUE.md records, running `claude-closeout done` is enough (it re-confirms the close-out). Otherwise the saved state is stale: close out again: %s.' \
       "$1" "$threshold" "$closeout_steps"
   elif asked; then
     printf 'REMINDER: context is now %s tokens (park threshold %s) and you were already asked to close out at %s. Stop starting new work. Now %s.' \
