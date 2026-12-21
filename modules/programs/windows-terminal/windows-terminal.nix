@@ -42,6 +42,13 @@
           # then looks like plain text and bold black vanishes.
           profiles.defaults.intenseTextStyle = "bold";
 
+          # No reserved edge space: WT's default 8px padding and its
+          # scrollbar column (useless under tmux, which owns scrollback) are
+          # painted in the scheme background, the dark dim shade, and show
+          # as a band beside tmux's lighter active pane.
+          profiles.defaults.padding = "0";
+          profiles.defaults.scrollbarState = "hidden";
+
           # Keybindings array
           inherit (cfg) keybindings;
 
