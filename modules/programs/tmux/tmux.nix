@@ -393,7 +393,9 @@ in
                 # Plain dividers only: the inactive-pane dimming below marks the
                 # active pane, so a highlighted active border (and a border line
                 # across the top of every pane) was redundant noise.
-                set -g pane-border-lines single
+                # heavy: owner's pick after trying single/heavy/double live.
+                # A border always fills one full cell; only its glyph changes.
+                set -g pane-border-lines heavy
                 set -g pane-border-style 'fg=colour238'
                 set -g pane-active-border-style 'fg=colour238'
                 set -g pane-border-status off
