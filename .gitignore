@@ -78,6 +78,8 @@ claude-runtime/.claude-*/CLAUDE.md
 # Runtime state files (regenerated each session)
 claude-runtime/*/.claude.json
 claude-runtime/*/.claude.json.backup
+# Claude Code's own copies of .claude.json (.restored, .corrupt-<date>, ...)
+claude-runtime/*/.claude.json.*
 claude-runtime/*/.credentials.json
 claude-runtime/*/.mcp.json
 claude-runtime/*/history.jsonl
