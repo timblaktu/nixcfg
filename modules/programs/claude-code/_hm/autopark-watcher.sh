@@ -162,12 +162,52 @@ bg_count() {
 # the input box as a line starting with U+276F between two rules; a dialog
 # replaces it. Trailing blank rows are dropped first (a tall pane after /clear
 # shows the box near the top). A failed capture is "false false" (not safe).
+# The capture keeps colours (-e) because an idle box is not always blank: Claude
+# Code draws placeholder / suggested-prompt ghost text there, DIM (SGR 2) with
+# the cursor (reverse video) on its first letter, e.g.
+#   ❯ <ESC>[7mR<ESC>[0;2mesend your message to try again<ESC>[0m
+# A plain capture reads that as a typed draft, so the /clear never came (seen
+# live 2026-12-21). typed_of drops dim text and a reverse-video cursor cell
+# that runs straight into dim text; whatever remains is what the owner typed.
 screen_of() {
-  so_s="$(tmux capture-pane -p -t "%$1" 2>/dev/null)" || { printf 'false false'; return; }
-  so_s="$(printf '%s\n' "$so_s" |
-    awk '{ l[NR] = $0 } /[^[:space:]]/ { n = NR } END { for (i = 1; i <= n; i++) print l[i] }' | tail -n 25)"
-  case "$so_s" in *"Do you want"* | *"❯ 1."*) printf 'true false'; return ;; esac
-  if printf '%s\n' "$so_s" | sed 's/\xc2\xa0/ /g' | grep -qx '❯ *'; then printf 'false true'; else printf 'false false'; fi
+  so_s="$(tmux capture-pane -p -e -t "%$1" 2>/dev/null)" || { printf 'false false'; return; }
+  so_s="$(printf '%s\n' "$so_s" | LC_ALL=C awk '
+    { l[NR] = $0; p = $0; gsub(/\033\[[0-9;]*m/, "", p) } p ~ /[^[:space:]]/ { n = NR }
+    END { for (i = 1; i <= n; i++) print l[i] }' | tail -n 25)"
+  so_p="$(printf '%s\n' "$so_s" | sed 's/\x1b\[[0-9;]*m//g')"
+  case "$so_p" in *"Do you want"* | *"❯ 1."*) printf 'true false'; return ;; esac
+  if printf '%s\n' "$so_s" | typed_of | grep -qx '❯ *'; then printf 'false true'; else printf 'false false'; fi
+}
+
+# typed_of: stdin = coloured capture lines; stdout = each line with its SGR
+# codes removed, dim (ghost) text dropped, a reverse-video run dropped when dim
+# text follows it directly (the cursor sitting on ghost text), NBSP -> space.
+typed_of() {
+  LC_ALL=C awk '
+  function sgr(s,   k, a, m) {
+    m = split(s, a, ";"); if (m == 0) { dim = 0; rev = 0; return }
+    for (k = 1; k <= m; k++) {
+      if (a[k] == "38" || a[k] == "48" || a[k] == "58") { k += (a[k + 1] == "2") ? 4 : 2; continue }
+      if (a[k] == "" || a[k] == "0") { dim = 0; rev = 0 }
+      else if (a[k] == "2") dim = 1
+      else if (a[k] == "22") dim = 0
+      else if (a[k] == "7") rev = 1
+      else if (a[k] == "27") rev = 0
+    }
+  }
+  {
+    dim = 0; rev = 0; out = ""; pend = ""
+    n = split($0, part, /\033\[[0-9;]*m/, sep)
+    for (i = 1; i <= n; i++) {
+      if (part[i] != "") {
+        if (dim) pend = ""
+        else if (rev) pend = pend part[i]
+        else { out = out pend part[i]; pend = "" }
+      }
+      if (i < n) { s = sep[i]; sub(/^\033\[/, "", s); sub(/m$/, "", s); sgr(s) }
+    }
+    out = out pend; gsub(/\302\240/, " ", out); print out
+  }'
 }
 
 # closeout_of ROOT SID: {started, continue_at, done} (epochs or null).

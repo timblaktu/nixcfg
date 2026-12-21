@@ -125,10 +125,13 @@ stamp "$root5" s1 $((N + 40))
 printf '%s\n' $((N + 50)) >"$root5/.session-state/closeout-done/s1"
 a 'closed out' 165000 >>"$tp5"
 jq -c --argjson e $((N + 60)) --argjson z "$(size "$tp5")" '.ended_at = $e | .size = $z' "$dir/turns/s1.json" >"$work/x" && mv -f "$work/x" "$dir/turns/s1.json"
-printf '%s\n' 'output' '----' '❯ half-typed draft' '----' >"$FAKE/screen.5"
+# Coloured capture (capture-pane -e): a typed draft with the cursor cell after it.
+printf '%b\n' 'output' '----' '\033[39m❯\302\240half-typed draft\033[7m \033[0m' '----' >"$FAKE/screen.5"
 run_pass $((N + 70))
 check 'draft in the input box -> WAITING, nothing typed' '[ "$(watch 5 .state)" = WAITING ] && [ "$(watch 5 .why)" = "input box not empty" ] && [ "$(keys_for 5)" = 0 ]'
-rm -f "$FAKE/screen.5"
+# From here the idle box shows Claude Code's DIM ghost text (placeholder or
+# suggested prompt, cursor on its first letter): that is an EMPTY box.
+printf '%b\n' 'output' '----' '\033[39m❯\302\240\033[7mR\033[0;2mesend your message to try again\033[0m' '----' >"$FAKE/screen.5"
 run_pass $((N + 90))
 run_pass $((N + 110))
 check 'box empty for 20 s only -> still WAITING' '[ "$(watch 5 .state)" = WAITING ] && [ "$(keys_for 5)" = 0 ]'
