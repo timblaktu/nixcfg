@@ -261,9 +261,10 @@ let
   tier1BudgetWarnScript = pkgs.writeShellScript "claude-tier1-budget-warn"
     (memoryCurationEnv + builtins.readFile ./tier1-budget-warn.sh);
 
-  # Auto-park (cfg.autoPark): Stop asks a large session to close out and park
-  # (once); SessionStart clears the parked state. The marker goes through the one
-  # shared tmux-cmd-state writer, only when the tmux status integration is on.
+  # Auto-park (cfg.autoPark), per-session hooks: Stop/tool hooks ask a large
+  # session to close out, Stop keeps a session under the margin working, and
+  # every hook records the facts the watcher (below) decides on. The marker goes
+  # through the one shared tmux-cmd-state writer, only when tmuxStatus is on.
   autoparkHookScript = pkgs.writeShellScript "claude-autopark-hook"
     (''
       export PATH=${makeBinPath [ pkgs.jq pkgs.coreutils pkgs.util-linux pkgs.gnused pkgs.gnugrep pkgs.gawk ]}:$PATH
@@ -272,10 +273,6 @@ let
       export AUTOPARK_REASK_STEP=${toString cfg.autoPark.reaskStepTokens}
       export AUTOPARK_STOP_MARGIN=${toString cfg.autoPark.stopMarginTokens}
       export AUTOPARK_AUTOCONTINUE=${if cfg.autoPark.autoContinue then "1" else "0"}
-      export AUTOPARK_AUTOCLEAR=${if cfg.autoPark.autoClear.enable then "1" else "0"}
-      export AUTOPARK_AUTOCLEAR_SECS=${toString cfg.autoPark.autoClear.delaySeconds}
-      export AUTOPARK_AUTOCLEAR_RESUME=${if cfg.autoPark.autoClear.resume then "1" else "0"}
-      export AUTOPARK_AUTOCLEAR_SKIP_INVIEW=${if cfg.autoPark.autoClear.skipInView then "1" else "0"}
       export AUTOPARK_WATCHER=${if cfg.autoPark.autoClear.enable && pkgs.stdenv.hostPlatform.isLinux then "1" else "0"}
       export AUTOPARK_TMUX_STATE=${lib.optionalString cfg.tmuxStatus.enable "${tmuxCmdState.mkHelper { }}/bin/tmux-cmd-state"}
     '' + builtins.readFile ./autopark-hook.sh);
@@ -548,7 +545,7 @@ in
         description = ''
           Plan 057 T5 — block a `git add` that explicitly targets the
           per-worktree runtime dir `.session-state/` (or a path under it). Those
-          files (`CONTINUE.md`, parked flags) are per-worktree session state that
+          files (`CONTINUE.md`, close-out marks) are per-worktree session state that
           must NEVER be committed; they are already gitignored machine-wide
           (`**/.session-state/`), so this is a SUSPENDER over that belt for the
           case a repo re-tracks plans (opting `user-plans/` back in) and a stray
@@ -1423,21 +1420,18 @@ in
       type = types.bool;
       default = true;
       description = ''
-        Park a session when its context grows past `thresholdTokens`: at the end
-        of the first turn over the threshold, a Stop hook asks Claude (once) to
-        finish or checkpoint the current step, run /closesess and end its reply
-        with "PARKED - owner: /clear then /next-task". When that reply arrives,
-        the session writes `.session-state/parked` (JSON: worktree, session_id,
-        context_tokens, threshold, parked_at; fields are only ever added) and its
-        tmux pane shows the blue `parked` marker. Then /clear +
-        /next-task resume it from .session-state/CONTINUE.md. Between the /clear and the
-        owner's next prompt the session stays visibly waiting:
-        `.session-state/resume-pending` (the parked JSON + cleared_at) exists,
-        the blue marker is re-set, and the powerline status line shows
-        "PARKED - type /next-task". Nothing is compacted and the
-        process never exits. Every turn re-sends the whole context, so frequent
-        parking is the intended behaviour: lower the threshold freely, and do not
-        add logic that delays parking.
+        Close out a session when its context grows past `thresholdTokens` (or
+        ends a turn within `stopMarginTokens` of it): the Stop hook, the
+        in-turn tool hooks, or for an idle session the watcher (`autoClear`),
+        ask Claude to finish or checkpoint the current step and run /closesess,
+        which writes .session-state/CONTINUE.md and the close-out end mark. A
+        turn that ends closed out shows the blue `parked` tmux marker. The
+        watcher then types /clear and asks the cleared session to run the
+        next-task skill, which resumes from CONTINUE.md. Nothing is compacted
+        and the process never exits. Every turn re-sends the whole context, so
+        frequent parking is the intended behaviour: lower the threshold freely,
+        and do not add logic that delays parking.
+        See docs/claude-code-autopark.md.
       '';
     };
     autoContinue = mkOption {
@@ -1493,55 +1487,26 @@ in
         type = types.bool;
         default = true;
         description = ''
-          Clear a session as soon as it has parked, so the owner finds a blank
-          session and only types /next-task. No hook, API or model tool can run
-          /clear (it is a keystroke command), so the session's own Stop hook starts
-          a detached job that types it into the session's own tmux pane. After
-          `delaySeconds` the job checks that the session is still parked, the
-          transcript has not changed, the input box is empty and no dialog is
-          showing (retrying for up to 20 s while the parking turn finishes); only
-          then it types /clear. Any failed check leaves the PARKED marker for the
-          owner. It never exits or relaunches a session; see `resume` for /next-task.
-          Log: $XDG_RUNTIME_DIR/claude-autopark/autoclear.log.
-
-          On Linux this also runs the auto-park watcher, the systemd user
-          service `claude-autopark`: every `intervalSeconds` it derives each
-          tmux pane's state from the hooks' fact files and takes at most one
-          step: a close-out ask over the session socket, `/clear` (only after
-          a complete /closesess and an input box empty for 30 s), then a socket
-          ask to run the next-task skill. A pane that does not move for 30 min
-          is marked STUCK (red tmux marker). `claude-autopark status` shows
-          every pane's state and why it waits. See docs/claude-code-autopark.md.
+          Run the auto-park watcher (Linux only), the systemd user service
+          `claude-autopark`: every `intervalSeconds` it derives each tmux
+          pane's state from the hooks' fact files and takes at most one step:
+          a close-out ask over the session socket, `/clear` (only after a
+          complete /closesess whose turn has ended, with no background task, no
+          dialog and an input box empty for 30 s), then a socket ask to run the
+          next-task skill (never once the owner has typed into the cleared
+          session). No hook, API or model tool can run /clear (it is a
+          keystroke command), so `/clear` is the only key the watcher types.
+          A pane that does not move for 30 min is marked STUCK (red tmux
+          marker). `claude-autopark status` shows every pane's state and why it
+          waits. Log: $XDG_RUNTIME_DIR/claude-autopark/autoclear.log.
+          Off: the owner types /clear and /next-task after a close-out.
+          See docs/claude-code-autopark.md.
         '';
       };
       intervalSeconds = mkOption {
         type = types.ints.positive;
         default = 20;
         description = "Seconds between two passes of the auto-park watcher over all panes.";
-      };
-      delaySeconds = mkOption {
-        type = types.ints.unsigned;
-        default = 0;
-        description = "Extra seconds to wait after parking before /clear (0 = as soon as the session is idle).";
-      };
-      resume = mkOption {
-        type = types.bool;
-        default = true;
-        description = ''
-          Also type /next-task after /clear, so a parked session picks up where it
-          left off by itself. Only when the parked session wrote
-          .session-state/CONTINUE.md after its park ask (during the plan 074
-          crossover the old carriers - resume-next, an active-plan pointer plus a
-          closesess-ran stamp or plan edit by that session - still count);
-          otherwise it stops at /clear and logs why. Typed once the cleared
-          session's input box is idle (startup hooks done). Off: the owner types
-          /next-task.
-        '';
-      };
-      skipInView = mkOption {
-        type = types.bool;
-        default = false;
-        description = "Do not clear a pane the owner is looking at (active pane, active window, attached session).";
       };
     };
   };
@@ -1841,7 +1806,7 @@ in
               # must be a `git add`, and its argument list must reference the
               # .session-state dir as a path token (terminated by / whitespace $).
               if printf '%s' "$cmd" | ${pkgs.gnugrep}/bin/grep -qE 'git[[:space:]]+${gitGlobalOpts}add\b[^;&|]*(^|[[:space:]/])\.session-state(/|$|[[:space:]])'; then
-                gr_block "gitSafety.blockAddSessionState" "🚫 gitSafety: refusing to stage '.session-state/'. WHY: it holds per-worktree session runtime state (CONTINUE.md, parked flags) that must never be committed — it is gitignored machine-wide (memory keep-core-trim-ceremony-userplans / plan 057). TO PROCEED NOW: stage only the intended paths (e.g. git add user-plans/<plan>.md); if you truly must track a file here, relaunch claude with CLAUDE_HOOKS_BYPASS=1. TO AVOID IN FUTURE: never add .session-state — it is per-worktree, not shared. See docs/claude-code-session-guardrails.md."
+                gr_block "gitSafety.blockAddSessionState" "🚫 gitSafety: refusing to stage '.session-state/'. WHY: it holds per-worktree session runtime state (CONTINUE.md, close-out marks) that must never be committed — it is gitignored machine-wide (memory keep-core-trim-ceremony-userplans / plan 057). TO PROCEED NOW: stage only the intended paths (e.g. git add user-plans/<plan>.md); if you truly must track a file here, relaunch claude with CLAUDE_HOOKS_BYPASS=1. TO AVOID IN FUTURE: never add .session-state — it is per-worktree, not shared. See docs/claude-code-session-guardrails.md."
               fi
               exit 0
             '';
@@ -2187,9 +2152,9 @@ in
       # plan's next task is re-surfaced on a fresh session, after /clear (the
       # common reset; plan 072 TC15), and after a long session scrolls/compacts
       # the once-injected context away.
-      # Auto-park. Stop: ask once / record parking / auto-continue. SessionStart:
-      # record the pane (every source); startup|clear also drop the parked
-      # state (resume/compact keep it).
+      # Auto-park. Stop: close-out ask / auto-continue / turn end. SessionStart:
+      # record the pane (every source); startup|clear also drop the session's
+      # ask record (resume/compact keep it).
       autoparkHooks = lib.optionalAttrs cfg.autoPark.enable {
         Stop = [
           (mkHook {
@@ -2224,7 +2189,8 @@ in
             timeout = 5;
           })
         ];
-        # The owner typed: drop the "waiting for /next-task" state.
+        # A turn starts: record it (the watcher never asks a cleared session
+        # to resume once it has one) and reset the auto-continue counter.
         UserPromptSubmit = [
           (mkHook {
             matcher = "";

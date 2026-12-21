@@ -158,8 +158,8 @@ in
         # running, done - the lib's stateNames). `error` (colour196, added T4) marks
         # a command that finished non-zero; no producer sets it yet (a T5 sources
         # concern) so its arm is present but zero-cost until then.
-        # `parked` (blue, colour33) = a Claude Code session closed out and waits for
-        # /clear + /next-task (claude-code autoPark); it stays until acted on.
+        # `parked` (blue, colour33) = a Claude Code session closed out (claude-code
+        # autoPark); it stays until the /clear that follows resets the pane.
         cmdStateStyles = {
           italic = { running = "fg=colour214 bold italics"; done = "italics"; error = "fg=colour196 bold italics"; attention = "fg=colour201 bold italics blink"; parked = "fg=colour33 bold italics"; };
           color = { running = "fg=colour214 bold"; done = "fg=colour46 bold"; error = "fg=colour196 bold"; attention = "fg=colour201 bold blink"; parked = "fg=colour33 bold"; };

@@ -27,7 +27,8 @@ mkdir -p "$dir/panes" "$dir/turns" "$dir/asks" "$dir/watch" "$AUTOPARK_PROC_ROOT
 
 # Fake tmux. capture-pane prints $FAKE/screen.<pane> (default: an empty input
 # box); with screen.<pane>.once present the NEXT capture shows that file instead
-# (a draft typed between two captures). send-keys is recorded; Enter runs
+# (a draft typed between two captures); $FAKE/oncapture.<pane> runs once after
+# a capture (the owner typing between two looks). send-keys is recorded; Enter runs
 # $FAKE/onenter.<pane> (stands in for SessionStart(clear)). display answers the
 # socket path and the pane's @cmd_state (kept by the fake marker writer).
 { printf '#!%s\n' "$BASH"; cat <<'EOF'; } >"$work/bin/tmux"
@@ -37,7 +38,8 @@ case "$1" in
   capture-pane)
     if [ -f "$FAKE/screen.$pane" ]; then cat -- "$FAKE/screen.$pane"
     else printf '%s\n' 'some output' '----' '❯ ' '----' '' '' ''; fi
-    if [ -f "$FAKE/screen.$pane.once" ]; then mv -f -- "$FAKE/screen.$pane.once" "$FAKE/screen.$pane"; fi ;;
+    if [ -f "$FAKE/screen.$pane.once" ]; then mv -f -- "$FAKE/screen.$pane.once" "$FAKE/screen.$pane"; fi
+    if [ -f "$FAKE/oncapture.$pane" ]; then bash "$FAKE/oncapture.$pane"; rm -f -- "$FAKE/oncapture.$pane"; fi ;;
   send-keys)
     printf '%s\n' "$*" >>"$FAKE/keys"
     if [ "${!#}" = Enter ] && [ -f "$FAKE/onenter.$pane" ]; then bash "$FAKE/onenter.$pane"; fi ;;
@@ -111,8 +113,8 @@ check 'idle over the threshold -> one socket close-out ask' '[ "$(sock_lines 424
 check 'socket ask is one JSON user line, priority next, from uds:autopark' \
   '[ "$(printf "%s" "$msg" | jq -r "[.type, .message.role, .priority, .from] | join(\",\")")" = "user,user,next,uds:autopark" ]'
 check 'socket ask names the closesess skill' 'printf "%s" "$msg" | jq -r .message.content | grep -q "closesess skill"'
-check 'ask recorded: asks/<sid>.json socket=1 via socket, old flag file' \
-  '[ "$(jq -r "[.socket, .via, .count] | join(\",\")" "$dir/asks/s1.json")" = "1,socket,1" ] && [ "$(cat "$dir/s1")" = 160000 ]'
+check 'ask recorded: asks/<sid>.json socket=1 via socket, no other file' \
+  '[ "$(jq -r "[.socket, .via, .count, .last_tokens] | join(\",\")" "$dir/asks/s1.json")" = "1,socket,1,160000" ] && [ ! -e "$dir/s1" ] && [ ! -e "$dir/s1.first" ]'
 check 'ASK logged' '[ "$(loglines "s1 %5 ASK NEEDS-CLOSEOUT")" = 1 ]'
 check 'nothing typed for the ask' '[ "$(keys_for 5)" = 0 ]'
 run_pass $((N + 20))
@@ -142,6 +144,7 @@ check 'empty >= 30 s, gate holds -> /clear + Enter typed once' \
   '[ "$(clears_for 5)" = 1 ] && grep -qx -- "send-keys -t %5 Enter" "$FAKE/keys" && [ "$(keys_for 5)" = 2 ]'
 check 'cleared_from written, CLEAR logged' '[ "$(watch 5 .cleared_from)" = s1 ] && [ "$(loglines "s1 %5 CLEAR READY-TO-CLEAR")" = 1 ]'
 run_pass $((N + 130))
+check 'old sid fact files dropped once the pane moved on' '[ ! -e "$dir/asks/s1.json" ] && [ ! -e "$dir/turns/s1.json" ]'
 check 'new sid after the gated /clear -> resume ask over the socket' \
   '[ "$(sock_lines 4242)" = 2 ] && [ "$(tail -n 1 "$AUTOPARK_SOCK_DIR/4242.sock" | jq -r .message.content)" = "autopark: resume now - run the next-task skill" ]'
 check 'resume recorded (resume_sid, attempts=1), RESUME logged' \
@@ -198,12 +201,44 @@ check 'a task from an earlier conversation does not count -> /clear' '[ "$(clear
 rm -rf "$AUTOPARK_PROC_ROOT/5555"
 
 N=$((N + 10000)) # each section later than the last: every pass visits every pane
-# --- E. The old detached auto-clear job holds its lock: the watcher does not type.
-complete 9 4747 e1
-mkdir -p "$dir/e1.clearing"
+# --- E. The owner typed /next-task into the cleared session before the
+#     watcher's resume ask: no resume ask, ever (a second /next-task would be
+#     queued behind the owner's). Three ways the watcher can see it:
+#     E1 the transcript has the typed command (no reply yet);
+#     E2 only UserPromptSubmit recorded it (turns/<sid>.json started_at);
+#     E3 it is typed between the first look and the send (re-gather).
+# cleared PANE PID OLD NEW: a gated close-out of OLD, the watcher typed /clear,
+# and the pane now holds NEW, whose transcript has only the /clear echo.
+cleared() {
+  complete "$1" "$2" "$3"
+  jq -c --arg s "$3" '.cleared_from = $s | .last_step = "clear"' "$dir/watch/$1.json" >"$work/x" && mv -f "$work/x" "$dir/watch/$1.json"
+  ntp="$work/$3/new.jsonl"
+  printf '%s\n' '{"type":"user","isSidechain":false,"message":{"role":"user","content":"<command-name>/clear</command-name>\n<command-message>clear</command-message>\n<command-args></command-args>"}}' \
+    '{"type":"user","isSidechain":false,"message":{"role":"user","content":"<local-command-stdout></local-command-stdout>"}}' \
+    '{"type":"user","isSidechain":false,"isMeta":true,"message":{"role":"user","content":"hook context"}}' >"$ntp"
+  jq -cn --arg p "$1" --arg s "$4" --arg t "$ntp" --arg r "$work/$3" --argjson c "$2" \
+    '{pane: $p, sid: $s, transcript: $t, root: $r, claude_pid: $c, source: "clear", at: 4}' >"$dir/panes/$1.json"
+}
+nexttask='{"type":"user","isSidechain":false,"message":{"role":"user","content":"<command-message>next-task is running…</command-message>\n<command-name>/next-task</command-name>"}}'
+# Control: nobody typed -> the resume ask goes out.
+cleared 15 5252 e0 e0n
 run_pass $N
-check 'old auto-clear job running -> nothing typed' '[ "$(keys_for 9)" = 0 ] && watch 9 .why | grep -q "old auto-clear job"'
-rmdir "$dir/e1.clearing"
+check 'cleared, nobody typed -> resume ask' '[ "$(sock_lines 5252)" = 1 ] && [ "$(watch 15 .state)" = CLEARED ]'
+cleared 16 5353 e1 e1n
+printf '%s\n' "$nexttask" >>"$work/e1/new.jsonl"
+run_pass $N
+run_pass $((N + 200))
+check 'E1 owner typed /next-task first (transcript) -> no resume ask, OK' '[ "$(sock_lines 5353)" = 0 ] && [ "$(watch 16 .state)" = OK ] && [ "$(keys_for 16)" = 0 ]'
+cleared 17 5454 e2 e2n
+jq -cn --argjson n $((N - 5)) '{sid: "e2n", started_at: $n, continues: 0}' >"$dir/turns/e2n.json"
+run_pass $N
+check 'E2 owner prompt recorded by UserPromptSubmit only -> no resume ask' '[ "$(sock_lines 5454)" = 0 ] && [ "$(watch 17 .state)" = OK ]'
+cleared 18 5555 e3 e3n
+printf '%s\n' "printf '%s\\n' '$nexttask' >>'$work/e3/new.jsonl'" >"$FAKE/oncapture.18"
+run_pass $N
+run_pass $((N + 200))
+check 'E3 owner typed between the first look and the send -> no resume ask' \
+  '[ ! -e "$FAKE/oncapture.18" ] && [ "$(sock_lines 5555)" = 0 ] && [ "$(watch 18 .state)" = OK ] && [ "$(loglines "e3n %18 RESUME")" = 0 ]'
 
 N=$((N + 10000)) # each section later than the last: every pass visits every pane
 # --- F. A dialog holds the clear.

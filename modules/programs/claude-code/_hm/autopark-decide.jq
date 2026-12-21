@@ -16,9 +16,12 @@
 #                               turn.size hold a main-thread user/assistant
 #                               entry or a queue enqueue (no turn record:
 #                               judged from the whole transcript tail)
-#   "has_turn": BOOL,           this conversation's transcript holds any
-#                               main-thread user/assistant entry or enqueue
-#                               (after /clear: a turn has started)
+#   "has_turn": BOOL,           a turn has started in this conversation, or the
+#                               owner typed into it: a main-thread assistant
+#                               entry, a queued prompt, a real prompt (a typed
+#                               /next-task counts; the /clear echo and hook
+#                               context do not), or UserPromptSubmit recorded
+#                               turn.started_at. After /clear: no resume ask.
 #   "turn": {started_at, ended_at, prev_ended_at, size, continues} | null
 #                               turns/<sid>.json (hooks)
 #   "ask": {first_tokens, last_tokens, last_at, count, via, socket} | null

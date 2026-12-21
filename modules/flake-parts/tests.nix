@@ -129,9 +129,10 @@ in
         # Run all tests with: nix flake check
         # Run a specific test: nix build .#checks.x86_64-linux.regression-test
 
-        # Auto-park hook (programs.claude-code.autoPark): fixture transcripts + a
-        # fake tmux. A session whose turn went on after its PARKED reply must be
-        # skipped by the auto-clear job with nothing typed; a normal park is cleared.
+        # Auto-park hook (programs.claude-code.autoPark): fixture transcripts and
+        # fact files. One ask record shared with the watcher (a watcher-asked
+        # close-out turn is not asked again at its own end), a stale close-out is
+        # asked again, the watcher's fact files, auto-continue and its brakes.
         autopark-hook =
           let
             hook = pkgs.writeShellScript "autopark-hook-under-test"
@@ -142,7 +143,7 @@ in
           in
           pkgs.runCommand "autopark-hook"
             {
-              meta = { description = "Auto-park hook: busy-session guard and parked JSON fixtures"; timeout = 60; };
+              meta = { description = "Auto-park hook: shared ask record, stale close-out, fact files, auto-continue"; timeout = 60; };
               nativeBuildInputs = [ pkgs.bash pkgs.jq pkgs.coreutils pkgs.gnugrep ];
             } ''
             bash ${../programs/claude-code/_hm/autopark-hook-test.sh} ${hook}
@@ -167,7 +168,8 @@ in
         # one-step loop against fact files, a fake tmux (keystrokes, markers),
         # a fake socket, a fake /proc and a fake clock: socket ask, guarded
         # /clear (re-checked right before typing, never twice per sid), resume
-        # ask, STUCK marker, `claude-autopark status`, single instance.
+        # ask (never once the owner typed into the cleared session), STUCK
+        # marker, `claude-autopark status`, single instance.
         autopark-watcher =
           let
             watcher = pkgs.writeShellScript "autopark-watcher-under-test"

@@ -309,8 +309,9 @@ case "$cmd" in
     mkdir -p -- "$state_dir" || die "cannot create $state_dir"
     sid="${CLAUDE_CODE_SESSION_ID:-}"
     [ -n "$sid" ] || die "CLAUDE_CODE_SESSION_ID is not set (run this from a Claude Code Bash tool call)"
-    # Shim S-MK (plan 074, removed with S-EV in S9): old /closesess bodies
-    # still call this; closesess-ran stays readable by autopark's S-EV.
+    # Shim S-MK (plan 074, removed in S9): old /closesess bodies still call
+    # this. Auto-park no longer reads closesess-ran (only the CONTINUE.md stamp
+    # and the close-out marks count as a close-out).
     printf '%s\n' "$sid" >"$state_dir/closesess-ran" || die "cannot write marker"
     printf 'deprecated: close-out state is .session-state/CONTINUE.md (claude-closeout continue write); marked session %s for old readers\n' "$sid"
     ;;

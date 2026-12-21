@@ -691,8 +691,8 @@ _continue_import_locked() {
 # S8): move files nothing reads any more (compact-*.md, resume-next.done,
 # last-session.json) and closesess-ran to .session-state/legacy/. Never
 # deletes; an existing legacy copy is kept as NAME.N. closesess-ran is moved
-# only when older than MIN_AGE_SECS (default 86400): shim S-EV still reads a
-# fresh one from a running old session. Prints one line per move.
+# only when older than MIN_AGE_SECS (default 86400): a session still running
+# old code may read a fresh one. Prints one line per move.
 continue_legacy() {
   local proj="$1" min="${2:-86400}" st="$1/.session-state" lg x b dst i now age moved=0
   [ -d "$st" ] || { printf 'continue legacy: no %s\n' "$st"; return 0; }

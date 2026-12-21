@@ -135,14 +135,6 @@ let
     if [[ "$CTX_SIZE" -eq 0 ]]; then
       CTX_SIZE=$(echo "$JSON_INPUT" | jq -r '.context_window.context_window_size // 0')
     fi
-    # Auto-park: a session that parked and was cleared waits for the owner's
-    # /next-task. The hooks keep <project>/.session-state/resume-pending until
-    # the next prompt; show it, since /clear wiped the screen and token count.
-    PROJ=$(echo "$JSON_INPUT" | jq -r '.workspace.project_dir // .workspace.current_dir // empty')
-    PARK_SEGMENT=""
-    if [[ -n "$PROJ" && -f "$PROJ/.session-state/resume-pending" ]]; then
-      PARK_SEGMENT="\033[48;5;33m\033[38;5;16m\033[1m ⏸ PARKED - type /next-task \033[0m"
-    fi
 
     # Generate consistent color from account name using sha256sum
     ACCT_HASH=$(echo -n "$ACCOUNT" | sha256sum | cut -c1-8)
@@ -230,7 +222,7 @@ let
     echo -en "''${BG_DIR}''${FG_DIR}  ''${DIR_ABBR} ''${RESET}"
     [[ -n "$GIT_BRANCH" ]] && echo -en "''${BG_GIT}\033[38;5;238m''${SEP}''${RESET}''${GIT_SEGMENT}"
     echo -en "''${BG_MODEL}''${FG_MODEL} 🤖 ''${MODEL_ABBR} ''${RESET}''${BG_CTX}\033[38;5;234m''${SEP}''${RESET}"
-    echo -e "''${BG_CTX}''${FG_CTX} 🪙 ''${CTX_FMT} ''${RESET}\033[38;5;232m''${SEP}''${RESET}''${PARK_SEGMENT}"
+    echo -e "''${BG_CTX}''${FG_CTX} 🪙 ''${CTX_FMT} ''${RESET}\033[38;5;232m''${SEP}''${RESET}"
   '';
 
   # 2. Minimal Style - Clean single-line with smart abbreviations (plain text for Claude Code compatibility)

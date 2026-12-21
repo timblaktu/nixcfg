@@ -118,18 +118,23 @@ running_of() {
   fi
 }
 
-# has_turn_of TRANSCRIPT: the conversation has started a turn: a main-thread
-# assistant entry, or a real prompt (not a meta entry, not the echo of a local
-# command such as the /clear that opened it). A large transcript has turns.
+# has_turn_of TRANSCRIPT: the conversation has started a turn, or the owner
+# has typed into it: a main-thread assistant entry, a queued prompt (enqueue),
+# or a real prompt. Not a prompt: a meta entry (hook context), the echo of the
+# /clear that opened this conversation, or a local command's output. A typed
+# slash command such as /next-task IS one (its entry names the command before
+# any reply exists). A large transcript has turns.
 has_turn_of() {
   [ -r "$1" ] || { printf false; return; }
   [ "$(stat -c %s -- "$1" 2>/dev/null || printf 0)" -lt 2000000 ] || { printf true; return; }
   jq -nR '
     any(inputs | fromjson? | objects | select(.isSidechain | not);
       .type == "assistant"
+      or (.type == "queue-operation" and .operation == "enqueue")
       or (.type == "user" and (.isMeta | not)
           and ((.message.content | type) != "string"
-               or (.message.content | test("^\\s*<(command-name|command-message|command-args|local-command)") | not))))' \
+               or (.message.content
+                   | (test("<command-name>/clear</command-name>") or test("^\\s*<local-command-")) | not))))' \
     <"$1" 2>/dev/null || printf false
 }
 
@@ -228,7 +233,11 @@ EOF
   if [ "$g_wsid" = "$g_sid" ] && [ "$g_wsize" = "$g_size" ] && num "$g_wtok"; then g_tok="$g_wtok"
   else g_tok="$(tokens_of "$g_tp")"; fi
   num "$g_tok" || g_tok=null
-  if [ "$g_wsid" = "$g_sid" ] && [ "$g_whas" = true ]; then g_has=true; else g_has="$(has_turn_of "$g_tp")"; fi
+  # has_turn: the transcript shows a turn, or UserPromptSubmit already recorded
+  # a prompt for this sid (the owner typed; the transcript may lag behind).
+  if [ "$g_wsid" = "$g_sid" ] && [ "$g_whas" = true ]; then g_has=true
+  elif [ "$(printf '%s' "$g_turn" | jq -r '.started_at // empty | numbers' 2>/dev/null)" != "" ]; then g_has=true
+  else g_has="$(has_turn_of "$g_tp")"; fi
   g_tsz="$(printf '%s' "$g_turn" | jq -r '.size // empty' 2>/dev/null)"
   g_run="$(running_of "$g_tp" "$g_tsz")"
   g_co="$(closeout_of "$g_root" "$g_sid")"
@@ -278,27 +287,12 @@ send_sock() {
 }
 
 # record_socket_ask SID TOKENS: the ask record, written before the ask is sent.
-# Also the old per-session flag files the Stop hook reads (its own ask and
-# auto-continue key on them), so the session's next turn end is not asked
-# again on top of this ask. (Removed with the old flags.)
+# The hooks read the same record, so the session's own Stop hook does not ask
+# again at the end of the close-out turn this ask starts.
 record_socket_ask() {
-  mkdir -p -- "$dir" || return 1
-  [ -f "$dir/$1" ] || printf '%s\n' "$2" >"$dir/$1.first"
-  printf '%s\n' "$2" >"$dir/$1"
-  rm -f -- "$dir/$1.reask"
   fact_put "$dir/asks/$1.json" \
     '.first_tokens = (.first_tokens // $t) | .last_tokens = $t | .last_at = $n | .count = ((.count // 0) + 1) | .via = "socket" | .socket = ((.socket // 0) + 1)' \
     --argjson t "$2" --argjson n "$(now_s)"
-}
-
-# legacy_busy SID...: the old detached auto-clear job holds its lock for one of
-# these sids; it types /clear (and /next-task) itself, so the watcher must not
-# type or resume on top of it. (Transitional: goes with the old job.)
-legacy_busy() {
-  for lb_s in "$@"; do
-    [ "$lb_s" != - ] && [ -d "$dir/$lb_s.clearing" ] && return 0
-  done
-  return 1
 }
 
 # marker PANE STATE: the tmux-cmd-state writer for another pane: it addresses
@@ -321,15 +315,14 @@ pass_one() {
   [ -n "$d" ] || { say "$g_sid" "$p" "FAIL decide: no decision for these facts"; return 0; }
   step="$(printf '%s' "$d" | jq -r .step)"
   if [ "$step" = clear ] || [ "$step" = resume-ask ]; then
-    if legacy_busy "$g_sid" "$g_wsid"; then
-      d="$(printf '%s' "$d" | jq -c '.step = "wait" | .why += "; the old auto-clear job is running"')"
-    elif [ "$step" = clear ]; then
-      # Right before typing: gather and decide again; only a second "clear" types.
-      gather "$p" || return 0
-  facts="$g_facts"
-      d="$(decide "$facts")"
-      [ -n "$d" ] || return 0
-    fi
+    # Right before acting: gather and decide again; only the same step acts.
+    # For the resume ask this is the last look at the owner: a prompt typed
+    # into the cleared session since the first gather (the owner ran
+    # /next-task first) means a turn started, and no resume ask is sent.
+    gather "$p" || return 0
+    facts="$g_facts"
+    d="$(decide "$facts")"
+    [ -n "$d" ] || return 0
     step="$(printf '%s' "$d" | jq -r .step)"
   fi
   w_old="$(printf '%s' "$facts" | jq -c '.watch // {}')"
@@ -337,7 +330,7 @@ pass_one() {
     # Only when the pane file still names the dead process (a new session may
     # have just taken the pane).
     if [ "$(jfile "$dir/panes/$p.json" | jq -r '.claude_pid // "-" | tostring')" = "$g_pid" ]; then
-      rm -f -- "$dir/panes/$p.json" "$dir/watch/$p.json"
+      rm -f -- "$dir/panes/$p.json" "$dir/watch/$p.json" "$dir/asks/$g_sid.json" "$dir/turns/$g_sid.json"
       say "$g_sid" "$p" "DROP GONE: $(printf '%s' "$d" | jq -r .why)"
       [ "$(printf '%s' "$w_old" | jq -r '.marked // false')" != true ] || [ "$(marker_now "$p")" != error ] || marker "$p" clear
     fi
@@ -389,6 +382,12 @@ pass_one() {
         say "$g_sid" "$p" "STATE $(printf '%s' "$w_old" | jq -r '.state // "-"') -> $state: $why"
       ;;
   esac
+  # The pane's previous session id was looked at for the last time on this pass
+  # (its facts decide only an owner-typed /clear, on the pass that sees the
+  # change; later passes go by watch.resume_sid): drop its fact files.
+  if [ "$g_wsid" != - ] && [ "$g_wsid" != "$g_sid" ]; then
+    rm -f -- "$dir/asks/$g_wsid.json" "$dir/turns/$g_wsid.json"
+  fi
   # STUCK overlay: one log line at its onset; the red marker while it lasts.
   stuck="$(printf '%s' "$d" | jq -r '.stuck // false')"
   if [ "$stuck" = true ]; then

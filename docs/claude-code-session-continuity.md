@@ -113,7 +113,7 @@ A [PostToolUse](https://code.claude.com/docs/en/hooks#posttooluse) hook on [`Ask
 
 ### Owner-prompt capture
 
-A [UserPromptSubmit](https://code.claude.com/docs/en/hooks#userpromptsubmit) hook keeps your last 5 typed prompts in `## Owner said (latest)`, each on one line, cut at 300 chars, timestamped, ending in `<!-- o:EPOCH -->`. It skips slash commands (so the `/clear` and `/next-task` that auto-park types are not recorded), pastes over 1500 chars, unattended runs (`CLAUDE_BURNDOWN=1`), and events the harness injects through the same hook (`<task-notification>`, `<cross-session-message>`, `<agent-message>`, `<local-command-...>`, `<command-name>`, `<system-reminder>`), which are not you speaking. This is what keeps plain-prompt steering ("stop that, first do X") alive across a `/clear` or a closed pane that had no close-out.
+A [UserPromptSubmit](https://code.claude.com/docs/en/hooks#userpromptsubmit) hook keeps your last 5 typed prompts in `## Owner said (latest)`, each on one line, cut at 300 chars, timestamped, ending in `<!-- o:EPOCH -->`. It skips slash commands (so the `/clear` that auto-park types is not recorded), pastes over 1500 chars, unattended runs (`CLAUDE_BURNDOWN=1`), and events the harness injects through the same hook (`<task-notification>`, `<cross-session-message>`, `<agent-message>`, `<local-command-...>`, `<command-name>`, `<system-reminder>`), which are not you speaking. This is what keeps plain-prompt steering ("stop that, first do X") alive across a `/clear` or a closed pane that had no close-out.
 
 ## Who reads it
 
@@ -172,7 +172,7 @@ How hooks are written and configured in general: [hooks guide](https://code.clau
 | C1 | `/clear` typed with no close-out | no | the last close-out + decisions and prompts captured since; header: "the Now/Next below predate N owner message(s)" |
 | C2 | pane closed / process killed | no | same as C1 (the final Stop sweep may not run) |
 | C3 | crash or host restart, tmux restores with [`claude --continue`](https://code.claude.com/docs/en/cli-reference#cli-flags) | no | the whole old conversation, plus the file with a `[resume: ...]` note |
-| C4 | auto-park (context over the threshold) | yes, it is asked to | like C0, then `/next-task` is typed for it |
+| C4 | auto-park (context over the threshold) | yes, it is asked to | like C0; the watcher types `/clear`, then asks the fresh session to run the next-task skill |
 | C5 | compaction ([`/compact`](https://code.claude.com/docs/en/commands) or automatic) | same session continues | the file re-injected with a `[compact: ...]` note |
 
 On every path the reading side is the same injector. What differs is only how fresh the model-written part is, and the header says so. The hook-captured parts (decisions, your prompts) are current on every path.
@@ -250,29 +250,9 @@ How to check one session: search its transcript (`~/.claude-<acct>/projects/<key
 
 ## Auto-park
 
-When a session's context passes `autoPark.thresholdTokens` (default 150000), the autopark hook ([`autopark-hook.sh`](../modules/programs/claude-code/_hm/autopark-hook.sh)) asks it to close out, and once it has, clears it and resumes it without you.
+When a session's context nears `autoPark.thresholdTokens` (default 150000), it is asked to close out with `/closesess`. Once the close-out is complete and its turn has ended, the auto-park watcher (a systemd user service) types `/clear` and asks the fresh session to run the next-task skill, which resumes from `CONTINUE.md`. Under the limits, a session keeps working on its own until it needs you.
 
-How auto-park works end to end (auto-continue, the watcher's states, the HARD GATE and every edge case, with diagrams): [Claude Code auto-park](claude-code-autopark.md).
-
-```mermaid
-stateDiagram-v2
-  [*] --> Working
-  Working --> Asked: context >= threshold<br/>(end of turn, or mid-turn)
-  Asked --> Asked: +20k tokens and still no close-out<br/>(asked again)
-  Asked --> ParkedNoEvidence: reply ends "PARKED"<br/>but CONTINUE.md not written
-  ParkedNoEvidence --> Asked: blocked once
-  Asked --> Parked: reply ends "PARKED" and CONTINUE.md<br/>was written by this sid after the ask
-  Parked --> Waiting: background task or agent running,<br/>input box not empty, or a dialog open
-  Waiting --> Parked: next PARKED turn
-  Parked --> Cleared: job types /clear
-  Cleared --> Resumed: job types /next-task<br/>(when idle twice in a row)
-  Resumed --> [*]
-```
-
-- **The evidence rule** ("closed out properly"): the stamp has no `by=`, its sid is this session's, and its epoch is at or after the first park ask. One rule, from the stamp only.
-- **The clear never kills work:** the detached job types `/clear` only when the transcript has not moved, the input box is empty, no dialog is open and no background Bash task or agent is running (a child of the claude process writing to a `tasks/*.output` file whose id appears in this conversation's transcript or its subagent transcripts; a background command left running from before an earlier `/clear` is logged and ignored, so a forgotten poll loop cannot block parking forever). Otherwise it does nothing, and the next PARKED turn starts a new job.
-- **A park the model ignored** is asked again every `reaskStepTokens` (20000) tokens. Not while a close-out runs: `claude-closeout snapshot` (step 1 of `/closesess`) writes `.session-state/closeout-started/<sid>`, and a mark made at or after the last ask holds the re-ask for 30 minutes (`AUTOPARK_CLOSEOUT_GRACE`), so a close-out abandoned half-way is asked again later.
-- Tuning: `autoPark.thresholdTokens`, `stopMarginTokens`, `reaskStepTokens`, `autoClear.{enable,delaySeconds,resume,skipInView}`; a per-worktree override in `.session-state/autopark-threshold`.
+What counts as a close-out comes from this page's records only: the start mark, a `CONTINUE.md` stamp with no `by=` and this session's id (the evidence rule), and the end mark `claude-closeout done`, in that order and all after the last ask. How it works end to end (auto-continue, the watcher's states, the HARD GATE, `claude-autopark status` and every edge case, with diagrams): [Claude Code auto-park](claude-code-autopark.md).
 
 ## Two sessions in one worktree
 
@@ -322,7 +302,9 @@ Fixture checks in [`modules/flake-parts/tests.nix`](../modules/flake-parts/tests
 | `continue-cli` | the `claude-closeout continue` subcommands: validation, cap, decision merge, Owner said preservation, write guard, import, legacy |
 | `continue-inject` | the SessionStart output per source, the header signals, the two-sessions warning |
 | `decision-capture` | PostToolUse, Stop sweep and UserPromptSubmit capture, dedupe, skips |
-| `autopark-hook` | ask, re-ask, evidence rule, background-task hold, typed `/clear` + `/next-task` |
+| `autopark-hook` | close-out ask and re-ask (one ask record shared with the watcher), stale close-out, fact files, auto-continue |
+| `autopark-decide` | the watcher's decision table: every state, each HARD GATE clause, the stall classes |
+| `autopark-watcher` | the watcher loop: socket ask, guarded `/clear`, resume ask (none once you typed), STUCK, `claude-autopark status` |
 
 ## Crossover from the old carriers (temporary)
 
@@ -333,7 +315,7 @@ Before this design, five places carried the next step (`HANDOFF.md`, `resume-nex
 | S-A | shows `HANDOFF.md ## Next` when it is newer than the close-out | `resume-hook.sh` |
 | S-RN | `/next-task` still does a live `resume-next` first | `task-automation.nix` |
 | S-AP | falls back to `.session-state/active-plan` when there is no `- Plan:` line (a `- Plan:` naming a missing file is a WARN and no plan, never a fallback) | `continue-lib.sh` |
-| S-EV, S-MK | auto-park accepts old close-out evidence; `mark` still writes `closesess-ran` | `autopark-hook.sh`, `closeout.sh` |
+| S-MK | `mark` still writes `closesess-ran` (nothing reads it as close-out evidence any more) | `closeout.sh` |
 
 One-shot helpers: `claude-closeout continue import-handoff` seeds `CONTINUE.md` from `resume-next` (first) and `HANDOFF.md ## Next`; `claude-closeout continue legacy` moves dead files to `.session-state/legacy/`. The shims are deleted once the compat log shows no use after the restart of all panes; this section goes with them.
 
@@ -345,7 +327,8 @@ One-shot helpers: `claude-closeout continue import-handoff` seeds `CONTINUE.md` 
 | [`closeout.sh`](../modules/programs/claude-code/_hm/closeout.sh) | `claude-closeout`, including the `continue` subcommands |
 | [`resume-hook.sh`](../modules/programs/claude-code/_hm/resume-hook.sh) | the SessionStart injector |
 | [`decision-hook.sh`](../modules/programs/claude-code/_hm/decision-hook.sh) | decision and owner-prompt capture |
-| [`autopark-hook.sh`](../modules/programs/claude-code/_hm/autopark-hook.sh) | auto-park ask, evidence rule, clear-and-resume job |
+| [`autopark-hook.sh`](../modules/programs/claude-code/_hm/autopark-hook.sh) | auto-park ask, auto-continue, the watcher's fact files |
+| [`autopark-watcher.sh`](../modules/programs/claude-code/_hm/autopark-watcher.sh) | the auto-park watcher: `/clear` and resume after a complete close-out |
 | [`commands/closesess.md`](../modules/programs/claude-code/_hm/commands/closesess.md) | the close-out procedure (step 5 writes the file) |
 | [`task-automation.nix`](../modules/programs/claude-code/_hm/task-automation.nix) | `/next-task` |
 | [`hooks.nix`](../modules/programs/claude-code/_hm/hooks.nix) | hook wiring and options |
