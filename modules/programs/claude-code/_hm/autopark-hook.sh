@@ -171,7 +171,17 @@ record_pane() {
   fact_put "$flag_dir/panes/$rp_pane.json" \
     '{pane: $p, sid: $s, transcript: $t, root: $r, claude_pid: $c, source: $src, at: $n}' \
     --arg p "$rp_pane" --arg s "$sid" --arg t "$(field transcript_path)" --arg r "$root" \
-    --argjson c "$rp_pid" --arg src "$(field source)" --argjson n "$(now_s)" || true
+    --argjson c "$rp_pid" --arg src "${1:-$(field source)}" --argjson n "$(now_s)" || true
+}
+# ensure_pane: record the pane from a per-turn hook when no SessionStart did
+# (a session started before the watcher was deployed, or a lost runtime dir),
+# or when the pane file names another session. Without it the watcher never
+# sees that session, and its close-out is never cleared.
+ensure_pane() {
+  [ -n "${TMUX_PANE:-}" ] || return 0
+  ep_f="$flag_dir/panes/${TMUX_PANE#%}.json"
+  [ "$(jq -r '.sid // empty' "$ep_f" 2>/dev/null)" = "$sid" ] && return 0
+  record_pane hook
 }
 
 # record_ask TOKENS VIA: the ask record (written before the ask is sent).
@@ -353,6 +363,7 @@ case "$mode" in
   # UserPromptSubmit: a new turn starts, and the owner's own prompt resets the
   # auto-continue counter. tmuxStatus maps the same event to `running`.
   prompt)
+    ensure_pane
     fact_put "$turns_file" '.sid = $s | .started_at = $n | .continues = 0 | del(.cont_size, .cont_at)' \
       --arg s "$sid" --argjson n "$(now_s)" || true
     ;;
@@ -380,6 +391,7 @@ case "$mode" in
     ;;
 
   stop)
+    ensure_pane
     last="$(field last_assistant_message)"
     # 1. At or past the margin (a turn ending here leaves the next one no room),
     #    and an ask is due: block with the ask. A block is not a turn end.

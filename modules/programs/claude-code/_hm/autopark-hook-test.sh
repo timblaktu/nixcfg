@@ -160,6 +160,15 @@ else fail "SessionStart(resume) re-points the pane, keeps the ask record ($(cat 
 rm -f "$facts/asks/facts2.json"
 (unset TMUX_PANE; sid=facts3 ev start '{"source":"startup"}')
 if [ "$(jget "$pf" .sid)" = facts2 ] && [ ! -e "$facts/panes/.json" ]; then pass 'no TMUX_PANE -> no pane file'; else fail 'no TMUX_PANE -> no pane file'; fi
+# A session started before the watcher was deployed ran no recording
+# SessionStart: its first prompt or turn end records the pane instead.
+rm -f "$pf"
+ev stop '{"last_assistant_message":"hello"}' >/dev/null
+if [ "$(jget "$pf" '.sid + "," + .source + "," + (.claude_pid | tostring)')" = facts,hook,4242 ]; then pass 'Stop records a missing pane (pre-deploy session)'; else fail "Stop records a missing pane ($(cat "$pf" 2>/dev/null))"; fi
+printf '{"pane":"9","sid":"other"}\n' >"$pf"
+ev prompt
+if [ "$(jget "$pf" '.sid + "," + .source')" = facts,hook ]; then pass 'prompt re-points a pane file naming another session'; else fail "prompt re-points the pane ($(cat "$pf" 2>/dev/null))"; fi
+rm -f "$facts/turns/facts.json"
 tf="$facts/turns/$sid.json"
 ev prompt
 if [ "$(jget "$tf" '(.started_at | type) + "," + (.continues | tostring)')" = number,0 ]; then pass 'prompt records started_at, continues=0'; else fail "prompt records started_at ($(cat "$tf" 2>/dev/null))"; fi
