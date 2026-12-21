@@ -31,7 +31,11 @@ case "$1" in
   display) printf '000\n' ;;
   send-keys)
     printf '%s\n' "$*" >>"$FAKE_KEYS"
-    [ "${!#}" != Enter ] || rm -f "$FAKE_PARKED" ;;
+    # Enter = SessionStart(clear): resume-pending names the new transcript.
+    if [ "${!#}" = Enter ] && [ -f "$FAKE_PARKED" ]; then
+      printf '{"transcript":"%s"}\n' "${FAKE_NEWTP:-}" >"${FAKE_PARKED%/*}/resume-pending"
+      rm -f "$FAKE_PARKED"
+    fi ;;
 esac
 EOF
 chmod +x "$work/bin/tmux"
@@ -243,6 +247,19 @@ mkdir -p "$root/user-plans" && : >"$root/user-plans/001-x.md"
 { printf '%s\n' ' Claude Code' '' '❯ /clear' '' '────' '❯ ' '────' '  status line'; for _ in $(seq 43); do printf '\n'; done; } >"$work/tall-screen"
 FAKE_SCREEN="$work/tall-screen" job
 if resumed; then pass 'resume: tall pane, prompt above 25 trailing blank rows -> /next-task'; else fail "resume: tall pane -> /next-task ($(grep -F " $sid " "$log" | tail -n 1))"; fi
+
+# 15c. The cleared session started a turn on its own (a <task-notification>
+#      from work begun before the /clear): /next-task is not typed into it.
+setup clearedbusy
+{ u 'work'; a "$P" 150000; s stop_hook_summary; } >"$tp"
+printf '%s\n' "$sid" >"$root/.session-state/closesess-ran"
+printf 'user-plans/001-x.md\n' >"$root/.session-state/active-plan"
+mkdir -p "$root/user-plans" && : >"$root/user-plans/001-x.md"
+q enqueue '<task-notification>x</task-notification>' >"$root/new.jsonl"
+FAKE_NEWTP="$root/new.jsonl" job
+if logged 'STOP after /clear: the cleared session started a turn on its own' && grep -q -- '-l /clear' "$keys" && ! grep -q /next-task "$keys"; then
+  pass 'resume: cleared session already busy -> /clear only, no /next-task'
+else fail "resume: cleared session already busy ($(grep -F " $sid " "$log" | tail -n 1))"; fi
 export AUTOPARK_AUTOCLEAR_RESUME=0
 
 # 16. Background work: a child of the claude process whose stdout is a task
@@ -338,6 +355,29 @@ stop step >/dev/null
 stamp "$sid" $(( $(date +%s) + 5 ))
 out="$(stop "$P")"
 if [ -z "$out" ] && [ -f "$root/.session-state/parked" ]; then pass 'PARKED with CONTINUE.md after the ask -> parks at once'; else fail "PARKED with CONTINUE.md -> parks at once ($out)"; fi
+
+# 21. Parked, then a turn (a queued /next-task) ends WITHOUT the PARKED line:
+#     unparked and asked again at once, and the CONTINUE.md written before
+#     the unpark no longer counts as the close-out.
+export AUTOPARK_AUTOCLEAR=0
+sid=unpark root="$work/unpark" tp="$work/unpark/transcript.jsonl"
+mkdir -p "$root/.session-state"
+{ u 'work'; a 'step' 160000; } >"$tp"
+stop step >/dev/null
+stamp "$sid" $(( $(date +%s) + 5 ))
+stop "$P" >/dev/null
+[ -f "$root/.session-state/parked" ] || fail 'unpark setup: session parked'
+sleep 1
+{ u 'work'; a "$P" 160000; u '/next-task'; a 'did more work' 165000; } >"$tp"
+out="$(stop 'did more work')"
+if printf '%s' "$out" | grep -q '"decision":"block"' && [ ! -f "$root/.session-state/parked" ] && grep -qF " $sid " "$log" && grep -F " $sid " "$log" | grep -qF 'UNPARK'; then
+  pass 'parked, then a turn without PARKED -> unparked + asked again at once'
+else fail "parked, then a turn without PARKED -> unparked + asked ($out)"; fi
+stamp "$sid" $(( $(date +%s) - 60 ))
+out="$(stop "$P")"
+if printf '%s' "$out" | grep -qF 'has not written .session-state/CONTINUE.md since the park ask' && [ ! -f "$root/.session-state/parked" ]; then
+  pass 'after unpark, the old CONTINUE.md does not count'
+else fail "after unpark, the old CONTINUE.md does not count ($out)"; fi
 
 # 19. No job leaves its lock behind, whatever it skipped on.
 left="$(ls -d "$flags"/*.clearing 2>/dev/null | tr '\n' ' ')"

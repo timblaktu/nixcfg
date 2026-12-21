@@ -240,16 +240,31 @@ if [ "$mode" = autoclear ]; then
   [ ! -f "$parked_file" ] || { say "STOP /clear sent but parked file remained"; exit 0; }
   # The cleared session has a new id; SessionStart(clear) removes only ITS
   # flags, so the parked id's ask flags would stay behind forever.
-  rm -f -- "${log%/*}/$sid" "${log%/*}/$sid.first" "${log%/*}/$sid.chk" "${log%/*}/$sid.noclose"
+  rm -f -- "${log%/*}/$sid" "${log%/*}/$sid.first" "${log%/*}/$sid.chk" "${log%/*}/$sid.noclose" "${log%/*}/$sid.reask"
   if [ "${AUTOPARK_AUTOCLEAR_RESUME:-0}" != 1 ]; then say "OK sent /clear"; exit 0; fi
   [ "$resume" = yes ] || { say "OK sent /clear; SKIP no plan to resume: $resume_skip"; exit 0; }
   # The SessionStart hooks of the cleared session (resume context, startup
   # checks) can take several seconds, and the input box is drawn before they
   # finish. Type only once the box has been empty, with no dialog, on two checks
   # in a row a second apart, after a settle; give up after 60 s.
+  # The input box is drawn even while a turn runs, so the screen alone does not
+  # prove idle: a <task-notification> from work started before the /clear can
+  # wake the cleared session, and /next-task typed then is queued behind that
+  # turn (and later lands after its PARKED reply). resume-pending (written by
+  # SessionStart(clear), removed by the next prompt) names the new transcript.
+  cleared_busy() {
+    rp="$root/.session-state/resume-pending"
+    [ -f "$rp" ] || { printf 'resume-pending gone: the cleared session got a prompt'; return; }
+    ntp="$(jq -r '.transcript // empty' "$rp" 2>/dev/null)"
+    [ -r "$ntp" ] || return 0
+    n="$(jq -nR '[inputs | fromjson? | objects | select((.type == "assistant" and (.isSidechain | not)) or (.type == "queue-operation" and .operation == "enqueue"))] | length' <"$ntp" 2>/dev/null)"
+    [ "${n:-0}" = 0 ] || printf 'the cleared session started a turn on its own'
+  }
   sleep "${AUTOPARK_RESUME_SETTLE:-3}"
   i=0 ok=0
   while [ "$ok" -lt 2 ]; do
+    why="$(cleared_busy)"
+    [ -z "$why" ] || { say "STOP after /clear: $why; /next-task not typed"; exit 0; }
     if idle_input; then ok=$((ok + 1)); else ok=0; fi
     [ "$ok" -ge 2 ] && break
     i=$((i + 1))
@@ -332,6 +347,21 @@ record_ask() {
   mkdir -p "$flag_dir" || return 1
   [ -f "$flag" ] || printf '%s\n' "$1" >"$flag.first"
   printf '%s\n' "$1" >"$flag"
+  rm -f -- "$flag.reask"
+}
+
+# unpark WHY: the session did not stay at its park (a queued prompt, a
+# <task-notification> or the owner started a turn that ended without the
+# PARKED line). Left parked, it would never be asked again however large it
+# grew, and its auto-clear job had already skipped it as busy. So: not parked
+# any more, the next check asks at once (flag.reask), and only a CONTINUE.md
+# written after now counts as its close-out (flag.first is re-stamped).
+unpark() {
+  rm -f -- "$parked_file" "$flag.noclose"
+  mkdir -p "$flag_dir" 2>/dev/null && : >"$flag.reask"
+  [ ! -f "$flag.first" ] || touch -- "$flag.first"
+  printf '%s %s %s UNPARK %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$sid" "${TMUX_PANE:-?}" "$1" \
+    >>"$flag_dir/autoclear.log" 2>/dev/null
 }
 
 context_tokens() {
@@ -360,6 +390,7 @@ is_parked() {
 ask_needed() {
   [ "$1" -ge "${2:-$threshold}" ] || return 1
   [ -f "$flag" ] || return 0
+  [ ! -f "$flag.reask" ] || return 0
   prev="$(cat "$flag" 2>/dev/null)"
   case "$prev" in '' | *[!0-9]*) prev=0 ;; esac
   [ "$1" -ge $((prev + step)) ] || return 1
@@ -401,7 +432,10 @@ case "$mode" in
     # resurrected as "waiting for /next-task": it is only removed.
     pk_m="$(stat -c %Y -- "$parked_file" 2>/dev/null)" || pk_m=0
     if [ -f "$parked_file" ] && [ $(($(date +%s) - pk_m)) -lt 86400 ]; then
-      jq --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '. + {cleared_at: $at}' "$parked_file" \
+      # transcript: the cleared session's own, so the auto-clear job can see a
+      # turn it started on its own before typing /next-task.
+      jq --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg tp "$(field transcript_path)" \
+        '. + {cleared_at: $at, transcript: $tp}' "$parked_file" \
         >"$state_dir/.resume-pending.$$" 2>/dev/null &&
         mv -f -- "$state_dir/.resume-pending.$$" "$state_dir/resume-pending"
       rm -f -- "$state_dir/.resume-pending.$$"
@@ -410,7 +444,7 @@ case "$mode" in
           </dev/null >/dev/null 2>&1 || true
       fi
     fi
-    rm -f -- "$parked_file" "$flag" "$flag.first" "$flag.chk" "$flag.noclose"
+    rm -f -- "$parked_file" "$flag" "$flag.first" "$flag.chk" "$flag.noclose" "$flag.reask"
     ;;
 
   # UserPromptSubmit: the owner typed into the session (normally /next-task), so
@@ -448,10 +482,10 @@ case "$mode" in
     # 1. Already parked: keep the marker showing until /clear. A turn that woke
     #    up after the park (the auto-clear job then skipped it as busy) and ends
     #    on the PARKED line again gets a new job; the lock stops a duplicate.
-    if [ -f "$parked_file" ] && [ "$(jq -r '.session_id // empty' "$parked_file" 2>/dev/null)" = "$sid" ]; then
-      marker parked
-      case "$last" in *"$park_line"*) start_autoclear ;; esac
-      exit 0
+    #    One that ends WITHOUT it is unparked and asked again below (step 3).
+    if is_parked; then
+      case "$last" in *"$park_line"*) marker parked; start_autoclear; exit 0 ;; esac
+      unpark "a turn ended after the park without the PARKED line"
     fi
 
     # 2. Asked earlier: park once the reply carries the PARKED line.
