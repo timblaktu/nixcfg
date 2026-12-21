@@ -33,6 +33,33 @@ in
         # Options: "default" | "classic" | "subtle" | "high-contrast" | "solarized" | "minimal" | "balanced"
         colorScheme = "classic";
 
+        # The terminal's 16-colour palette, in palette order, so tmux's dim=
+        # (see ACTIVE PANE HIGHLIGHT) darkens the real colours. Taken from the
+        # Windows Terminal module when this host uses it; empty otherwise.
+        terminalPalette =
+          let d = config.windowsTerminal.colorScheme.definition or null;
+          in lib.optionals (d != null) (map (n: d.${n}) [
+            "black"
+            "red"
+            "green"
+            "yellow"
+            "blue"
+            "purple"
+            "cyan"
+            "white"
+            "brightBlack"
+            "brightRed"
+            "brightGreen"
+            "brightYellow"
+            "brightBlue"
+            "brightPurple"
+            "brightCyan"
+            "brightWhite"
+          ]);
+        paneColours = lib.concatStringsSep "\n" (lib.imap0
+          (i: c: "set -gw 'pane-colours[${toString i}]' '${c}'")
+          terminalPalette);
+
         # Width thresholds
         narrowWidth = "60";
         mediumWidth = "100";
@@ -286,6 +313,23 @@ in
             programs.tmux = {
               enable = lib.mkDefault true;
 
+              # tmux 3.8a for the dim= style (inactive-pane fading, added in
+              # 3.8); our nixpkgs still ships 3.7b. Drop this override once
+              # nixpkgs' tmux is >= 3.8. Clients elsewhere that still use
+              # pkgs.tmux (3.7b) can talk to the 3.8a server: both use
+              # client/server protocol version 8.
+              package = lib.mkDefault (
+                if lib.versionAtLeast pkgs.tmux.version "3.8" then pkgs.tmux
+                else
+                  pkgs.tmux.overrideAttrs (finalAttrs: prev: {
+                    version = "3.8a";
+                    src = prev.src.override {
+                      tag = finalAttrs.version;
+                      hash = "sha256-mRgO/v2xjkkzmH5PjkQXJ3yjW4JzDM7ocHID/O/1cM8=";
+                    };
+                  })
+              );
+
               # Basic configuration
               shortcut = "a";
               escapeTime = 1;
@@ -357,16 +401,23 @@ in
                 # ---- ACTIVE PANE HIGHLIGHT ----
                 # tmux draws borders only BETWEEN panes, so a pane touching the
                 # window edge shows its highlighted border on 2 of 4 sides at most.
-                # Dimming the inactive panes' background marks the active pane on
-                # every side wherever it sits. #00131a is a darker shade of the
-                # terminal background (#00222b, a darkened Solarized base03); on
-                # other dark themes it still reads as "dimmer". Only
-                # default-background cells change; text colours are untouched.
-                # The active pane needs bg=terminal (the terminal's own
-                # background): bg=default in window-active-style means "no
-                # override", so it would inherit #00131a too.
-                set -g window-style 'bg=#00131a'
-                set -g window-active-style 'bg=terminal'
+                # Instead the active pane is the one LIGHTER area (#00222b, a
+                # darkened Solarized base03) and everything else is the dark
+                # terminal background (#00131a): window padding, pane borders,
+                # status bar and the inactive panes.
+                # Inactive panes use dim= (tmux >= 3.8): tmux scales EVERY colour
+                # in the pane 40% toward black as it draws, including RGB colours
+                # (Claude Code's UI, nvim with termguicolors) that no palette
+                # trick can reach. bg=#00222b dimmed 40% is #001419, which matches
+                # the #00131a around it. Without the explicit bg the pane would
+                # dim the terminal background itself to near-black.
+                set -g window-style 'bg=#00222b,dim=40'
+                set -g window-active-style 'bg=#00222b'${lib.optionalString (paneColours != "") ''
+
+                # dim= turns the 16 basic colours into RGB first. Without the
+                # real palette tmux would use its built-in xterm values and the
+                # dimmed colours would change hue, so pass the terminal's palette.
+                ${paneColours}''}
 
                 # ---- WINDOW MANAGEMENT ----
                 set -g renumber-windows on

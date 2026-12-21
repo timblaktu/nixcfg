@@ -233,8 +233,11 @@
               default = {
                 name = "Solarized Dark (Correct)";
                 # Darker than Solarized base03 (#002b36), same hue: owner preference.
-                # tmux's active pane uses bg=terminal, so it follows this value.
-                background = "#00222b";
+                # This is the DIM shade: tmux paints its active pane lighter
+                # (#00222b) and dims inactive panes to about this value, so the
+                # window padding, pane borders and status bar blend with the
+                # inactive panes instead of framing every pane in a lighter band.
+                background = "#00131a";
                 foreground = "#839496";
                 black = "#073642";
                 red = "#dc322f";
