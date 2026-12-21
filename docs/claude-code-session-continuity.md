@@ -252,6 +252,8 @@ How to check one session: search its transcript (`~/.claude-<acct>/projects/<key
 
 When a session's context passes `autoPark.thresholdTokens` (default 150000), the autopark hook ([`autopark-hook.sh`](../modules/programs/claude-code/_hm/autopark-hook.sh)) asks it to close out, and once it has, clears it and resumes it without you.
 
+How auto-park works end to end (auto-continue, the watcher's states, the HARD GATE and every edge case, with diagrams): [Claude Code auto-park](claude-code-autopark.md).
+
 ```mermaid
 stateDiagram-v2
   [*] --> Working
