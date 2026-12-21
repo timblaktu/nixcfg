@@ -180,6 +180,26 @@ continue_closeout_started() {
   printf '%s\n' "$e"
 }
 
+# Close-out END marker: `claude-closeout done`, the LAST action of /closesess,
+# records when session SID finished its close-out, in
+# .session-state/closeout-done/<SID> (one epoch line). The auto-park watcher
+# types /clear only after it (HARD GATE: start mark <= CONTINUE.md stamp <= end
+# mark, and the turn that wrote it has ended).
+# continue_closeout_done_mark PROJ SID
+continue_closeout_done_mark() {
+  local d="$1/.session-state/closeout-done"
+  [ -n "${2:-}" ] || return 1
+  mkdir -p -- "$d" && printf '%s\n' "$(continue_now)" >"$d/.$2.$$" && mv -f -- "$d/.$2.$$" "$d/$2"
+}
+# continue_closeout_done PROJ SID -> the end marker's epoch; exit 1 when none.
+continue_closeout_done() {
+  local m="$1/.session-state/closeout-done/${2:-}" e
+  [ -n "${2:-}" ] && [ -f "$m" ] || return 1
+  e="$(head -n1 -- "$m")"
+  case "$e" in '' | *[!0-9]*) return 1 ;; esac
+  printf '%s\n' "$e"
+}
+
 # continue_decision_entry ID QUESTION ANSWER [NOTES] [HEADER] -> one entry line.
 continue_decision_entry() {
   local id="$1" q="$2" a="$3" n="${4:-}" h="${5:-}" sid8

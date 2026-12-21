@@ -237,5 +237,14 @@ expect "sid fallback: write stamps the recorded id" '[ $? = 0 ] && head -n1 "$cf
 (unset CLAUDE_CODE_SESSION_ID; export CONTINUE_PROC_ROOT="$fp" CLAUDE_PID=301; body "no record" | "$cli" continue write - >"$work/e" 2>&1)
 expect "sid fallback: no record -> still refused" '[ $? != 0 ] && grep -qx "via recorded sid" "$cf"'
 
+# Close-out END mark: `done` (last action of /closesess) writes
+# closeout-done/<sid> = epoch, by env sid or the recorded one; no sid -> refused.
+(export CONTINUE_NOW=1700000123; "$cli" done >"$work/o" 2>&1)
+expect "done marks the close-out end" '[ $? = 0 ] && grep -q "close-out done" "$work/o" && [ "$(cat "$st/closeout-done/$CLAUDE_CODE_SESSION_ID")" = 1700000123 ]'
+(unset CLAUDE_CODE_SESSION_ID; export CONTINUE_PROC_ROOT="$fp" CLAUDE_PID=300; "$cli" done >/dev/null 2>&1)
+expect "done: recorded sid fallback" '[ $? = 0 ] && grep -qE "^[0-9]+$" "$st/closeout-done/ffffffff-5555"'
+(unset CLAUDE_CODE_SESSION_ID; export CONTINUE_PROC_ROOT="$fp" CLAUDE_PID=301; "$cli" done >/dev/null 2>&1)
+expect "done: no sid -> refused, nothing written" '[ $? != 0 ] && [ "$(ls -A "$st/closeout-done" | wc -l)" = 2 ]'
+
 [ "$fails" = 0 ] || { printf '%s case(s) failed\n' "$fails"; exit 1; }
 printf 'all continue-cli cases passed\n'

@@ -17,6 +17,9 @@
 #   memdir             print the resolved memory store directory for this repo
 #   snapshot [MEMDIR]  copy the store's *.md to .session-state/closeout-memsnap/
 #                      (taken at the START of a close-out)
+#   done               mark the close-out COMPLETE for this session
+#                      (.session-state/closeout-done/<sid> = epoch); the LAST
+#                      action of /closesess, the auto-park end mark
 #   memdiff [--full] [MEMDIR]
 #                      compare the store against the snapshot: index bytes and
 #                      lines before/after, topic files added/deleted/modified,
@@ -64,7 +67,7 @@
 # ancestor claude process), CLAUDE_PROJECT_DIR, CLAUDE_CONFIG_DIR. The Nix wrapper exports
 # CONTINUITY_CHECK, SESSION_RUBRIC, TRANSCRIPT_LIB, MEMCHECK_SH and CONTINUE_LIB.
 #
-# Read-only except: snapshot (writes the snapshot dir), mark (writes the
+# Read-only except: snapshot (writes the snapshot dir), done (the end mark), mark (writes the
 # marker), archive (moves whole blocks from the plan into its
 # archive file), continue write/decision/import-handoff (CONTINUE.md and its
 # decisions archive), continue legacy (moves old state files to legacy/). Never edits memory or HANDOFF.md.
@@ -224,6 +227,18 @@ case "$cmd" in
       && continue_closeout_mark "$proj" "$CLAUDE_CODE_SESSION_ID"; then
       printf 'close-out started: marked for session %s\n' "$(printf '%s' "$CLAUDE_CODE_SESSION_ID" | cut -c1-8)"
     fi
+    ;;
+
+  done)
+    # The end mark: the auto-park watcher clears a session only after it, so
+    # it must be the very last thing /closesess does. Same sid resolution as
+    # snapshot (CLAUDE_CODE_SESSION_ID, else the id recorded for our process).
+    sid="${CLAUDE_CODE_SESSION_ID:-}"
+    [ -n "$sid" ] || die "done: no session id (CLAUDE_CODE_SESSION_ID unset and none recorded for this claude process)"
+    case "$sid" in */* | .*) die "done: bad session id $sid" ;; esac
+    . "${CONTINUE_LIB:-$here/continue-lib.sh}" 2>/dev/null || die "continue-lib.sh not found"
+    continue_closeout_done_mark "$proj" "$sid" || die "done: cannot write $state_dir/closeout-done/$sid"
+    printf 'close-out done: marked for session %s\n' "$(printf '%s' "$sid" | cut -c1-8)"
     ;;
 
   memdiff)
