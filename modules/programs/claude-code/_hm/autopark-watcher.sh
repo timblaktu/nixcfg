@@ -95,18 +95,28 @@ tokens_of() {
   ' 2>/dev/null | tail -n 1
 }
 
-# running_of TRANSCRIPT SIZE: true when a turn runs. With SIZE (transcript bytes
-# at the last turn end, from the Stop hook): the bytes after it hold a
-# main-thread user/assistant entry or a queue enqueue. Without (no turn record
-# yet): the tail's last main-thread entry is a prompt or tool result, or a tool
-# call, or something was enqueued after it.
+# running_of TRANSCRIPT SIZE [ENDED]: true when a turn runs. With SIZE
+# (transcript bytes at the last turn end, from the Stop hook): the bytes after
+# it hold a main-thread user/assistant entry or a queue enqueue that is not
+# from before ENDED (the turn end, epoch seconds). Claude Code writes the
+# turn's final assistant entry to disk AFTER the Stop hook has read the size
+# (seen live on 8 of 9 idle sessions, 2026-12-21), so that late entry,
+# stamped before the turn end, must not count as a new turn; without ENDED, or
+# for an entry with no timestamp, every entry counts. Without SIZE (no turn
+# record yet): the tail's last main-thread entry is a prompt or tool result,
+# or a tool call, or something was enqueued after it.
 running_of() {
   [ -r "$1" ] || { printf false; return; }
   if num "${2:-}"; then
-    tail -c +"$(($2 + 1))" -- "$1" 2>/dev/null | head -n 500 | jq -nR '
+    ro_end="${3:-}"
+    num "$ro_end" || ro_end=-1
+    tail -c +"$(($2 + 1))" -- "$1" 2>/dev/null | head -n 500 | jq -nR --argjson e "$ro_end" '
+      def after_end: ([.timestamp | strings | sub("\\.[0-9]+"; "") | fromdateiso8601?] | first) as $t
+        | $t == null or $t > $e;
       any(inputs | fromjson? | objects;
-        ((.type == "user" or .type == "assistant") and (.isSidechain | not))
-        or (.type == "queue-operation" and .operation == "enqueue"))' 2>/dev/null || printf false
+        (((.type == "user" or .type == "assistant") and (.isSidechain | not))
+         or (.type == "queue-operation" and .operation == "enqueue"))
+        and after_end)' 2>/dev/null || printf false
   else
     tail -n 200 -- "$1" 2>/dev/null | jq -nR '
       [inputs | fromjson? | objects] as $e
@@ -279,7 +289,7 @@ EOF
   elif [ "$(printf '%s' "$g_turn" | jq -r '.started_at // empty | numbers' 2>/dev/null)" != "" ]; then g_has=true
   else g_has="$(has_turn_of "$g_tp")"; fi
   g_tsz="$(printf '%s' "$g_turn" | jq -r '.size // empty' 2>/dev/null)"
-  g_run="$(running_of "$g_tp" "$g_tsz")"
+  g_run="$(running_of "$g_tp" "$g_tsz" "$(printf '%s' "$g_turn" | jq -r '.ended_at // empty' 2>/dev/null)")"
   g_co="$(closeout_of "$g_root" "$g_sid")"
   g_bg="$(bg_count "$g_pid" "$g_tp")"
   read -r g_dialog g_empty <<EOF
@@ -294,7 +304,8 @@ EOF
   if [ "$g_wsid" != - ] && [ "$g_wsid" != "$g_sid" ]; then
     [ "$g_wroot" != - ] || g_wroot="$g_root"
     g_pturn="$(jfile "$dir/turns/$g_wsid.json")"
-    g_prun="$(running_of "$g_wtp" "$(printf '%s' "$g_pturn" | jq -r '.size // empty' 2>/dev/null)")"
+    g_prun="$(running_of "$g_wtp" "$(printf '%s' "$g_pturn" | jq -r '.size // empty' 2>/dev/null)" \
+      "$(printf '%s' "$g_pturn" | jq -r '.ended_at // empty' 2>/dev/null)")"
     g_prev="$(jq -cn --arg s "$g_wsid" --argjson a "$(jfile "$dir/asks/$g_wsid.json")" \
       --argjson c "$(closeout_of "$g_wroot" "$g_wsid")" --argjson t "$g_pturn" --argjson r "${g_prun:-false}" \
       '{sid: $s, ask: $a, closeout: $c, turn: $t, running: $r}')"

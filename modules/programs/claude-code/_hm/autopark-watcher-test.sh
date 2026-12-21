@@ -123,8 +123,10 @@ check 'asked 20 s ago -> no second ask' '[ "$(sock_lines 4242)" = 1 ] && [ "$(wa
 printf '%s\n' $((N + 30)) >"$root5/.session-state/closeout-started/s1"
 stamp "$root5" s1 $((N + 40))
 printf '%s\n' $((N + 50)) >"$root5/.session-state/closeout-done/s1"
-a 'closed out' 165000 >>"$tp5"
+# Real Claude Code order: the Stop hook reads the size BEFORE the turn's final
+# assistant entry (stamped before the turn end) reaches the transcript.
 jq -c --argjson e $((N + 60)) --argjson z "$(size "$tp5")" '.ended_at = $e | .size = $z' "$dir/turns/s1.json" >"$work/x" && mv -f "$work/x" "$dir/turns/s1.json"
+a 'closed out' 165000 | jq -c --arg ts "$(jq -rn --argjson t $((N + 59)) '$t | todate | sub("Z$"; ".934Z")')" '.timestamp = $ts' >>"$tp5"
 # Coloured capture (capture-pane -e): a typed draft with the cursor cell after it.
 printf '%b\n' 'output' '----' '\033[39m❯\302\240half-typed draft\033[7m \033[0m' '----' >"$FAKE/screen.5"
 run_pass $((N + 70))
