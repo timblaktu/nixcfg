@@ -188,8 +188,12 @@ if [ "$mode" = autoclear ]; then
   [ "$(sig)" = "$before" ] || { say "SKIP transcript changed"; exit 0; }
   # Guard 4: empty input box and no dialog. Claude Code draws the input as a
   # line starting with U+276F between two rules; a dialog replaces it.
+  # Trailing blank lines are dropped first: right after /clear the fresh input
+  # box sits near the top of a tall pane, below it only blank rows.
   idle_input() {
-    screen="$("$t" capture-pane -p -t "$pane" 2>/dev/null | tail -n 25)" || return 1
+    screen="$("$t" capture-pane -p -t "$pane" 2>/dev/null |
+      awk '{ l[NR] = $0 } /[^[:space:]]/ { n = NR } END { for (i = 1; i <= n; i++) print l[i] }' |
+      tail -n 25)" || return 1
     case "$screen" in *"Do you want"* | *"❯ 1."*) return 1 ;; esac
     printf '%s\n' "$screen" | sed 's/\xc2\xa0/ /g' | grep -qx '❯ *'
   }
@@ -249,7 +253,13 @@ if [ "$mode" = autoclear ]; then
     if idle_input; then ok=$((ok + 1)); else ok=0; fi
     [ "$ok" -ge 2 ] && break
     i=$((i + 1))
-    [ "$i" -lt 60 ] || { say "STOP after /clear: input not idle"; exit 0; }
+    [ "$i" -lt 60 ] || {
+      # Keep the screen it gave up on, so the stall can be diagnosed.
+      shot="${log%/*}/$sid.stop-screen"
+      "$t" capture-pane -p -t "$pane" >"$shot" 2>/dev/null || shot=none
+      say "STOP after /clear: input not idle (screen: $shot)"
+      exit 0
+    }
     sleep 1
   done
   "$t" send-keys -t "$pane" -l '/next-task' && "$t" send-keys -t "$pane" Enter || { say "FAIL send /next-task"; exit 0; }

@@ -25,7 +25,9 @@ keys="$work/keys"
 # this bash's own path: the Nix build sandbox has no /usr/bin/env.
 { printf '#!%s\n' "$BASH"; cat <<'EOF'; } >"$work/bin/tmux"
 case "$1" in
-  capture-pane) printf '%s\n' 'some output' '----' '❯ ' '----' ;;
+  capture-pane)
+    if [ -n "${FAKE_SCREEN:-}" ]; then cat -- "$FAKE_SCREEN"
+    else printf '%s\n' 'some output' '----' '❯ ' '----'; fi ;;
   display) printf '000\n' ;;
   send-keys)
     printf '%s\n' "$*" >>"$FAKE_KEYS"
@@ -230,6 +232,17 @@ setup emptyresumenext
 askref; : >"$root/.session-state/resume-next"
 job
 if cleared_only 'no resume-next and no active-plan pointer'; then pass 'resume: empty resume-next, no plan -> clear only'; else fail 'resume: empty resume-next, no plan -> clear only'; fi
+
+# 15b. Tall pane just after /clear: the input box is near the top and the last
+#      25 rows are blank (a 51-row pane, as captured live). Still resumes.
+setup tallpane
+{ u 'work'; a "$P" 150000; s stop_hook_summary; } >"$tp"
+printf '%s\n' "$sid" >"$root/.session-state/closesess-ran"
+printf 'user-plans/001-x.md\n' >"$root/.session-state/active-plan"
+mkdir -p "$root/user-plans" && : >"$root/user-plans/001-x.md"
+{ printf '%s\n' ' Claude Code' '' '❯ /clear' '' '────' '❯ ' '────' '  status line'; for _ in $(seq 43); do printf '\n'; done; } >"$work/tall-screen"
+FAKE_SCREEN="$work/tall-screen" job
+if resumed; then pass 'resume: tall pane, prompt above 25 trailing blank rows -> /next-task'; else fail "resume: tall pane -> /next-task ($(grep -F " $sid " "$log" | tail -n 1))"; fi
 export AUTOPARK_AUTOCLEAR_RESUME=0
 
 # 16. Background work: a child of the claude process whose stdout is a task
