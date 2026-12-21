@@ -158,21 +158,22 @@ let
       PARK_SEGMENT="\033[48;5;33m\033[38;5;16m\033[1m ⏸ PARKED - type /next-task \033[0m"
     fi
 
-    # Colours are 24-bit (true colour), tuned for the Solarized-dark terminal
-    # background (#00222b): every segment stays distinct from it and from its
-    # neighbours, and text keeps roughly 4.5:1 contrast or better.
+    # Colours are 24-bit (true colour): Solarized accent hues pushed to full
+    # saturation, alternating deep-blue and dark-teal segments with bright
+    # white text, so the bar stays vivid against the Solarized-dark terminal
+    # background (#00222b). Muted Solarized tones read as pastel on screen.
     # Account pill: a FIXED colour per account (a hash of the abbreviated name
     # gave MAX and PRO the same colour, defeating the point of the pill).
     case "$ACCT_KEY" in
-      MAX)  ACCT_BG="91;95;176";  ACCT_FG="253;246;227" ;;  # violet
-      PRO)  ACCT_BG="79;166;227"; ACCT_FG="0;43;54"     ;;  # blue
-      WORK) ACCT_BG="176;58;16";  ACCT_FG="253;246;227" ;;  # rust
-      *)    ACCT_BG="42;161;152"; ACCT_FG="0;43;54"     ;;  # teal
+      MAX)  ACCT_BG="108;60;230"; ACCT_FG="255;255;255" ;;  # violet
+      PRO)  ACCT_BG="20;110;220"; ACCT_FG="255;255;255" ;;  # blue
+      WORK) ACCT_BG="210;70;20";  ACCT_FG="255;255;255" ;;  # orange-rust
+      *)    ACCT_BG="0;150;140";  ACCT_FG="255;255;255" ;;  # teal
     esac
-    DIR_BG="79;107;116";   DIR_FG="253;246;227"
-    GIT_BG="46;69;77"
-    MODEL_BG="34;57;63";   MODEL_FG="64;200;188"
-    CTX_BG="61;86;94";     CTX_FG="253;246;227"; CTX_BOLD=""
+    DIR_BG="0;95;135";     DIR_FG="255;255;255"
+    GIT_BG="7;54;66"
+    MODEL_BG="0;95;135";   MODEL_FG="140;255;245"
+    CTX_BG="7;54;66";      CTX_FG="255;255;255"; CTX_BOLD=""
     bg() { printf '\033[48;2;%sm' "$1"; }
     fg() { printf '\033[38;2;%sm' "$1"; }
     # Powerline arrow from one segment colour into the next ("" = terminal bg)
@@ -192,9 +193,9 @@ let
     if [[ -n "$GIT_BRANCH" ]]; then
       GIT_BRANCH="''${GIT_BRANCH:0:15}"
       if [[ -n $(git status --porcelain 2>/dev/null) ]]; then
-        GIT_FG="224;176;32"; GIT_TEXT=" ''${BRANCH_ICON} ''${GIT_BRANCH} ●"
+        GIT_FG="255;205;0"; GIT_TEXT=" ''${BRANCH_ICON} ''${GIT_BRANCH} ●"
       else
-        GIT_FG="168;192;32"; GIT_TEXT=" ''${BRANCH_ICON} ''${GIT_BRANCH}"
+        GIT_FG="170;220;0"; GIT_TEXT=" ''${BRANCH_ICON} ''${GIT_BRANCH}"
       fi
     fi
 
@@ -213,9 +214,9 @@ let
       CTX_FMT="$(count_in_unit_of "$CTX_USED" "$CTX_SIZE")/$(human_count "$CTX_SIZE")"
       # The whole block changes colour: orange from 75% of the limit, red over it
       if (( CTX_USED > CTX_SIZE )); then
-        CTX_BG="192;40;31"; CTX_FG="253;246;227"; CTX_BOLD="\033[1m"
+        CTX_BG="220;20;20"; CTX_FG="255;255;255"; CTX_BOLD="\033[1m"
       elif (( CTX_USED * 4 >= CTX_SIZE * 3 )); then
-        CTX_BG="224;138;42"; CTX_FG="0;43;54"; CTX_BOLD="\033[1m"
+        CTX_BG="255;140;0"; CTX_FG="0;0;0"; CTX_BOLD="\033[1m"
       fi
     else
       CTX_FMT=$(human_count "$CTX_USED")
