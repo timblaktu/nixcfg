@@ -346,11 +346,13 @@ in
                 set-hook -g client-resized 'refresh-client -S'
 
                 # ---- PANE BORDER ----
+                # Plain dividers only: the inactive-pane dimming below marks the
+                # active pane, so a highlighted active border (and a border line
+                # across the top of every pane) was redundant noise.
                 set -g pane-border-lines single
                 set -g pane-border-style 'fg=colour238'
-                set -g pane-active-border-style 'fg=colour51,bold'
-                set -g pane-border-status top
-                set -g pane-border-format "#{?pane_active,#[fg=colour51 bold],#[fg=colour238]}"
+                set -g pane-active-border-style 'fg=colour238'
+                set -g pane-border-status off
 
                 # ---- ACTIVE PANE HIGHLIGHT ----
                 # tmux draws borders only BETWEEN panes, so a pane touching the
