@@ -500,6 +500,10 @@ case "$mode" in
     exec 9>"$dir/watch.lock"
     flock -n 9 || { say - - "SKIP watcher: another watcher holds $dir/watch.lock"; exit 1; }
     say - - "START watcher (every ${AUTOPARK_INTERVAL:-20} s)"
+    # A tmux the watcher cannot reach reads every input box as busy: say so
+    # (e.g. TMUX_TMPDIR missing from the service environment).
+    tmux display -p '#{socket_path}' >/dev/null 2>&1 ||
+      say - - "WARN tmux server not reachable (TMUX_TMPDIR=${TMUX_TMPDIR:-unset}): nothing can be cleared until it is"
     while :; do
       pass_all
       sleep "${AUTOPARK_INTERVAL:-20}"

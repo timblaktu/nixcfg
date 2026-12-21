@@ -1582,8 +1582,14 @@ in
       ExecStart = "${autoparkWatcherScript} run";
       Restart = "always";
       RestartSec = 20;
-      # tmux from the user's profile (see autoparkWatcherScript).
-      Environment = [ "PATH=${config.home.profileDirectory}/bin:/etc/profiles/per-user/${config.home.username}/bin:/run/current-system/sw/bin:/usr/local/bin:/usr/bin:/bin" ];
+      # tmux from the user's profile (see autoparkWatcherScript). A service
+      # does not get the login session's TMUX_TMPDIR: with the home-manager
+      # tmux secureSocket (the default) the server lives under
+      # $XDG_RUNTIME_DIR (%t), and without this every tmux call fails with
+      # "error connecting to /tmp/tmux-UID/default", so no input box ever
+      # reads empty and no /clear is ever typed.
+      Environment = [ "PATH=${config.home.profileDirectory}/bin:/etc/profiles/per-user/${config.home.username}/bin:/run/current-system/sw/bin:/usr/local/bin:/usr/bin:/bin" ]
+        ++ lib.optional (config.programs.tmux.enable && config.programs.tmux.secureSocket) "TMUX_TMPDIR=%t";
     };
     Install.WantedBy = [ "default.target" ];
   };
