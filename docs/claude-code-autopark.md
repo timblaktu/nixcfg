@@ -1,0 +1,422 @@
+# Claude Code auto-park
+
+How a Claude Code session on this machine keeps working on its own while its context is small, and, once the context gets large, closes out, clears itself and resumes in a fresh context, without you typing anything. It waits for you only when it truly needs a decision. This page is the reference for that machinery; what the close-out writes and how the next session reads it is in [session continuity](claude-code-session-continuity.md).
+
+Words used below: **context** = the conversation Claude Code sends to the model on each turn, measured in tokens. **Turn** = one round of model work, from a prompt to the point where the session waits again. **Close-out** = `/closesess`, the end-of-session command that writes `.session-state/CONTINUE.md`. **Hook** = a script Claude Code runs on an event ([hooks reference](https://code.claude.com/docs/en/hooks)). **sid** = the Claude Code session id; it changes at every `/clear`. **Pane** = the tmux pane the session runs in. **Threshold** = `autoPark.thresholdTokens` (default 150000). **Margin** = `autoPark.stopMarginTokens` (default 25000): a turn that ends within this many tokens of the threshold is treated as being at it, because the next turn could cross it.
+
+## What it does
+
+```
+├─ HOOKS (in each session)     ──► record facts; auto-continue under the margin; ask for a close-out at it
+│   ├─ SessionStart            ──► which session is in this pane now
+│   ├─ UserPromptSubmit        ──► a turn started (you spoke); resets the auto-continue count
+│   ├─ Stop                    ──► a turn ended (and where in the transcript); AUTO-CONTINUE or close-out ask
+│   └─ PreToolUse/PostToolUse  ──► close-out ask in the middle of a long turn (main thread only)
+├─ /closesess                  ──► start mark, CONTINUE.md stamp, END mark (its very last action)
+├─ WATCHER (systemd user service, every 20 s)
+│   └─ per pane: gather facts ──► decide the state ──► take at most one step ──► one log line
+└─ claude-autopark status      ──► one row per pane: tokens, state, since when, why it waits
+```
+
+Two jobs, split by context size:
+
+- **Under the margin, keep going.** When a turn ends, the Stop hook tells the model to continue with the next step or task, unless the turn ended on a question for you. You no longer type `/next-task` to keep a session moving.
+- **At the margin, park.** The session is asked to close out. A watcher then sees the finished close-out, types `/clear` into the pane when that is safe, and asks the fresh session to run the next-task skill, which continues from `CONTINUE.md`.
+
+Why a watcher: the earlier design was a chain of one-shot triggers (one exact line of model output started a job that ran its checks once), and any missed moment stranded the session. The watcher is level-triggered: it looks at the current facts every 20 seconds, so a missed moment is simply handled on the next pass, and a session that stays stuck is flagged instead of failing silently.
+
+## Auto-continue at the end of a turn
+
+On every main-thread Stop (the hook input has no `agent_id`, so subagents are excluded), the Stop hook checks, in this order, and the first match wins:
+
+| # | Condition | Hook does |
+|---|-----------|-----------|
+| 1 | context >= threshold - margin | blocks the stop with the close-out ask; the model runs `/closesess` in the same turn; from there the watcher takes over |
+| 2 | an owner gate is pending: the last assistant message has a gate sentinel (`USER_INPUT_REQUIRED`, `BLOCKING_FAILURE`, `ALL_TASKS_DONE`, `AWAITING_OWNER`), or the turn called `AskUserQuestion` and it went unanswered | allows the stop: the session waits for you |
+| 3 | loop guard: the previous auto-continue produced no tool call, or 20 auto-continues have run since your last own prompt | allows the stop |
+| 4 | anything else | blocks the stop with: keep working on the next actionable step or frontier task; ask with `AskUserQuestion` if you need the owner; otherwise end with exactly one sentinel line |
+
+The model decides whether more work exists, because it has the plan in its context. If it wrongly thinks there is more, the cost is one short extra turn, which the loop guard bounds. The next-task skill prints `AWAITING_OWNER` at each Present/STOP point, so a task that needs your approval always stops for it.
+
+Auto-continue runs in every session under the margin, not only in `/next-task` runs. A session waits for you only when it needs or wants your guidance, and then it asks in the normal way.
+
+## The whole process
+
+The watcher derives each pane's state from facts on every pass, then takes at most one step.
+
+```mermaid
+---
+title: "Auto-park: one pane's states, as the watcher sees them every 20 s"
+---
+stateDiagram-v2
+  direction TB
+  state "OK" as OK
+  state "NEEDS-CLOSEOUT" as NEEDS
+  state "CLOSING" as CLOSING
+  state "READY-TO-CLEAR" as READY
+  state "WAITING" as WAITING
+  state "VOIDED" as VOIDED
+  state "CLEARED" as CLEARED
+
+  [*] --> OK
+  OK --> OK: turn ends under the margin,<br/>Stop hook auto-continues
+  OK --> NEEDS: context reaches<br/>threshold - margin
+  NEEDS --> NEEDS: no close-out yet,<br/>asked again (in-turn or socket)
+  NEEDS --> CLOSING: /closesess writes its start mark
+  CLOSING --> READY: end mark written and<br/>the turn ended after it
+  READY --> WAITING: background task, dialog,<br/>or input box not safe
+  WAITING --> READY: the hold is gone
+  READY --> VOIDED: a turn starts after the end mark<br/>(also from WAITING)
+  VOIDED --> NEEDS: close out again
+  READY --> CLEARED: watcher types /clear<br/>(or you do)
+  CLEARED --> OK: socket ask runs the<br/>next-task skill
+
+  note left of CLOSING: STUCK overlay - any non-OK state<br/>unchanged for 30 min turns the<br/>status-bar marker red
+```
+
+What each state means and what the watcher does in it. The watcher checks these top to bottom and the first match wins:
+
+| State | Defined by | Watcher step |
+|-------|------------|--------------|
+| GONE | the claude process of the pane has exited | delete the pane's fact files |
+| CLEARED | the pane has a new sid after a gated `/clear` (typed by the watcher, or typed by you when the old sid's close-out had passed the HARD GATE), and the new transcript has no main-thread turn yet | socket ask "autopark: resume now - run the next-task skill"; once more after 3 min; then STUCK |
+| CLOSING | a close-out start mark at or after the last ask, and no end mark newer than it | wait |
+| VOIDED | an end mark exists, but a main-thread turn started after it | handled as NEEDS-CLOSEOUT: the old close-out is stale, close out again |
+| READY-TO-CLEAR | all four HARD GATE clauses hold | type `/clear` if SAFE-TO-TYPE holds, otherwise WAITING |
+| WAITING | the close-out is complete, but a background task, a dialog or the input box holds the clear | wait; checked again on the next pass |
+| NEEDS-CLOSEOUT | context >= threshold, or the last turn ended within the margin, and no valid close-out since the last ask | no turn running: socket ask (see [ask policy](#ask-policy)); turn running: wait, the in-turn hooks ask |
+| OK | everything else | none |
+
+**STUCK** is an overlay, not a state of its own: any state other than OK that has not changed for 30 minutes is logged once and turns the tmux status-bar marker red (it uses the existing `error` colour). The watcher keeps evaluating, so a session that becomes unblocked carries on by itself.
+
+The decision is a pure function (`decide.jq`: facts JSON and the current time in, `{state, step, why}` out), so it is tested as a table of fact sets rather than with timing-dependent fixtures.
+
+## The rules that protect your work
+
+### HARD GATE: when `/clear` may happen
+
+All four clauses must hold on the same pass:
+
+1. `closeout-done/<sid>` exists (`/closesess` writes it as its very last action).
+2. The order is right: last ask <= start mark <= `CONTINUE.md` stamp (this sid, not written by a hook) <= end mark.
+3. The turn that ran the close-out ended after the end mark, and no turn has run since.
+4. No background task of this conversation is running, and no dialog is open.
+
+A close-out that is abandoned half-way, or that more work happened after, never passes, so `/clear` never throws away work that `CONTINUE.md` does not describe.
+
+### SAFE-TO-TYPE: when the watcher may type into the pane
+
+- The input box was empty on this pass AND on a capture at least 30 s earlier, with no non-empty capture in between.
+- The transcript has not grown since the last pass. Input from your phone (Remote Control) never touches tmux; this clause catches it.
+
+Right before typing, the watcher gathers the facts again and re-runs the decision. It records `cleared_from=<sid>` first, then types `/clear` and Enter. If the pane's sid has not changed 60 s later, it logs a failure and marks the pane STUCK. It never types `/clear` twice for the same sid. `/clear` is the only thing ever typed; everything else goes through the session socket.
+
+### Is a turn running?
+
+Not read from the screen (the input box is drawn even while a turn runs). The Stop hook records the transcript size in bytes when a turn ends. The watcher reads only the bytes after that offset: a turn is running when they contain a main-thread `user` or `assistant` entry or a queued prompt (`enqueue`). Bookkeeping the harness writes after a turn (dequeues, summaries) does not count.
+
+### Other facts
+
+- **Context size**: the token count of the last model reply, from the transcript tail.
+- **Background task**: a child process of the claude process writing a `tasks/*.output` file whose task this conversation started. A task left running from before an earlier `/clear` is ignored.
+- **Dialog and input box**: one `tmux capture-pane`, trailing blank rows dropped, so a tall pane reads the same as a short one.
+
+## Fact files
+
+The hooks only record facts; the watcher only reads them (plus its own memory). Runtime files live under `$XDG_RUNTIME_DIR/claude-autopark/` and disappear on reboot, as the sessions do. Every write is atomic (temp file + `mv`).
+
+| File | Writer | Content | Notes |
+|------|--------|---------|-------|
+| `panes/<pane>.json` | SessionStart (startup, clear, resume, compact) | pane, sid, transcript, worktree root, claude pid, source, time | `<pane>` is `$TMUX_PANE` without `%`; a `/clear` overwrites it, so the watcher follows the pane, not the sid. No `$TMUX_PANE` = not tracked. |
+| `turns/<sid>.json` | UserPromptSubmit, Stop | started_at, ended_at, size (transcript bytes at turn end), continues | `continues` is the auto-continue count, reset by your prompt |
+| `asks/<sid>.json` | whoever asks (Stop, tool hooks, watcher) | first_tokens, last_tokens, last_at, count, via | one record shared by all three senders |
+| `watch/<pane>.json` | watcher only | state, since, last_step, step_at, attempts, cleared_from, input_empty_since | the watcher's memory; losing it only resets timers |
+| `<root>/.session-state/closeout-started/<sid>` | `/closesess` step 1 (`claude-closeout snapshot`) | epoch | start mark |
+| `<root>/.session-state/closeout-done/<sid>` | `/closesess` last step (`claude-closeout done`) | epoch | end mark, HARD GATE clause 1 |
+| `CONTINUE.md` stamp | `/closesess` step 5 (`claude-closeout continue write`) | sid, by, epoch | see [session continuity](claude-code-session-continuity.md) |
+
+## Ask policy
+
+One ask record per sid (`asks/<sid>.json`), three senders:
+
+- **In-turn** (Stop hook, tool hooks): at the first crossing of the margin, then again every `autoPark.reaskStepTokens` (default 20000) tokens without a close-out. Tool hooks skip subagents (hook input with `agent_id`).
+- **Watcher, over the session socket**: for an idle session in NEEDS-CLOSEOUT, which no hook can reach because no turn ends. Every Claude Code process listens on `$XDG_RUNTIME_DIR/cc-socks/<pid>.sock`; a message posted there joins the session's queue with priority `next`, never touches the input box, and is delivered after the current turn. The watcher asks when there is no ask yet, or when the last ask is 10 min old with no start mark since. At most 3 socket asks per sid, then STUCK.
+- **After `/clear`**: the SessionStart(clear) hook adds context to the fresh session saying that a message from `uds:autopark` asking to run the next-task skill is your standing instruction, so the model acts on it.
+
+Every step is either harmless to repeat (wait, log) or guarded by a record written before it acts: an ask by `asks/<sid>.json`, `/clear` by `cleared_from`, the resume ask by `attempts`. Only one watcher runs (one systemd unit, plus `flock` on the state directory).
+
+## `claude-autopark status`
+
+The answer to "why didn't this session park?". One row per tracked pane:
+
+| Column | Meaning |
+|--------|---------|
+| pane | tmux pane |
+| worktree | the session's worktree |
+| tokens | context size now |
+| state | the state above, with `STUCK` added when the overlay applies |
+| since | how long it has been in that state |
+| why | the decision's reason, e.g. "background task bash_3 running" or "input box not empty" |
+
+The watcher's log (one line per pass that changes something) shows the same reasons over time.
+
+## Edge cases
+
+### You are typing, or a draft sits in the input box
+
+```mermaid
+---
+title: "Edge case: owner typing or a draft in the input box"
+---
+sequenceDiagram
+  autonumber
+  actor Owner
+  participant Pane as tmux pane (input box)
+  participant Watcher
+  Note over Watcher: close-out complete, HARD GATE holds
+  Owner->>Pane: types a draft (not sent)
+  Watcher->>Pane: capture-pane
+  Pane-->>Watcher: input box not empty
+  Note over Watcher: SAFE-TO-TYPE fails, state WAITING, nothing typed
+  Owner->>Pane: deletes the draft
+  Watcher->>Pane: capture-pane (next pass)
+  Pane-->>Watcher: empty, but empty for less than 30 s
+  Note over Watcher: still WAITING
+  Watcher->>Pane: capture-pane, 30 s or more later
+  Pane-->>Watcher: still empty, transcript unchanged
+  Note over Watcher: re-gather facts, re-run decide,<br/>record cleared_from
+  Watcher->>Pane: types /clear + Enter
+```
+
+If you send the draft instead, a new turn starts after the end mark and the pane becomes VOIDED (see below): nothing you typed is ever overwritten or cleared.
+
+### A socket ask arrives while a turn is running
+
+```mermaid
+---
+title: "Edge case: socket ask arrives mid-turn"
+---
+sequenceDiagram
+  autonumber
+  actor Owner
+  participant Session as Claude session
+  participant Watcher
+  Note over Watcher: pass N: session idle and over the threshold (NEEDS-CLOSEOUT)
+  Owner->>Session: sends a prompt (a turn starts)
+  Watcher->>Session: socket ask "close out" (priority next)
+  Note over Session: queued, the input box is untouched,<br/>the running turn is not interrupted
+  Note over Session: finishes the owner's turn,<br/>then dequeues the ask and runs /closesess
+  Note over Watcher: next passes: CLOSING, then READY-TO-CLEAR
+```
+
+### A turn is woken after the end mark
+
+```mermaid
+---
+title: "Edge case: turn woken after the end mark voids the gate"
+---
+sequenceDiagram
+  autonumber
+  participant Session as Claude session
+  participant Files as fact files
+  participant Watcher
+  Session->>Files: /closesess: start mark, CONTINUE stamp, end mark
+  Session->>Files: Stop: turn ended (after the end mark)
+  Note over Session: a task notification arrives (or you send a prompt)
+  Session->>Files: transcript grows: a new main-thread turn
+  Watcher->>Files: read facts
+  Note over Watcher: turn started after the end mark: VOIDED<br/>the close-out no longer describes the work
+  Note over Watcher: no /clear on a stale close-out
+  Watcher->>Session: close-out ask again (in-turn hook, or socket once idle)
+  Session->>Files: /closesess again: new start, stamp, end marks
+  Note over Watcher: HARD GATE holds for the new marks: READY-TO-CLEAR
+```
+
+### A background task is running
+
+```mermaid
+---
+title: "Edge case: background task holds the clear"
+---
+sequenceDiagram
+  autonumber
+  participant Session as Claude session
+  participant Task as background task
+  participant Watcher
+  Session->>Task: starts a long background command
+  Note over Session: /closesess completes, turn ends
+  loop every 20 s while the task runs
+    Watcher->>Task: /proc: still writing tasks/*.output?
+    Note over Watcher: HARD GATE clause 4 fails: WAITING
+  end
+  Task-->>Session: exits
+  alt its notification wakes a turn
+    Note over Watcher: turn after the end mark: VOIDED, close out again
+  else no new turn
+    Watcher->>Session: SAFE-TO-TYPE holds: types /clear
+  end
+```
+
+A task left running from before an earlier `/clear` is not this conversation's and does not hold the gate.
+
+### A close-out that never writes the end mark
+
+```mermaid
+---
+title: "Edge case: close-out without the end mark goes STUCK, never cleared"
+---
+sequenceDiagram
+  autonumber
+  participant Session as Claude session
+  participant Files as fact files
+  participant Watcher
+  participant Bar as tmux status bar
+  Session->>Files: start mark (step 1)
+  Session->>Files: CONTINUE.md stamp (step 5)
+  Note over Session: the close-out stops before its last step<br/>(an old /closesess, an error, an interrupt)
+  loop every 20 s
+    Watcher->>Files: start mark, no end mark
+    Note over Watcher: CLOSING: wait
+  end
+  Note over Watcher: 30 min in CLOSING
+  Watcher->>Bar: marker turns red (STUCK), one log line
+  Note over Watcher: never types /clear without the end mark
+  Note over Session: you finish or re-run /closesess: end mark written,<br/>the watcher carries on from READY-TO-CLEAR
+```
+
+### A tall pane
+
+```mermaid
+---
+title: "Edge case: tall pane after /clear"
+---
+sequenceDiagram
+  autonumber
+  participant Pane as tall tmux pane
+  participant Watcher
+  participant Transcript as new transcript
+  participant New as fresh session
+  Watcher->>Pane: types /clear
+  Note over Pane: screen is mostly blank rows,<br/>input box near the top
+  Watcher->>Pane: capture-pane
+  Pane-->>Watcher: whole screen
+  Note over Watcher: drop trailing blank rows,<br/>then read the input box and dialogs
+  Watcher->>Transcript: is a turn running? (bytes, not screen)
+  Transcript-->>Watcher: no main-thread turn yet: CLEARED
+  Watcher->>New: resume ask over the socket (nothing typed)
+```
+
+Neither the "turn running" check nor the resume depends on what the bottom of the screen shows.
+
+### Subagent tool calls
+
+```mermaid
+---
+title: "Edge case: subagent tool calls neither ask nor record"
+---
+sequenceDiagram
+  autonumber
+  participant Main as main thread
+  participant Sub as subagent
+  participant Hook as tool / Stop hooks
+  participant Files as fact files
+  Main->>Sub: starts a subagent (context over the margin)
+  Sub->>Hook: PostToolUse (input has agent_id)
+  Hook-->>Sub: exits: no ask, no record
+  Sub->>Hook: Stop (input has agent_id)
+  Hook-->>Sub: exits: no auto-continue, no record
+  Sub-->>Main: result
+  Main->>Hook: PostToolUse (no agent_id)
+  Hook->>Files: due? write asks/sid
+  Hook-->>Main: close-out ask
+```
+
+The close-out ask therefore reaches only the session that has to close out, never a research agent it started.
+
+### You type `/clear` yourself after a full close-out
+
+```mermaid
+---
+title: "Edge case: owner-typed /clear auto-resumes only after a full close-out"
+---
+sequenceDiagram
+  autonumber
+  actor Owner
+  participant Pane as tmux pane
+  participant Files as fact files
+  participant Watcher
+  participant New as fresh session
+  Owner->>Pane: types /clear
+  Pane->>Files: SessionStart(clear): new sid in panes/pane.json
+  Watcher->>Files: sid changed, no cleared_from
+  Watcher->>Files: check the old sid's close-out (clauses 1-3)
+  alt the old close-out had passed the HARD GATE
+    Note over Watcher: CLEARED
+    Watcher->>New: socket ask: run the next-task skill
+    Note over New: continues from CONTINUE.md
+    opt no turn after 3 min
+      Watcher->>New: asks once more, then STUCK
+    end
+  else no complete close-out for the old sid
+    Note over Watcher: OK: nothing happens, the fresh session waits for you
+  end
+```
+
+### Auto-continue: the loop guard and gate sentinels
+
+```mermaid
+---
+title: "Edge case: auto-continue stops on a sentinel or the loop guard"
+---
+sequenceDiagram
+  autonumber
+  actor Owner
+  participant Model
+  participant Stop as Stop hook
+  Owner->>Model: prompt (continue count reset to 0)
+  Model->>Stop: turn ends under the margin
+  Stop-->>Model: block: continue with the next step (count 1)
+  Note over Model: works (tool calls)
+  Model->>Stop: turn ends
+  alt context reached threshold - margin
+    Stop-->>Model: block: close out now (watcher takes over)
+  else last message has a sentinel (AWAITING_OWNER, ...)<br/>or an unanswered AskUserQuestion
+    Stop-->>Owner: allow the stop: waits for you
+  else the previous auto-continue made no tool call
+    Stop-->>Owner: allow the stop: nothing left to do
+  else 20 auto-continues since your last prompt
+    Stop-->>Owner: allow the stop: loop guard
+  else otherwise
+    Stop-->>Model: block: continue (count + 1)
+  end
+```
+
+The branches are checked top to bottom, in the same order as the table in [auto-continue](#auto-continue-at-the-end-of-a-turn).
+
+## Guarantees and limits
+
+Guaranteed by code:
+
+- `/clear` is only ever typed after this session's own complete close-out (HARD GATE), into an input box that has been empty for 30 s, and never twice for the same sid.
+- A turn that started after the close-out (a task notification, your prompt) invalidates that close-out.
+- No background task of the conversation is cut off by a clear.
+- Every non-OK state that does not move for 30 minutes becomes visible (red marker, log line, `claude-autopark status`).
+
+Known limits:
+
+- Only sessions in tmux are tracked (the pane is the key).
+- Auto-continue runs in every session, including one you drive from the phone. The gate sentinels and the loop guard are the brakes.
+- The other Stop hooks (delivery checks, inbox notice) skip while Claude Code reports a chain of blocked stops, so during a long auto-continue chain they run at the chain's final stop.
+- Close-out content, compaction and the threshold values are out of scope here; tune them with `autoPark.thresholdTokens`, `autoPark.stopMarginTokens`, `autoPark.reaskStepTokens` and the per-worktree override `.session-state/autopark-threshold`.
+
+## Source map
+
+| file | role |
+|---|---|
+| [`autopark-hook.sh`](../modules/programs/claude-code/_hm/autopark-hook.sh) | the hooks: fact recording, auto-continue, in-turn close-out ask |
+| `decide.jq` | the watcher's pure decision function (facts in, state and step out) |
+| [`commands/closesess.md`](../modules/programs/claude-code/_hm/commands/closesess.md) | the close-out procedure (start mark, stamp, end mark) |
+| [`task-automation.nix`](../modules/programs/claude-code/_hm/task-automation.nix) | the next-task skill (`AWAITING_OWNER` at each Present/STOP) |
+| [`hooks.nix`](../modules/programs/claude-code/_hm/hooks.nix) | hook wiring, the watcher service and the `autoPark.*` options |
+
+Related: [session continuity](claude-code-session-continuity.md) (what the close-out writes and how the next session reads it), [session guardrails](claude-code-session-guardrails.md), [hooks reference](https://code.claude.com/docs/en/hooks).
