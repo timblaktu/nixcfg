@@ -139,6 +139,15 @@ let
     ask the user which plan to work on.
 
     ${frontierPromptBody}
+
+    INTERACTIVE STOPS (this command only; the owner's standing instruction is to keep working):
+    - When a frontier task remains that you can work without the owner, do NOT stop after the
+      summary: continue with it. Under the context limits the Stop hook tells you to continue
+      anyway (auto-continue); stopping early only costs a turn.
+    - Stop only where you truly need the owner: ask with AskUserQuestion, or end the reply with
+      exactly one gate sentinel line. At every Present/STOP point (scope or approval needed before
+      you proceed) end with the line: AWAITING_OWNER
+      Otherwise use ALL_TASKS_DONE, USER_INPUT_REQUIRED or BLOCKING_FAILURE as defined above.
   '';
 
   # Generate zsh completion for run-tasks-<account>

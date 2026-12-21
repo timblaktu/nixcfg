@@ -271,6 +271,7 @@ let
       export AUTOPARK_THRESHOLD=${toString cfg.autoPark.thresholdTokens}
       export AUTOPARK_REASK_STEP=${toString cfg.autoPark.reaskStepTokens}
       export AUTOPARK_STOP_MARGIN=${toString cfg.autoPark.stopMarginTokens}
+      export AUTOPARK_AUTOCONTINUE=${if cfg.autoPark.autoContinue then "1" else "0"}
       export AUTOPARK_AUTOCLEAR=${if cfg.autoPark.autoClear.enable then "1" else "0"}
       export AUTOPARK_AUTOCLEAR_SECS=${toString cfg.autoPark.autoClear.delaySeconds}
       export AUTOPARK_AUTOCLEAR_RESUME=${if cfg.autoPark.autoClear.resume then "1" else "0"}
@@ -1418,6 +1419,20 @@ in
         add logic that delays parking.
       '';
     };
+    autoContinue = mkOption {
+      type = types.bool;
+      default = true;
+      description = ''
+        When a main-thread turn ends UNDER the stop margin, the Stop hook tells
+        the session to keep working (next step or frontier task) instead of
+        stopping, so it waits for the owner only when it needs guidance: it
+        then asks with AskUserQuestion or ends on a gate sentinel line
+        (ALL_TASKS_DONE, AWAITING_OWNER, USER_INPUT_REQUIRED, BLOCKING_FAILURE).
+        Brakes: a declined/unanswered AskUserQuestion, a completed close-out,
+        no tool call since the previous auto-continue, or 20 auto-continues
+        since the owner's last prompt.
+      '';
+    };
     thresholdTokens = mkOption {
       type = types.ints.positive;
       default = 150000;
@@ -2124,8 +2139,9 @@ in
       # plan's next task is re-surfaced on a fresh session, after /clear (the
       # common reset; plan 072 TC15), and after a long session scrolls/compacts
       # the once-injected context away.
-      # Auto-park. Stop: ask once / record parking. SessionStart startup|clear:
-      # drop the parked state (resume/compact keep it).
+      # Auto-park. Stop: ask once / record parking / auto-continue. SessionStart:
+      # record the pane (every source); startup|clear also drop the parked
+      # state (resume/compact keep it).
       autoparkHooks = lib.optionalAttrs cfg.autoPark.enable {
         Stop = [
           (mkHook {
@@ -2154,7 +2170,7 @@ in
         ];
         SessionStart = [
           (mkHook {
-            matcher = "startup|clear";
+            matcher = "startup|clear|resume|compact";
             command = "${autoparkHookPath} start";
             continueOnError = true;
             timeout = 5;

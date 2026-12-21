@@ -96,7 +96,7 @@ if logged 'SKIP session busy again: input queued after the park' && [ ! -s "$key
 
 # 6. Stop hook: the first ask's size is kept for the parked JSON across a re-ask.
 export AUTOPARK_AUTOCLEAR=0
-sid=asks root="$work/asks" tp="$work/asks/transcript.jsonl"
+sid=askfirst root="$work/askfirst" tp="$work/askfirst/transcript.jsonl"
 mkdir -p "$root"
 stop() { jq -cn --arg s "$sid" --arg c "$root" --arg t "$tp" --arg m "$1" \
   '{session_id: $s, cwd: $c, transcript_path: $t, last_assistant_message: $m}' | CLAUDE_PROJECT_DIR="$root" "$hook" stop; }
@@ -378,6 +378,119 @@ out="$(stop "$P")"
 if printf '%s' "$out" | grep -qF 'has not written .session-state/CONTINUE.md since the park ask' && [ ! -f "$root/.session-state/parked" ]; then
   pass 'after unpark, the old CONTINUE.md does not count'
 else fail "after unpark, the old CONTINUE.md does not count ($out)"; fi
+
+# 22. Fact files for the watcher: panes/<pane>.json (SessionStart, every
+#     source), turns/<sid>.json (prompt + turn end), asks/<sid>.json (each ask).
+#     A subagent's hook (agent_id) records and asks nothing.
+export AUTOPARK_AUTOCLEAR=0 TMUX_PANE=%9 CLAUDE_PID=4242
+facts="$XDG_RUNTIME_DIR/claude-autopark"
+sid=facts root="$work/facts" tp="$work/facts/transcript.jsonl"
+mkdir -p "$root/.session-state"
+{ u 'hi'; a 'hello' 50000; } >"$tp"
+ev() { # ev MODE [JSON-EXTRA]
+  evx="${2:-}"; [ -n "$evx" ] || evx='{}'
+  jq -cn --arg s "$sid" --arg c "$root" --arg t "$tp" --argjson x "$evx" \
+    '{session_id: $s, cwd: $c, transcript_path: $t} + $x' | CLAUDE_PROJECT_DIR="$root" "$hook" "$1"; }
+jget() { jq -r "$2" "$1" 2>/dev/null; }
+ev start '{"source":"startup"}'
+pf="$facts/panes/9.json"
+if [ "$(jget "$pf" '[.pane, .sid, .root, .claude_pid, .source, (.at | type)] | join(",")')" = "9,facts,$root,4242,startup,number" ] &&
+  [ "$(jget "$pf" .transcript)" = "$tp" ]; then pass 'SessionStart writes panes/9.json'; else fail "SessionStart writes panes/9.json ($(cat "$pf" 2>/dev/null))"; fi
+printf '{"session_id":"facts2"}\n' >"$root/.session-state/parked"
+sid=facts2 ev start '{"source":"resume"}'
+if [ "$(jget "$pf" '.sid + "," + .source')" = facts2,resume ] && [ -f "$root/.session-state/parked" ]; then
+  pass 'SessionStart(resume) re-points the pane, keeps the park state'
+else fail "SessionStart(resume) re-points the pane, keeps the park state ($(cat "$pf"))"; fi
+rm -f "$root/.session-state/parked"
+(unset TMUX_PANE; sid=facts3 ev start '{"source":"startup"}')
+if [ "$(jget "$pf" .sid)" = facts2 ] && [ ! -e "$facts/panes/.json" ]; then pass 'no TMUX_PANE -> no pane file'; else fail 'no TMUX_PANE -> no pane file'; fi
+tf="$facts/turns/$sid.json"
+ev prompt
+if [ "$(jget "$tf" '(.started_at | type) + "," + (.continues | tostring)')" = number,0 ]; then pass 'prompt records started_at, continues=0'; else fail "prompt records started_at ($(cat "$tf" 2>/dev/null))"; fi
+ev stop '{"last_assistant_message":"hello"}' >/dev/null
+sz="$(stat -c %s "$tp")"
+if [ "$(jget "$tf" '[(.ended_at | type), (.size | tostring), (.prev_ended_at | tostring)] | join(",")')" = "number,$sz,null" ]; then
+  pass 'turn end records ended_at + transcript size'
+else fail "turn end records ended_at + size ($(cat "$tf"))"; fi
+e1="$(jget "$tf" .ended_at)"
+a 'more' 51000 >>"$tp"
+ev stop '{"last_assistant_message":"more"}' >/dev/null
+if [ "$(jget "$tf" .prev_ended_at)" = "$e1" ] && [ "$(jget "$tf" .size)" = "$(stat -c %s "$tp")" ]; then pass 'second turn end keeps prev_ended_at'; else fail "second turn end keeps prev_ended_at ($(cat "$tf"))"; fi
+af="$facts/asks/$sid.json"
+a 'big' 160000 >>"$tp"
+s2="$(jget "$tf" .size)"
+out="$(ev stop '{"last_assistant_message":"big"}')"
+if printf '%s' "$out" | grep -q '"decision":"block"' &&
+  [ "$(jget "$af" '[.first_tokens, .last_tokens, .count, .via, (.last_at | type)] | join(",")')" = "160000,160000,1,stop,number" ] &&
+  [ "$(jget "$tf" .size)" = "$s2" ]; then
+  pass 'close-out ask writes asks/<sid>.json; a blocked stop is no turn end'
+else fail "close-out ask writes asks/<sid>.json ($(cat "$af" 2>/dev/null))"; fi
+a 'bigger' 185000 >>"$tp"
+out="$(ev tool-now '{"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion"}')"
+if printf '%s' "$out" | grep -q additionalContext && [ "$(jget "$af" '[.first_tokens, .last_tokens, .count, .via] | join(",")')" = "160000,185000,2,tool" ]; then
+  pass 'in-turn ask updates the same record (via tool)'
+else fail "in-turn ask updates the same record ($(cat "$af"))"; fi
+a 'huge' 210000 >>"$tp"
+out="$(ev tool-now '{"hook_event_name":"PreToolUse","agent_id":"sub1"}')"
+out2="$(ev stop '{"last_assistant_message":"huge","agent_id":"sub1"}')"
+if [ -z "$out$out2" ] && [ "$(jget "$af" .count)" = 2 ]; then pass 'subagent hook (agent_id) -> no ask, no record'; else fail "subagent hook -> no ask ($out$out2)"; fi
+ev start '{"source":"clear"}'
+if [ ! -f "$af" ] && [ ! -f "$facts/$sid" ]; then pass 'SessionStart(clear) drops its own ask record and flag'; else fail 'SessionStart(clear) drops its own ask record'; fi
+
+# 23. Auto-continue: under the margin and no owner gate -> block "keep
+#     working"; each brake lets the turn end.
+export AUTOPARK_AUTOCONTINUE=1 AUTOPARK_STOP_MARGIN=25000
+sid=cont root="$work/cont" tp="$work/cont/transcript.jsonl"
+mkdir -p "$root/.session-state"
+tf="$facts/turns/$sid.json"
+at() { jq -cn --arg n "$1" '{type: "assistant", isSidechain: false, message: {role: "assistant", content: [{type: "tool_use", id: ("t-" + $n), name: $n, input: {}}], usage: {input_tokens: 10, cache_read_input_tokens: 60000, cache_creation_input_tokens: 0}}}'; }
+tr_() { jq -cn --arg n "$1" --argjson e "${2:-false}" '{type: "user", isSidechain: false, message: {role: "user", content: [{type: "tool_result", tool_use_id: ("t-" + $n), content: "r", is_error: $e}]}}'; }
+blocked() { printf '%s' "$1" | grep -q '"decision":"block"' && printf '%s' "$1" | grep -qF 'Auto-continue'; }
+{ u 'do the plan'; a 'did task 1' 60000; } >"$tp"
+ev prompt
+out="$(ev stop '{"last_assistant_message":"did task 1"}')"
+if blocked "$out" && [ "$(jget "$tf" .continues)" = 1 ] && [ "$(jget "$tf" .ended_at)" = null ]; then pass 'under the margin, no gate -> auto-continue (continues=1, no turn end)'; else fail "under the margin -> auto-continue ($out)"; fi
+{ at Bash; tr_ Bash; a 'did task 2' 61000; } >>"$tp"
+out="$(ev stop '{"last_assistant_message":"did task 2"}')"
+if blocked "$out" && [ "$(jget "$tf" .continues)" = 2 ]; then pass 'tool call since the last continue -> continue again'; else fail "tool call since -> continue again ($out)"; fi
+a 'nothing more to do' 61500 >>"$tp"
+out="$(ev stop '{"last_assistant_message":"nothing more to do"}')"
+if [ -z "$out" ] && [ "$(jget "$tf" '.ended_at | type')" = number ] && grep -F " $sid " "$log" | grep -qF 'CONTINUE-STOP no tool call'; then
+  pass 'loop guard: no tool call since the last continue -> stop allowed'
+else fail "loop guard: no tool call -> stop ($out)"; fi
+ev prompt
+if [ "$(jget "$tf" .continues)" = 0 ]; then pass "owner's prompt resets the counter"; else fail "owner's prompt resets the counter"; fi
+for s in AWAITING_OWNER ALL_TASKS_DONE USER_INPUT_REQUIRED BLOCKING_FAILURE "$P"; do
+  out="$(ev stop "$(jq -cn --arg m "Plan presented.
+$s" '{last_assistant_message: $m}')")"
+  if [ -z "$out" ]; then pass "sentinel ${s%% *} -> stop allowed"; else fail "sentinel $s -> stop allowed ($out)"; fi
+done
+{ u 'next'; at AskUserQuestion; tr_ AskUserQuestion true; a 'ok, waiting' 62000; } >>"$tp"
+out="$(ev stop '{"last_assistant_message":"ok, waiting"}')"
+if [ -z "$out" ]; then pass 'declined AskUserQuestion in this turn -> stop allowed'; else fail "declined AskUserQuestion -> stop allowed ($out)"; fi
+{ u 'next'; at AskUserQuestion; tr_ AskUserQuestion; a 'answered, done' 62500; } >>"$tp"
+out="$(ev stop '{"last_assistant_message":"answered, done"}')"
+if blocked "$out"; then pass 'answered AskUserQuestion -> auto-continue'; else fail "answered AskUserQuestion -> auto-continue ($out)"; fi
+fact_set() { jq -c "$1" "$tf" >"$tf.x" && mv -f "$tf.x" "$tf"; }
+fact_set '.continues = 20'
+out="$(ev stop '{"last_assistant_message":"x"}')"
+if [ -z "$out" ] && grep -F " $sid " "$log" | grep -qF 'CONTINUE-STOP 20 auto-continues'; then pass 'loop guard: 20 continues since the owner prompt -> stop'; else fail "loop guard: 20 continues -> stop ($out)"; fi
+ev prompt
+mkdir -p "$root/.session-state/closeout-done"; date +%s >"$root/.session-state/closeout-done/$sid"
+out="$(ev stop '{"last_assistant_message":"closed out"}')"
+if [ -z "$out" ]; then pass 'close-out done for this session -> stop allowed'; else fail "close-out done -> stop allowed ($out)"; fi
+rm -rf "$root/.session-state/closeout-done"
+a 'near the limit' 130000 >>"$tp"
+out="$(ev stop '{"last_assistant_message":"near the limit"}')"
+if printf '%s' "$out" | grep -q '"decision":"block"' && printf '%s' "$out" | grep -qF 'within 25000 of the park threshold' && ! printf '%s' "$out" | grep -qF 'Auto-continue'; then
+  pass 'within the margin -> close-out ask, not auto-continue'
+else fail "within the margin -> close-out ask ($out)"; fi
+sid=cont2 root="$work/cont2" tp="$work/cont2/transcript.jsonl"; mkdir -p "$root"
+{ u 'q'; a 'answer' 60000; } >"$tp"
+out="$(AUTOPARK_AUTOCONTINUE=0 ev stop '{"last_assistant_message":"answer"}')"
+if [ -z "$out" ]; then pass 'AUTOPARK_AUTOCONTINUE=0 -> stop allowed'; else fail "AUTOPARK_AUTOCONTINUE=0 -> stop allowed ($out)"; fi
+export AUTOPARK_AUTOCONTINUE=0 AUTOPARK_STOP_MARGIN=0
+unset CLAUDE_PID
 
 # 19. No job leaves its lock behind, whatever it skipped on.
 left="$(ls -d "$flags"/*.clearing 2>/dev/null | tr '\n' ' ')"

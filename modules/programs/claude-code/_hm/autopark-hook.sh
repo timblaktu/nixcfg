@@ -12,16 +12,23 @@
 #        AUTOPARK_REASK_STEP: write the flag (= tokens at this ask) and block with
 #        the park instruction. Repeats are bounded: each needs +step tokens, and
 #        none while /closesess is already running for this session.
+#     4. Under the margin (AUTOPARK_AUTOCONTINUE=1): block with "keep working"
+#        unless an owner gate is pending (see auto_continue), so a session
+#        works on until it needs the owner. Otherwise record the turn end.
+#   Every mode also writes the watcher's fact files (see fact_put below), and
+#   none acts for a subagent (hook input with agent_id).
 #   autopark-hook tool | tool-now
 #                         PostToolUse / PreToolUse(AskUserQuestion). The same check
 #                         while a turn runs, injected as additionalContext.
 #                         `tool` reads the transcript at most once per 10 s.
-#   autopark-hook start   SessionStart (startup|clear): remove the parked file
+#   autopark-hook start   SessionStart: record panes/<pane>.json (every source);
+#                         startup|clear only: remove the parked file
 #                         and this session's flag. If it was parked, write
 #                         .session-state/resume-pending and re-set the blue
 #                         marker, so the session stays visibly "waiting for
 #                         /next-task" (a /clear wipes the screen and token gauge).
-#   autopark-hook prompt  UserPromptSubmit: remove resume-pending.
+#   autopark-hook prompt  UserPromptSubmit: remove resume-pending; record the
+#                         turn start and reset the auto-continue counter.
 #
 # Context size = input + cache_read + cache_creation tokens of the LAST
 # non-sidechain assistant entry in the transcript (Claude Code passes no
@@ -34,6 +41,7 @@
 #   AUTOPARK_STOP_MARGIN at END OF TURN also ask from (threshold - margin) tokens
 #                        ($XDG_RUNTIME_DIR/claude-autopark/stop-margin overrides it)
 #   AUTOPARK_TMUX_STATE  path to the tmux-cmd-state writer ("" = no marker)
+#   AUTOPARK_AUTOCONTINUE 1 = Stop step 4; AUTOPARK_CONTINUE_MAX its loop cap (20)
 # Any failure degrades to "do nothing" (exit 0): parking must never wedge a session.
 set -u
 
@@ -288,6 +296,10 @@ field() { printf '%s' "$input" | jq -r --arg k "$1" '.[$k] // empty' 2>/dev/null
 sid="$(field session_id)"
 [ -n "$sid" ] || exit 0
 case "$sid" in *[!A-Za-z0-9_-]*) exit 0 ;; esac
+# A subagent's hook (its input carries agent_id) neither asks nor records:
+# its tool calls are not the session's turn, and an ask injected there was
+# answered by the subagent, not by the session that has to close out.
+[ -z "$(field agent_id)" ] || exit 0
 root="${CLAUDE_PROJECT_DIR:-$(field cwd)}"
 [ -n "$root" ] || exit 0
 state_dir="$root/.session-state"
@@ -341,13 +353,64 @@ start_autoclear() {
   fi
 }
 
-# record_ask TOKENS: the flag holds the size at the LAST ask (drives re-asks);
-# flag.first keeps the FIRST ask's size for the parked JSON.
+# Fact files for the auto-park watcher, under $XDG_RUNTIME_DIR/claude-autopark/
+# (gone on reboot, like the sessions they describe). Each is one JSON object,
+# replaced atomically (temp + mv), so a reader never sees half a file:
+#   panes/<pane>.json  SessionStart: {pane, sid, transcript, root, claude_pid, source, at}
+#                      (<pane> = $TMUX_PANE without %; no $TMUX_PANE = not written)
+#   turns/<sid>.json   UserPromptSubmit: started_at, continues=0
+#                      Stop (turn allowed to end): ended_at, prev_ended_at, size
+#                      (transcript bytes at the end: bytes after it = a turn running)
+#                      Stop (auto-continue): continues+1, cont_at, cont_size
+#   asks/<sid>.json    every close-out ask: {first_tokens, last_tokens, last_at, count, via}
+#                      (the old flag files below are still written for the old job)
+# All times are epoch seconds.
+now_s() { date +%s; }
+# fact_put FILE FILTER [JQ-ARGS...]: FILTER applied to FILE's object (or {}).
+fact_put() {
+  fp_f="$1" fp_flt="$2"
+  shift 2
+  mkdir -p -- "${fp_f%/*}" 2>/dev/null || return 1
+  { cat -- "$fp_f" 2>/dev/null || :; } | jq -cRs "$@" \
+    "(try fromjson catch {}) | (if type == \"object\" then . else {} end) | $fp_flt" \
+    >"$fp_f.tmp.$$" 2>/dev/null && mv -f -- "$fp_f.tmp.$$" "$fp_f" && return 0
+  rm -f -- "$fp_f.tmp.$$"
+  return 1
+}
+turns_file="$flag_dir/turns/$sid.json"
+asks_file="$flag_dir/asks/$sid.json"
+tp_size() { stat -c %s -- "$(field transcript_path)" 2>/dev/null || printf 0; }
+# turn_get KEY -> the number in turns/<sid>.json (0 when none).
+turn_get() { jq -r --arg k "$1" '(.[$k] // 0) | if type == "number" then . else 0 end' "$turns_file" 2>/dev/null || printf 0; }
+# turn_end: this hook lets the turn end (another Stop hook may still block it;
+# the transcript then grows past `size` and the watcher sees the turn running).
+turn_end() {
+  fact_put "$turns_file" '.sid = $s | .prev_ended_at = (.ended_at // null) | .ended_at = $n | .size = $z' \
+    --arg s "$sid" --argjson n "$(now_s)" --argjson z "$(tp_size)" || true
+}
+record_pane() {
+  [ -n "${TMUX_PANE:-}" ] || return 0
+  rp_pane="${TMUX_PANE#%}"
+  case "$rp_pane" in '' | *[!0-9]*) return 0 ;; esac
+  rp_pid="$(claude_pid)"
+  case "$rp_pid" in '' | *[!0-9]*) rp_pid=null ;; esac
+  fact_put "$flag_dir/panes/$rp_pane.json" \
+    '{pane: $p, sid: $s, transcript: $t, root: $r, claude_pid: $c, source: $src, at: $n}' \
+    --arg p "$rp_pane" --arg s "$sid" --arg t "$(field transcript_path)" --arg r "$root" \
+    --argjson c "$rp_pid" --arg src "$(field source)" --argjson n "$(now_s)" || true
+}
+
+# record_ask TOKENS [VIA]: the flag holds the size at the LAST ask (drives re-asks);
+# flag.first keeps the FIRST ask's size for the parked JSON. asks/<sid>.json
+# holds the same as one record for the watcher.
 record_ask() {
   mkdir -p "$flag_dir" || return 1
   [ -f "$flag" ] || printf '%s\n' "$1" >"$flag.first"
   printf '%s\n' "$1" >"$flag"
   rm -f -- "$flag.reask"
+  fact_put "$asks_file" \
+    '.first_tokens = (.first_tokens // $t) | .last_tokens = $t | .last_at = $n | .count = ((.count // 0) + 1) | .via = $v' \
+    --argjson t "$1" --argjson n "$(now_s)" --arg v "${2:-stop}" || true
 }
 
 # unpark WHY: the session did not stay at its park (a queued prompt, a
@@ -360,6 +423,8 @@ unpark() {
   rm -f -- "$parked_file" "$flag.noclose"
   mkdir -p "$flag_dir" 2>/dev/null && : >"$flag.reask"
   [ ! -f "$flag.first" ] || touch -- "$flag.first"
+  # The watcher's "last ask": a close-out before now no longer counts.
+  [ ! -f "$asks_file" ] || fact_put "$asks_file" '.last_at = $n' --argjson n "$(now_s)" || true
   printf '%s %s %s UNPARK %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$sid" "${TMUX_PANE:-?}" "$1" \
     >>"$flag_dir/autoclear.log" 2>/dev/null
 }
@@ -421,6 +486,79 @@ ask_text() {
   fi
 }
 
+# Auto-continue (AUTOPARK_AUTOCONTINUE=1; the owner's standing instruction):
+# a main-thread turn that ends UNDER the margin, with no owner gate pending, is
+# told to keep working instead of stopping. The session then waits for the
+# owner only when it needs guidance (AskUserQuestion) or ends on a gate
+# sentinel. Brakes (each lets the turn end):
+#   - a gate sentinel in the last reply (or the PARKED line);
+#   - an AskUserQuestion of this turn that was declined or left unanswered;
+#   - this session's close-out is done (closeout-done/<sid>): it is closed out;
+#   - loop guard: the previous auto-continue led to no tool call (nothing to
+#     do), or AUTOPARK_CONTINUE_MAX (20) auto-continues since the owner's last
+#     prompt (counter in turns/<sid>.json, reset by UserPromptSubmit). It does
+#     not rely on stop_hook_active, which stays true along a chain of blocks.
+continue_sentinels='ALL_TASKS_DONE AWAITING_OWNER USER_INPUT_REQUIRED BLOCKING_FAILURE'
+continue_text='Auto-continue (owner'"'"'s standing instruction): keep working - continue with the next actionable step or frontier task. If you need the owner'"'"'s guidance, ask with AskUserQuestion. If nothing is left to do without the owner, end with exactly one sentinel line (ALL_TASKS_DONE / AWAITING_OWNER / USER_INPUT_REQUIRED / BLOCKING_FAILURE).'
+alog() {
+  printf '%s %s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$sid" "${TMUX_PANE:-?}" "$*" >>"$flag_dir/autoclear.log" 2>/dev/null || true
+}
+# tp_since BYTES: the transcript after byte offset BYTES (whole lines only matter:
+# a cut first line fails fromjson and is skipped).
+tp_since() {
+  ts_tp="$(field transcript_path)"
+  [ -r "$ts_tp" ] || return 0
+  tail -c +"$(($1 + 1))" -- "$ts_tp" 2>/dev/null
+}
+# ask_open: an AskUserQuestion in this turn (after the previous turn end) was
+# declined (error result) or has no result at all.
+ask_open() {
+  tp_since "$(turn_get size)" | jq -nR '
+    [inputs | fromjson? | objects | select(.isSidechain | not)] as $e
+    | [$e[] | select(.type == "assistant") | .message.content | arrays | .[]
+       | select(.type == "tool_use" and .name == "AskUserQuestion") | .id] as $asks
+    | [$e[] | select(.type == "user") | .message.content | arrays | .[]
+       | select(.type == "tool_result")] as $res
+    | any($asks[]; . as $id | ([$res[] | select(.tool_use_id == $id)] | (length == 0 or any(.[]; .is_error == true))))
+  ' 2>/dev/null | grep -qx true
+}
+# tool_since BYTES: a main-thread tool call after byte offset BYTES.
+tool_since() {
+  tp_since "$1" | jq -nR '
+    any(inputs | fromjson? | objects
+      | select(.type == "assistant" and (.isSidechain | not)) | .message.content | arrays | .[];
+      .type == "tool_use")' 2>/dev/null | grep -qx true
+}
+# auto_continue TOKENS LAST: blocks the stop (and exits) when the turn should
+# go on; returns when it may end.
+auto_continue() {
+  [ "${AUTOPARK_AUTOCONTINUE:-0}" = 1 ] || return 0
+  [ "$1" -lt "$stop_limit" ] || return 0
+  [ ! -f "$flag" ] || return 0
+  for ac_s in $continue_sentinels; do
+    case "$2" in *"$ac_s"*) return 0 ;; esac
+  done
+  case "$2" in *"$park_line"*) return 0 ;; esac
+  if command -v continue_closeout_done >/dev/null 2>&1 && continue_closeout_done "$root" "$sid" >/dev/null; then return 0; fi
+  ask_open && return 0
+  ac_n="$(turn_get continues)"
+  ac_max="${AUTOPARK_CONTINUE_MAX:-20}"
+  case "$ac_max" in '' | *[!0-9]*) ac_max=20 ;; esac
+  if [ "$ac_n" -ge "$ac_max" ]; then
+    alog "CONTINUE-STOP $ac_n auto-continues since the owner's last prompt"
+    return 0
+  fi
+  if [ "$ac_n" -gt 0 ] && ! tool_since "$(turn_get cont_size)"; then
+    alog "CONTINUE-STOP no tool call since auto-continue $ac_n"
+    return 0
+  fi
+  fact_put "$turns_file" '.sid = $s | .continues = ((.continues // 0) + 1) | .cont_at = $n | .cont_size = $z' \
+    --arg s "$sid" --argjson n "$(now_s)" --argjson z "$(tp_size)" || return 0
+  alog "CONTINUE $((ac_n + 1)) at $1 tokens"
+  jq -cn --arg r "$continue_text" '{decision: "block", reason: $r}'
+  exit 0
+}
+
 case "$mode" in
   start)
     # A parked session being cleared (or relaunched) still waits for the owner's
@@ -430,6 +568,10 @@ case "$mode" in
     # wait it out in a detached job). The next UserPromptSubmit removes both.
     # A park older than 24 h (left by a crash or a host restart) is not
     # resurrected as "waiting for /next-task": it is only removed.
+    # Every source records who is in this pane now; resume and compact keep
+    # the session's park state (same conversation), so they stop there.
+    record_pane
+    case "$(field source)" in resume | compact) exit 0 ;; esac
     pk_m="$(stat -c %Y -- "$parked_file" 2>/dev/null)" || pk_m=0
     if [ -f "$parked_file" ] && [ $(($(date +%s) - pk_m)) -lt 86400 ]; then
       # transcript: the cleared session's own, so the auto-clear job can see a
@@ -444,13 +586,16 @@ case "$mode" in
           </dev/null >/dev/null 2>&1 || true
       fi
     fi
-    rm -f -- "$parked_file" "$flag" "$flag.first" "$flag.chk" "$flag.noclose" "$flag.reask"
+    rm -f -- "$parked_file" "$flag" "$flag.first" "$flag.chk" "$flag.noclose" "$flag.reask" "$asks_file"
     ;;
 
   # UserPromptSubmit: the owner typed into the session (normally /next-task), so
-  # it no longer waits. tmuxStatus maps the same event to `running`.
+  # it no longer waits. tmuxStatus maps the same event to `running`. A new turn
+  # starts, and the owner's own prompt resets the auto-continue counter.
   prompt)
     rm -f -- "$state_dir/resume-pending"
+    fact_put "$turns_file" '.sid = $s | .started_at = $n | .continues = 0 | del(.cont_size, .cont_at)' \
+      --arg s "$sid" --argjson n "$(now_s)" || true
     ;;
 
   # PostToolUse / PreToolUse(AskUserQuestion): the same check while a turn is
@@ -471,7 +616,7 @@ case "$mode" in
     case "$tokens" in '' | *[!0-9]*) exit 0 ;; esac
     ask_needed "$tokens" || exit 0
     reason="$(ask_text "$tokens")"
-    record_ask "$tokens" || exit 0
+    record_ask "$tokens" tool || exit 0
     ev="$(field hook_event_name)"
     case "$ev" in PreToolUse | PostToolUse) ;; *) ev=PostToolUse ;; esac
     jq -cn --arg e "$ev" --arg r "$reason" '{hookSpecificOutput: {hookEventName: $e, additionalContext: $r}}'
@@ -484,7 +629,7 @@ case "$mode" in
     #    on the PARKED line again gets a new job; the lock stops a duplicate.
     #    One that ends WITHOUT it is unparked and asked again below (step 3).
     if is_parked; then
-      case "$last" in *"$park_line"*) marker parked; start_autoclear; exit 0 ;; esac
+      case "$last" in *"$park_line"*) turn_end; marker parked; start_autoclear; exit 0 ;; esac
       unpark "a turn ended after the park without the PARKED line"
     fi
 
@@ -513,6 +658,7 @@ case "$mode" in
             --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             '{worktree: $w, session_id: $s, context_tokens: $c, first_ask_tokens: $f, threshold: $t, parked_at: $at}' >"$tmp" &&
             mv -f -- "$tmp" "$parked_file"
+          turn_end
           marker parked
           start_autoclear
           exit 0
@@ -522,12 +668,20 @@ case "$mode" in
 
     # 3. Over the threshold, or within the margin of it (a turn ending here leaves
     #    the next one no room), and asked never (or ignored, +step since): block with the ask.
+    #    A block here is not a turn end (the turn goes on).
     tokens="$(context_tokens)"
-    case "$tokens" in '' | *[!0-9]*) exit 0 ;; esac
-    ask_needed "$tokens" "$stop_limit" || exit 0
-    reason="$(ask_text "$tokens")"
-    record_ask "$tokens" || exit 0
-    jq -cn --arg r "$reason" '{decision: "block", reason: $r}'
+    case "$tokens" in '' | *[!0-9]*) turn_end; exit 0 ;; esac
+    if ask_needed "$tokens" "$stop_limit"; then
+      reason="$(ask_text "$tokens")"
+      record_ask "$tokens" stop || exit 0
+      jq -cn --arg r "$reason" '{decision: "block", reason: $r}'
+      exit 0
+    fi
+
+    # 4. Under the margin: keep working unless an owner gate is pending
+    #    (auto_continue blocks and exits), else the turn ends.
+    auto_continue "$tokens" "$last"
+    turn_end
     ;;
 esac
 exit 0
