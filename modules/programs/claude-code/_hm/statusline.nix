@@ -138,6 +138,7 @@ let
     
     MODEL=$(cc_model_abbrev "$(echo "$JSON_INPUT" | jq -r '.model.display_name // "Claude"')")
     
+    ACCT_KEY="$ACCOUNT"  # full name (MAX/PRO/WORK), picks the pill colour
     ACCOUNT=$(cc_acct_abbrev "$ACCOUNT")
     DIR=$(cc_session_dir "$JSON_INPUT")
     # Tokens currently in this session's context (input + cache read + cache
@@ -157,81 +158,79 @@ let
       PARK_SEGMENT="\033[48;5;33m\033[38;5;16m\033[1m ⏸ PARKED - type /next-task \033[0m"
     fi
 
-    # Generate consistent color from account name using sha256sum
-    ACCT_HASH=$(echo -n "$ACCOUNT" | sha256sum | cut -c1-8)
-    COLOR_NUM=$((0x''${ACCT_HASH:0:2} % 6 + 1))
-    
-    # Define powerline colors
-    case $COLOR_NUM in
-      1) ACCT_COLOR="38;5;33"  ;;  # Blue
-      2) ACCT_COLOR="38;5;40"  ;;  # Green
-      3) ACCT_COLOR="38;5;208" ;;  # Orange
-      4) ACCT_COLOR="38;5;201" ;;  # Magenta
-      5) ACCT_COLOR="38;5;226" ;;  # Yellow
-      6) ACCT_COLOR="38;5;51"  ;;  # Cyan
+    # Colours are 24-bit (true colour), tuned for the Solarized-dark terminal
+    # background (#00222b): every segment stays distinct from it and from its
+    # neighbours, and text keeps roughly 4.5:1 contrast or better.
+    # Account pill: a FIXED colour per account (a hash of the abbreviated name
+    # gave MAX and PRO the same colour, defeating the point of the pill).
+    case "$ACCT_KEY" in
+      MAX)  ACCT_BG="91;95;176";  ACCT_FG="253;246;227" ;;  # violet
+      PRO)  ACCT_BG="79;166;227"; ACCT_FG="0;43;54"     ;;  # blue
+      WORK) ACCT_BG="176;58;16";  ACCT_FG="253;246;227" ;;  # rust
+      *)    ACCT_BG="42;161;152"; ACCT_FG="0;43;54"     ;;  # teal
     esac
-    
-    # Powerline symbols
-    SEP=""
-    
-    # ANSI colors
-    BG_ACCT="\033[48;5;''${ACCT_COLOR#*;}m"
-    FG_ACCT="\033[''${ACCT_COLOR}m"
-    BG_DIR="\033[48;5;238m"
-    FG_DIR="\033[38;5;255m"
-    BG_GIT="\033[48;5;236m"
-    FG_GIT="\033[38;5;220m"
-    BG_MODEL="\033[48;5;234m"
-    FG_MODEL="\033[38;5;45m"
-    BG_CTX="\033[48;5;232m"
-    FG_CTX="\033[38;5;82m"
+    DIR_BG="79;107;116";   DIR_FG="253;246;227"
+    GIT_BG="46;69;77"
+    MODEL_BG="34;57;63";   MODEL_FG="64;200;188"
+    CTX_BG="61;86;94";     CTX_FG="253;246;227"; CTX_BOLD=""
+    bg() { printf '\033[48;2;%sm' "$1"; }
+    fg() { printf '\033[38;2;%sm' "$1"; }
+    # Powerline arrow from one segment colour into the next ("" = terminal bg)
+    arrow() { if [[ -n "$2" ]]; then printf '%s%s%s' "$(bg "$2")" "$(fg "$1")" "$SEP"; else printf '\033[49m%s%s' "$(fg "$1")" "$SEP"; fi; printf '\033[0m'; }
+    SEP=$'\ue0b0'      # powerline arrow (Nerd Font)
+    BRANCH_ICON=$'\ue725'  # git branch (Nerd Font)
     RESET="\033[0m"
-    
+
     # Session name (basename of the start directory)
     DIR_ABBR=$(cc_session_name "$DIR")
-    
-    # Git branch detection using git
+
+    # Git branch: green when clean, yellow with a dot when there are
+    # uncommitted changes
     cd "$DIR" 2>/dev/null || true
-    GIT_BRANCH="$(git symbolic-ref --short HEAD 2>/dev/null || git describe --tags --always 2>/dev/null || echo "")"
+    GIT_BRANCH="$(git symbolic-ref --short HEAD 2>/dev/null || git describe --tags --always 2>/dev/null || echo "")"
+    GIT_TEXT=""
     if [[ -n "$GIT_BRANCH" ]]; then
       GIT_BRANCH="''${GIT_BRANCH:0:15}"
-      # Check for dirty state
       if [[ -n $(git status --porcelain 2>/dev/null) ]]; then
-        GIT_STATUS="*"
+        GIT_FG="224;176;32"; GIT_TEXT=" ''${BRANCH_ICON} ''${GIT_BRANCH} ●"
       else
-        GIT_STATUS=""
+        GIT_FG="168;192;32"; GIT_TEXT=" ''${BRANCH_ICON} ''${GIT_BRANCH}"
       fi
-      GIT_SEGMENT="''${BG_GIT}''${FG_GIT}  ''${GIT_BRANCH}''${GIT_STATUS} ''${RESET}''${BG_MODEL}\033[38;5;236m''${SEP}''${RESET}"
-    else
-      GIT_SEGMENT=""
     fi
-    
+
     # Model abbreviation using sed
     MODEL_ABBR=$(echo "$MODEL" | sed -E 's/Claude 3\.5 Sonnet/C3.5-S/; s/Claude 3 Opus/C3-O/; s/Claude 3 Haiku/C3-H/; s/Claude Opus 4\.1/C4.1-O/; s/Claude Opus 4/C4-O/; s/Claude Sonnet 4/C4-S/')
-    
-    # Format context tokens compactly: 950, 12k, 359k, 1.2M (shown as used/size)
+
+    # Format context tokens compactly: 950, 12k, 359k, 1.2M
     human_count() {
       awk -v n="$1" 'BEGIN { if (n >= 1000000) { s = sprintf("%.1fM", n / 1000000); sub(/\.0M$/, "M", s); print s } else if (n >= 1000) printf "%dk\n", n / 1000; else printf "%d\n", n }'
     }
-    CTX_FMT=$(human_count "$CTX_USED")
-    if [[ "$CTX_SIZE" =~ ^[0-9]+$ && "$CTX_SIZE" -gt 0 ]]; then
-      CTX_FMT="$CTX_FMT/$(human_count "$CTX_SIZE")"
-      # Green below 75% of the limit, orange from 75%, red once over it
-      if [[ "$CTX_USED" =~ ^[0-9]+$ ]]; then
-        if (( CTX_USED > CTX_SIZE )); then
-          FG_CTX="\033[38;5;196m"
-        elif (( CTX_USED * 4 >= CTX_SIZE * 3 )); then
-          FG_CTX="\033[38;5;214m"
-        fi
+    # The used count in the limit's unit, without repeating it: 105/150k
+    count_in_unit_of() {
+      awk -v n="$1" -v s="$2" 'BEGIN { if (s >= 1000000) { v = sprintf("%.1f", n / 1000000); sub(/\.0$/, "", v); print v } else if (s >= 1000) printf "%d\n", n / 1000; else printf "%d\n", n }'
+    }
+    if [[ "$CTX_SIZE" =~ ^[0-9]+$ && "$CTX_SIZE" -gt 0 && "$CTX_USED" =~ ^[0-9]+$ ]]; then
+      CTX_FMT="$(count_in_unit_of "$CTX_USED" "$CTX_SIZE")/$(human_count "$CTX_SIZE")"
+      # The whole block changes colour: orange from 75% of the limit, red over it
+      if (( CTX_USED > CTX_SIZE )); then
+        CTX_BG="192;40;31"; CTX_FG="253;246;227"; CTX_BOLD="\033[1m"
+      elif (( CTX_USED * 4 >= CTX_SIZE * 3 )); then
+        CTX_BG="224;138;42"; CTX_FG="0;43;54"; CTX_BOLD="\033[1m"
       fi
+    else
+      CTX_FMT=$(human_count "$CTX_USED")
     fi
-    
+
     # Build statusline - make account name bold and prominent
-    echo -en "''${BG_ACCT}\033[38;5;0m\033[1m ● ''${ACCOUNT} ''${RESET}''${FG_ACCT}''${BG_DIR}''${SEP}''${RESET}"
-    echo -en "''${BG_DIR}''${FG_DIR}  ''${DIR_ABBR} ''${RESET}"
-    [[ -n "$GIT_BRANCH" ]] && echo -en "''${BG_GIT}\033[38;5;238m''${SEP}''${RESET}''${GIT_SEGMENT}"
-    echo -en "''${BG_MODEL}''${FG_MODEL} 🤖 ''${MODEL_ABBR} ''${RESET}''${BG_CTX}\033[38;5;234m''${SEP}''${RESET}"
-    echo -e "''${BG_CTX}''${FG_CTX} 🪙 ''${CTX_FMT} ''${RESET}\033[38;5;232m''${SEP}''${RESET}''${PARK_SEGMENT}"
+    echo -en "$(bg "$ACCT_BG")$(fg "$ACCT_FG")\033[1m ● ''${ACCOUNT} ''${RESET}$(arrow "$ACCT_BG" "$DIR_BG")"
+    echo -en "$(bg "$DIR_BG")$(fg "$DIR_FG")  ''${DIR_ABBR} ''${RESET}"
+    if [[ -n "$GIT_TEXT" ]]; then
+      echo -en "$(arrow "$DIR_BG" "$GIT_BG")$(bg "$GIT_BG")$(fg "$GIT_FG")\033[1m''${GIT_TEXT} ''${RESET}$(arrow "$GIT_BG" "$MODEL_BG")"
+    else
+      echo -en "$(arrow "$DIR_BG" "$MODEL_BG")"
+    fi
+    echo -en "$(bg "$MODEL_BG")$(fg "$MODEL_FG") ''${MODEL_ABBR} ''${RESET}$(arrow "$MODEL_BG" "$CTX_BG")"
+    echo -e "$(bg "$CTX_BG")$(fg "$CTX_FG")''${CTX_BOLD} ''${CTX_FMT} ''${RESET}$(arrow "$CTX_BG" "")''${PARK_SEGMENT}"
   '';
 
   # 2. Minimal Style - Clean single-line with smart abbreviations (plain text for Claude Code compatibility)
