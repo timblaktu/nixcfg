@@ -172,14 +172,14 @@ A pass looks at every tracked pane once: gather the facts, decide, take at most 
 title: "One watcher pass: panes fanned out with GNU parallel"
 ---
 flowchart TD
-  A["read the process table once (ppids_of)"] --> B["list every tracked pane, in number order"]
+  B["list every tracked pane, in number order"]
   B --> C["GNU parallel: 8 slots, 120 s limit per pane"]
   C --> D["one process per pane: claude-autopark pass-one PANE"]
-  D --> E["gather facts"]
+  D --> E["gather facts: this pane only (its fact files, transcript tail, its claude children, one capture-pane)"]
   E --> F["decide (decide.jq)"]
   F --> G{"step is /clear or the resume ask?"}
   G -- no --> H["write watch/pane.json, take the step if any (ask, drop), log"]
-  G -- yes --> I["read the process table again, gather and decide again"]
+  G -- yes --> I["gather this pane again and decide again"]
   I --> J{"same step?"}
   J -- yes --> K["type /clear or send the resume ask, log"]
   J -- no --> L["no step this pass"]
@@ -194,7 +194,7 @@ flowchart TD
   Q --> R["heartbeat: watch/.pass"]
 ```
 
-The process table (`PID PPID` of every process) is what the background-task check reads. It is read once per pass by one `awk` and handed to every pane process in the exported `bg_ppids`. Right before a `/clear` or a resume ask the pane reads it again along with the rest of the facts, so a background task started a moment ago still holds the clear.
+Each pane process reads only what belongs to its own pane: its fact files, the tail of its transcript, one `capture-pane`, and the direct children of its own `claude` process, from the kernel list `/proc/<claude-pid>/task/*/children` (about 3 ms; it never scans the whole process table). The background-task check needs nothing more: a background task is a child of that `claude` process whose output is a `tasks/<id>.output` file. Right before a `/clear` or a resume ask the pane gathers again, its child list included, so a background task started a moment ago still holds the clear. No lane does work that belongs to another pane, so adding panes adds lanes, not work per lane.
 
 An illustration of one pass (not to scale: a real pane takes about 0.1 s, the limit is 120 s). Pane 5 hangs; the other 22 panes still get their turn in the 7 free slots, and the pass ends when pane 5 is killed:
 
@@ -569,8 +569,8 @@ Known limits:
 |---|---|
 | [`autopark-hook.sh`](../modules/programs/claude-code/_hm/autopark-hook.sh) | the hooks: fact recording, auto-continue, in-turn close-out ask |
 | [`autopark-decide.jq`](../modules/programs/claude-code/_hm/autopark-decide.jq) | the watcher's pure decision function (facts in, state and step out) |
-| [`autopark-watcher.sh`](../modules/programs/claude-code/_hm/autopark-watcher.sh) | the watcher: gathers facts, runs the decision, takes the step; also `claude-autopark status`. `ppids_of` reads the process table once per pass; `fan_out` runs the panes under GNU parallel |
-| [`autopark-watcher-test.sh`](../modules/programs/claude-code/_hm/autopark-watcher-test.sh) | watcher tests against fake tmux, socket, `/proc` and clock; section L: 24 panes with `AUTOPARK_JOBS=4` take the same steps as a serial pass, with no interleaved log lines, a shared process table that still holds a clear, and the heartbeat; section M: a hung pane is killed at the time limit and logged as FAIL, the other pane still acts, every pane has a joblog row |
+| [`autopark-watcher.sh`](../modules/programs/claude-code/_hm/autopark-watcher.sh) | the watcher: gathers facts, runs the decision, takes the step; also `claude-autopark status`. `children_of` reads one claude process's children per pane; `fan_out` runs the panes under GNU parallel |
+| [`autopark-watcher-test.sh`](../modules/programs/claude-code/_hm/autopark-watcher-test.sh) | watcher tests against fake tmux, socket, `/proc` and clock; section L: 24 panes with `AUTOPARK_JOBS=4` take the same steps as a serial pass, with no interleaved log lines, a pane-scoped child list that still holds a clear, and the heartbeat; section M: a hung pane is killed at the time limit and logged as FAIL, the other pane still acts, every pane has a joblog row |
 | [`commands/closesess.md`](../modules/programs/claude-code/_hm/commands/closesess.md) | the close-out procedure (start mark, stamp, end mark) |
 | [`task-automation.nix`](../modules/programs/claude-code/_hm/task-automation.nix) | the next-task skill (`AWAITING_OWNER` at each Present/STOP) |
 | [`hooks.nix`](../modules/programs/claude-code/_hm/hooks.nix) | hook wiring, the watcher service and the `autoPark.*` options |

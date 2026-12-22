@@ -192,7 +192,7 @@ N=$((N + 10000)) # each section later than the last: every pass visits every pan
 #     earlier conversation does not.
 complete 8 4646 d1
 mkdir -p "$AUTOPARK_PROC_ROOT/5555/fd"
-printf 'Name:\tbash\nPPid:\t4646\n' >"$AUTOPARK_PROC_ROOT/5555/status"
+mkdir -p "$AUTOPARK_PROC_ROOT/4646/task/4646" && printf "%s " 5555 >>"$AUTOPARK_PROC_ROOT/4646/task/4646/children"
 ln -s /tmp/claude/tasks/bgtask1.output "$AUTOPARK_PROC_ROOT/5555/fd/1"
 printf '%s\n' '{"type":"user","isSidechain":false,"message":{"role":"user","content":[{"type":"tool_result","content":"started bgtask1"}]}}' >>"$work/d1/t.jsonl"
 jq -c --argjson z "$(size "$work/d1/t.jsonl")" '.size = $z' "$dir/turns/d1.json" >"$work/x" && mv -f "$work/x" "$dir/turns/d1.json"
@@ -204,7 +204,7 @@ rm -f "$AUTOPARK_PROC_ROOT/5555/fd/1"
 ln -s /tmp/claude/tasks/oldtask9.output "$AUTOPARK_PROC_ROOT/5555/fd/1"
 run_pass $((N + 20))
 check 'a task from an earlier conversation does not count -> /clear' '[ "$(clears_for 8)" = 1 ]'
-rm -rf "$AUTOPARK_PROC_ROOT/5555"
+rm -rf "$AUTOPARK_PROC_ROOT/5555" "$AUTOPARK_PROC_ROOT/4646/task"
 
 N=$((N + 10000)) # each section later than the last: every pass visits every pane
 # --- E. The owner typed /next-task into the cleared session before the
@@ -303,11 +303,11 @@ N=$((N + 10000)) # each section later than the last: every pass visits every pan
 # --- L. A parallel pass (AUTOPARK_JOBS=4) over 24 panes takes the same steps a
 #     serial one would: one ask per over-threshold session, one /clear per
 #     complete close-out, none where a background task of that conversation
-#     runs (the process table is read once per pass), and every log line whole.
+#     runs (each pane reads only its own claude children), and every log line whole.
 for i in $(seq 60 71); do session "$i" $((7000 + i)) "pa$i"; done
 for i in $(seq 72 83); do complete "$i" $((7000 + i)) "pc$i"; done
 mkdir -p "$AUTOPARK_PROC_ROOT/7999/fd"
-printf 'Name:\tbash\nPPid:\t7083\n' >"$AUTOPARK_PROC_ROOT/7999/status"
+mkdir -p "$AUTOPARK_PROC_ROOT/7083/task/7083" && printf "%s " 7999 >>"$AUTOPARK_PROC_ROOT/7083/task/7083/children"
 ln -s /tmp/claude/tasks/bgpar.output "$AUTOPARK_PROC_ROOT/7999/fd/1"
 printf '%s\n' '{"type":"user","isSidechain":false,"message":{"role":"user","content":[{"type":"tool_result","content":"started bgpar"}]}}' >>"$work/pc83/t.jsonl"
 jq -c --argjson z "$(size "$work/pc83/t.jsonl")" '.size = $z' "$dir/turns/pc83.json" >"$work/x" && mv -f "$work/x" "$dir/turns/pc83.json"
@@ -318,12 +318,12 @@ for i in $(seq 60 71); do [ "$(sock_lines $((7000 + i)))" = 1 ] && [ "$(keys_for
 for i in $(seq 72 82); do [ "$(clears_for "$i")" = 1 ] && ok_clr=$((ok_clr + 1)); done
 check 'parallel pass: one ask to each of 12 sessions' '[ "$ok_ask" = 12 ] && [ "$(loglines " %[67][0-9] ASK NEEDS-CLOSEOUT")" = 12 ]'
 check 'parallel pass: one /clear for each of 11 close-outs' '[ "$ok_clr" = 11 ] && [ "$(grep -cE " pc[0-9]+ %[78][0-9] CLEAR READY-TO-CLEAR" "$log")" = 11 ]'
-check 'parallel pass: background task (shared process table) holds its clear' \
+check 'parallel pass: background task (pane-scoped child list) holds its clear' \
   '[ "$(keys_for 83)" = 0 ] && [ "$(watch 83 .why)" = "background task running (1)" ]'
 check 'parallel pass: every log line whole (no interleaving)' \
   '[ "$(grep -cvE "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z [^ ]+ %[^ ]+ [A-Z]" "$log")" = 0 ]'
 check 'parallel pass: heartbeat written after every pane' '[ -s "$dir/watch/.pass" ]'
-rm -rf "$AUTOPARK_PROC_ROOT/7999"
+rm -rf "$AUTOPARK_PROC_ROOT/7999" "$AUTOPARK_PROC_ROOT/7083/task"
 
 N=$((N + 10000))
 # --- M. GNU parallel per-pane timeout: a pane whose tmux hangs is killed after

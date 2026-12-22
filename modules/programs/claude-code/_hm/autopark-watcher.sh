@@ -149,25 +149,25 @@ has_turn_of() {
     <"$1" 2>/dev/null || printf false
 }
 
-# ppids_of: "PID PPID" for every process, from ONE awk over all status files.
-# (Reading each status file with its own sed, for every pane, cost ~1 s per pane
-# at ~340 processes: nearly the whole pass, measured 2026-12-22.) A process that
-# exits mid-read is skipped.
-ppids_of() {
-  awk '/^PPid:/ { f = FILENAME; sub(/\/status$/, "", f); sub(/.*\//, "", f); print f, $2; nextfile }' \
-    "$proc"/[0-9]*/status 2>/dev/null || true
+# children_of PID: the direct children of ONE process, from the kernel's
+# per-thread child lists (/proc/PID/task/*/children, CONFIG_PROC_CHILDREN).
+# Each pane reads only its own claude process, never the whole process table:
+# a pane's work stays proportional to that pane. (The first version ran one sed
+# per /proc/*/status file for every pane, ~1 s per pane at ~340 processes; a
+# shared one-awk table read was ~11 ms per pass; this is ~3 ms per pane, run in
+# the pane's own lane. Measured 2026-12-22.) A process that is gone reads empty.
+children_of() {
+  cat "$proc/$1"/task/*/children 2>/dev/null || true
 }
 
 # bg_count CLAUDE_PID TRANSCRIPT: background tasks of THIS conversation still
 # running: children of the claude process whose stdout is a Claude Code task
 # file .../tasks/<id>.output, where <id> appears in the transcript or one of its
 # subagent transcripts (a task from before an earlier /clear does not count).
-# The process table comes from bg_ppids when the caller has read it once for
-# the whole pass (pass_all, status), else it is read here.
 bg_count() {
   bc_n=0
   num "$1" || { printf 0; return; }
-  for bc_c in $(printf '%s\n' "${bg_ppids-$(ppids_of)}" | awk -v p="$1" '$2 == p { print $1 }'); do
+  for bc_c in $(children_of "$1"); do
     out="$(readlink -- "$proc/$bc_c/fd/1" 2>/dev/null)" || continue
     case "$out" in */tasks/*.output) ;; *) continue ;; esac
     id="${out##*/}" id="${id%.output}"
@@ -386,8 +386,8 @@ pass_one() {
     # For the resume ask this is the last look at the owner: a prompt typed
     # into the cleared session since the first gather (the owner ran
     # /next-task first) means a turn started, and no resume ask is sent.
-    # The process table too is read again (a background task may have started).
-    bg_ppids="$(ppids_of)"
+    # gather reads this pane's claude children again too (a background task
+    # may have started), and nothing beyond this pane.
     gather "$p" || return 0
     facts="$g_facts"
     d="$(decide "$facts")"
@@ -479,20 +479,17 @@ panes() {
 # pane, AUTOPARK_JOBS (8) at a time, each killed after AUTOPARK_PANE_TIMEOUT
 # (120) seconds, with GNU parallel. Each pane is its own process (they share no
 # fact file: each writes its own watch/<pane> and asks|turns/<sid>; log lines
-# are one O_APPEND printf each) and gets the process table read once for the
-# pass in bg_ppids. Per-pane start, runtime and exit go to
+# are one O_APPEND printf each; each reads only its own claude process's
+# children, see children_of). Per-pane start, runtime and exit go to
 # watch/.joblog-SUBCOMMAND; a pane that timed out or failed gets one FAIL line
 # (in the log for a pass, on stderr for status, which writes no log).
 fan_out() {
   fo_sub="$1"
   shift
   mkdir -p -- "$dir/watch" || return 1
-  export bg_ppids
-  bg_ppids="$(ppids_of)"
   panes | PARALLEL_HOME="$dir/parallel" parallel --will-cite \
     -j "${AUTOPARK_JOBS:-8}" --timeout "${AUTOPARK_PANE_TIMEOUT:-120}" \
     --joblog "$dir/watch/.joblog-$fo_sub" "$@" "$self" "$fo_sub" {} || true
-  unset bg_ppids
   # Joblog columns: Seq Host Starttime JobRuntime Send Receive Exitval Signal Command.
   awk -F'\t' 'NR > 1 && ($7 != 0 || $8 != 0) { n = split($9, c, " "); print c[n], $7, $8, $4 }' \
     "$dir/watch/.joblog-$fo_sub" 2>/dev/null |
