@@ -196,7 +196,7 @@ flowchart TD
 
 Each pane process reads only what belongs to its own pane: its fact files, the tail of its transcript, one `capture-pane`, and the direct children of its own `claude` process, from the kernel list `/proc/<claude-pid>/task/*/children` (about 3 ms; it never scans the whole process table). The background-task check needs nothing more: a background task is a child of that `claude` process whose output is a `tasks/<id>.output` file. Right before a `/clear` or a resume ask the pane gathers again, its child list included, so a background task started a moment ago still holds the clear. No lane does work that belongs to another pane, so adding panes adds lanes, not work per lane.
 
-An illustration of one pass (not to scale: a real pane takes about 0.1 s, the limit is 120 s). Pane 5 hangs; the other 22 panes still get their turn in the 7 free slots, and the pass ends when pane 5 is killed:
+An illustration of one pass (not to scale: a real pane takes about 0.1 s, the limit is 120 s). GNU parallel starts the panes in number order, each in the first slot that frees up, so a slot has no fixed set of panes. Pane 5 hangs; the other 22 panes still get their turn in the 7 free slots, and the pass ends when pane 5 is killed:
 
 ```mermaid
 ---
@@ -207,37 +207,37 @@ gantt
   axisFormat %S
   section slot 1
   pane 1                    :t01, 0, 2s
-  pane 9                    :t02, after t01, 2s
-  pane 17                   :t03, after t02, 2s
+  pane 12                   :t12, after t01, 1s
+  pane 17                   :t17, after t12, 2s
   section slot 2
-  pane 2                    :t04, 0, 1s
-  pane 10                   :t05, after t04, 2s
-  pane 18                   :t06, after t05, 2s
+  pane 2                    :t02, 0, 1s
+  pane 9                    :t09, after t02, 2s
+  pane 18                   :t18, after t09, 2s
   section slot 3
-  pane 3                    :t07, 0, 2s
-  pane 11                   :t08, after t07, 1s
-  pane 19                   :t09, after t08, 2s
+  pane 3                    :t03, 0, 2s
+  pane 13                   :t13, after t03, 2s
+  pane 22                   :t22, after t13, 1s
   section slot 4
-  pane 4                    :t10, 0, 1s
-  pane 12                   :t11, after t10, 1s
-  pane 20                   :t12, after t11, 2s
+  pane 4                    :t04, 0, 1s
+  pane 10                   :t10, after t04, 2s
+  pane 19                   :t19, after t10, 2s
   section slot 5
-  pane 5 hangs until killed :crit, t13, 0, 12s
+  pane 5 hangs until killed :crit, t05, 0, 12s
   section slot 6
-  pane 6                    :t14, 0, 2s
-  pane 13                   :t15, after t14, 2s
-  pane 21                   :t16, after t15, 1s
+  pane 6                    :t06, 0, 2s
+  pane 14                   :t14, after t06, 2s
+  pane 23                   :t23, after t14, 2s
   section slot 7
-  pane 7                    :t17, 0, 1s
-  pane 14                   :t18, after t17, 2s
-  pane 22                   :t19, after t18, 1s
+  pane 7                    :t07, 0, 1s
+  pane 11                   :t11, after t07, 1s
+  pane 15                   :t15, after t11, 1s
+  pane 20                   :t20, after t15, 2s
   section slot 8
-  pane 8                    :t20, 0, 2s
-  pane 15                   :t21, after t20, 1s
-  pane 16                   :t22, after t21, 1s
-  pane 23                   :t23, after t22, 2s
+  pane 8                    :t08, 0, 2s
+  pane 16                   :t16, after t08, 1s
+  pane 21                   :t21, after t16, 1s
   section after all
-  FAIL line and heartbeat   :milestone, m1, after t13, 0s
+  FAIL line and heartbeat   :milestone, m1, after t05, 0s
 
 ```
 
