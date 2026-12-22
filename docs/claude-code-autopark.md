@@ -163,6 +163,117 @@ The blue `parked` marker is set by the Stop hook, not the watcher: a turn that e
 
 `claude-autopark pass` runs a single pass by hand. tmux is taken from your profile, so the watcher talks to your running tmux server.
 
+## One pass: panes checked in parallel
+
+A pass looks at every tracked pane once: gather the facts, decide, take at most one step. The panes do not depend on each other, so the watcher checks up to 8 of them at the same time, each in its own process, with [GNU parallel](https://www.gnu.org/software/parallel/). A pass then takes about as long as its slowest pane rather than the sum of all panes, and a pane that hangs is killed after 120 s instead of holding up every other session.
+
+```mermaid
+---
+title: "One watcher pass: panes fanned out with GNU parallel"
+---
+flowchart TD
+  A["read the process table once (ppids_of)"] --> B["list every tracked pane, in number order"]
+  B --> C["GNU parallel: 8 slots, 120 s limit per pane"]
+  C --> D["one process per pane: claude-autopark pass-one PANE"]
+  D --> E["gather facts"]
+  E --> F["decide (decide.jq)"]
+  F --> G{"step is /clear or the resume ask?"}
+  G -- no --> H["write watch/pane.json, take the step if any (ask, drop), log"]
+  G -- yes --> I["read the process table again, gather and decide again"]
+  I --> J{"same step?"}
+  J -- yes --> K["type /clear or send the resume ask, log"]
+  J -- no --> L["no step this pass"]
+  H --> M["joblog row: start, runtime, exit 0"]
+  K --> M
+  L --> M
+  D -. "still running at 120 s" .-> N["parallel kills the pane process"]
+  N --> O["joblog row: exit and signal"]
+  M --> P["all panes done"]
+  O --> P
+  P --> Q["each failed joblog row becomes one FAIL pass-one line"]
+  Q --> R["heartbeat: watch/.pass"]
+```
+
+The process table (`PID PPID` of every process) is what the background-task check reads. It is read once per pass by one `awk` and handed to every pane process in the exported `bg_ppids`. Right before a `/clear` or a resume ask the pane reads it again along with the rest of the facts, so a background task started a moment ago still holds the clear.
+
+An illustration of one pass (not to scale: a real pane takes about 0.1 s, the limit is 120 s). Pane 5 hangs; the other 22 panes still get their turn in the 7 free slots, and the pass ends when pane 5 is killed:
+
+```mermaid
+---
+title: "Illustrative: 23 panes in 8 slots, pane 5 hangs until the time limit"
+---
+gantt
+  dateFormat X
+  axisFormat %S
+  section slot 1
+  pane 1           :0, 2
+  pane 9           :2, 4
+  pane 17          :4, 6
+  section slot 2
+  pane 2           :0, 1
+  pane 10          :1, 3
+  pane 18          :3, 5
+  section slot 3
+  pane 3           :0, 2
+  pane 11          :2, 3
+  pane 19          :3, 5
+  section slot 4
+  pane 4           :0, 1
+  pane 12          :1, 2
+  pane 20          :2, 4
+  section slot 5
+  pane 5 hangs until killed :crit, 0, 12
+  section slot 6
+  pane 6           :0, 2
+  pane 13          :2, 4
+  pane 21          :4, 5
+  section slot 7
+  pane 7           :0, 1
+  pane 14          :1, 3
+  pane 22          :3, 4
+  section slot 8
+  pane 8           :0, 2
+  pane 15          :2, 3
+  pane 16          :3, 4
+  pane 23          :4, 6
+  section after all
+  FAIL line and heartbeat :milestone, 12, 12
+```
+
+Measured with `claude-autopark status` (the same gathering and decision as a pass) on about 23 panes:
+
+| version | status time | why |
+|---|---|---|
+| serial, one `sed` per process per pane | 26.4 s | ~1.02 s per pane in the background-task check: one `sed` over each of ~340 `/proc/*/status` files for every pane, ~7,800 forks per pass |
+| serial, process table read once | 3.2 s | the rest of a pane costs ~0.1 s |
+| 8 at a time, hand-written bash job control | 0.54 s (0.73 s deployed) | |
+| 8 at a time, GNU parallel (current) | 0.74-1.2 s live (same 24 rows) | adds ~0.3-0.5 s of perl start-up per pass (23 no-op jobs) |
+
+Before the change a pass took ~26 s, so with the 20 s sleep a cycle was ~46 s and parking one session took ~3 min. Now a cycle is close to the 20 s interval.
+
+### Why panes can run at once
+
+- **No shared fact file.** Each pane process writes only its own `watch/<pane>.json` and the `asks/<sid>.json` and `turns/<sid>.json` of its own session.
+- **Log lines do not interleave.** Every log line is one `printf` to a file opened for append (`O_APPEND`), so each line lands whole.
+- **Still one watcher.** The pane processes inherit the run loop's `flock` on the state directory, so a second watcher still cannot start while a pass runs.
+- **A killed pane is safe.** A pane process killed mid-action is decided again from the facts on the next pass, exactly as after a watcher restart: every step is either harmless to repeat or guarded by a record written before it acts (see [ask policy](#ask-policy)).
+
+### Settings
+
+| setting | default | meaning |
+|---|---|---|
+| `AUTOPARK_JOBS` | 8 | panes checked at the same time |
+| `AUTOPARK_PANE_TIMEOUT` | 120 | seconds before a pane process is killed |
+
+Each pane runs as an internal subcommand, `claude-autopark pass-one PANE` (a pass) or `claude-autopark status-row PANE` (`status`). GNU parallel writes one row per pane to `$XDG_RUNTIME_DIR/claude-autopark/watch/.joblog-pass-one` or `watch/.joblog-status-row`, overwritten each run, with the columns `Seq Host Starttime JobRuntime Send Receive Exitval Signal Command`. After a pass, every row with a nonzero `Exitval` or `Signal` becomes one log line, `<time> - %<pane> FAIL pass-one: exit X, signal S after T s (timeout 120 s)`. `status` keeps pane order (`-k`), writes no log, and prints its FAIL lines on stderr.
+
+### Why GNU parallel
+
+- **It has what a long-running fan-out needs**: a per-job time limit (`--timeout`), a record of each job's runtime and exit (`--joblog`), output kept in input order (`-k`) and each job's output printed whole, not interleaved.
+- **Hand-written bash job control** (background subshells counted down with `wait -n`, a temp directory to print status rows in order) worked, but had no time limit and no per-pane record, and took ~24 more lines.
+- **`xargs -P`** runs jobs at once but has no time limit, no job log and no ordered output, so all three would be hand-written again.
+- **Cost**: ~0.4 s of perl start-up per pass, against a 20 s interval; perl is already in git's closure.
+
 ## `claude-autopark status`
 
 The answer to "why didn't this session park?". It runs the same fact gathering and decision as the watcher, but only reads: it types nothing, sends nothing and writes no file. A first line says how long ago the watcher's last pass was. Then one row per tracked pane:
@@ -442,6 +553,7 @@ Guaranteed by code:
 - The resume ask is never sent to a fresh session that already has a turn or that you have typed into.
 - No background task of the conversation is cut off by a clear.
 - Every non-OK state that does not move for 30 minutes becomes visible (red marker, log line, `claude-autopark status`).
+- One hung pane cannot stall the pass: it is killed after `AUTOPARK_PANE_TIMEOUT` (120 s) and logged as a FAIL line, while the other panes are checked and acted on in the free slots.
 
 Known limits:
 
@@ -456,7 +568,8 @@ Known limits:
 |---|---|
 | [`autopark-hook.sh`](../modules/programs/claude-code/_hm/autopark-hook.sh) | the hooks: fact recording, auto-continue, in-turn close-out ask |
 | [`autopark-decide.jq`](../modules/programs/claude-code/_hm/autopark-decide.jq) | the watcher's pure decision function (facts in, state and step out) |
-| [`autopark-watcher.sh`](../modules/programs/claude-code/_hm/autopark-watcher.sh) | the watcher: gathers facts, runs the decision, takes the step; also `claude-autopark status` |
+| [`autopark-watcher.sh`](../modules/programs/claude-code/_hm/autopark-watcher.sh) | the watcher: gathers facts, runs the decision, takes the step; also `claude-autopark status`. `ppids_of` reads the process table once per pass; `fan_out` runs the panes under GNU parallel |
+| [`autopark-watcher-test.sh`](../modules/programs/claude-code/_hm/autopark-watcher-test.sh) | watcher tests against fake tmux, socket, `/proc` and clock; section L: 24 panes with `AUTOPARK_JOBS=4` take the same steps as a serial pass, with no interleaved log lines, a shared process table that still holds a clear, and the heartbeat; section M: a hung pane is killed at the time limit and logged as FAIL, the other pane still acts, every pane has a joblog row |
 | [`commands/closesess.md`](../modules/programs/claude-code/_hm/commands/closesess.md) | the close-out procedure (start mark, stamp, end mark) |
 | [`task-automation.nix`](../modules/programs/claude-code/_hm/task-automation.nix) | the next-task skill (`AWAITING_OWNER` at each Present/STOP) |
 | [`hooks.nix`](../modules/programs/claude-code/_hm/hooks.nix) | hook wiring, the watcher service and the `autoPark.*` options |
