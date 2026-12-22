@@ -1,29 +1,24 @@
-# Claude Code SessionStart plan-rehydration hook (nixcfg plan 044 T3, plan 072 T3).
+# Claude Code SessionStart continuation hook (plans 044, 072, 074).
 #
-# Surfaces a lean, FACTUAL resume payload as hookSpecificOutput.additionalContext
-# so a fresh/resumed/cleared/compacted session re-acquires "what plan, which task,
-# next step" with zero clipboard paste. This is the PUSH half of a dual-channel
-# design (CC #10373: SessionStart stdout can silently fail to inject); the
-# readable .session-state/active-plan + .session-state/HANDOFF.md files and the
-# next-task skill are the PULL backstop, so this hook is never load-bearing alone.
+# Injects, as hookSpecificOutput.additionalContext, what a fresh / cleared /
+# compacted / resumed session needs to continue: the ONE continuation file
+# .session-state/CONTINUE.md, rendered by continue-lib.sh with a computed
+# header (age, commits since, branch change, stale flag). The PUSH half of a
+# dual-channel design (CC #10373: SessionStart output can silently fail to
+# inject); /next-task reading CONTINUE.md is the PULL backstop.
 #
-# Sources (matcher startup|resume|clear|compact; `clear` is the common reset):
-#   B  .session-state/active-plan -> the current task heading + first paragraph
-#   A  .session-state/HANDOFF.md "## Next" section (TOGETHER with B, not instead)
-#   V  breadcrumb verdict from .session-state/last-session.json (written by the
-#      SessionEnd hook): one line when the previous session skipped /closesess,
-#      has possible corrections, and was not yet reflected on via
-#      `/closesess --from-last` (which stamps reflected_by)
-#   W  continuity-check WARN lines (pointer, branch, cursor, shadow copies)
-#   C  latest OTHER per-cwd transcript's last assistant text: fallback ONLY when
-#      neither B nor A produced anything
-# Total output is bounded (each part truncated, overall under ~9000 chars, below
-# the hook-output cap). Always exits 0. Emits ONLY the JSON payload, no stray
-# plain stdout (plain stdout ALSO enters model context). Memory facts are never
-# duplicated here; native auto-memory already injects them.
+# Parts (matcher startup|resume|clear|compact; `clear` is the common reset):
+#   I    unread cross-session inbox messages (leads when present)
+#   W    one-line warning when another claude process runs in this worktree
+#   N   .session-state/CONTINUE.md (or a one-line "none yet" in a worktree
+#        that has a .session-state/ directory)
+#   S-A  crossover shim: HANDOFF.md "## Next" when it is newer than the
+#        CONTINUE.md close-out stamp; logged, removed in plan 074 S9
+# Bounded (CONTINUE body <= 6000 chars, shim <= 1200), always exits 0, emits
+# ONLY the JSON payload (plain stdout would also enter model context).
 #
 # Env from the Nix wrapper: PATH (jq, fd, coreutils, gawk, gnugrep, git, bash),
-# CONTINUITY_CHECK (path to continuity-check.sh; optional).
+# INBOX_LIB, CONTINUE_LIB.
 
 set -u
 
@@ -33,7 +28,7 @@ stdin_json="$(cat)"
 # `run-tasks-<account>` drives each task via its own `claude -p "<prompt>"`, and a
 # fresh `-p` session fires SessionStart with source=startup (empirically verified
 # 2026-06-21), which this hook's matcher also matches. Without this guard the hook
-# would re-inject the active-plan task block on top of the driver's own task
+# would re-inject the continuation context on top of the driver's own task
 # prompt (double-drive). The driver exports CLAUDE_BURNDOWN=1, which propagates
 # to this hook subprocess; honor it by emitting nothing.
 if [ "${CLAUDE_BURNDOWN:-}" = "1" ]; then
@@ -77,129 +72,101 @@ trunc() {
     2>/dev/null
 }
 
-# --- B: explicit plan pointer -> current task ---
-part_b=""
-active_plan_file="$state_dir/active-plan"
-if [ -f "$active_plan_file" ]; then
-  plan_rel="$(head -n1 "$active_plan_file" 2>/dev/null | tr -d '[:space:]')"
-  if [ -n "$plan_rel" ]; then
-    case "$plan_rel" in
-      /*) plan_path="$plan_rel" ;;
-      *)  plan_path="$proj/$plan_rel" ;;
-    esac
-    if [ -f "$plan_path" ]; then
-      # Prefer the first "### ...TASK:IN_PROGRESS" section, else the first
-      # "### ...TASK:PENDING" section: its heading plus its FIRST paragraph
-      # (by convention the Depends/DoD lines). The rest of the block is read
-      # on demand from the plan (/next-task reads it anyway), so it is not
-      # paid for in every session's startup context (plan 072 T14).
-      task_block="$(awk '
-        function grab(file, status,   line, found, out, body) {
-          found = 0; out = ""; body = 0
-          while ((getline line < file) > 0) {
-            if (!found) {
-              if (line ~ /^### / && line ~ ("TASK:" status)) { found = 1; out = line }
-              continue
-            }
-            if (line ~ /^### /) break
-            if (line ~ /^[[:space:]]*$/) { if (body) break; continue }
-            body = 1
-            out = out "\n" line
-          }
-          close(file)
-          return out
-        }
-        BEGIN {
-          b = grab(ARGV[1], "IN_PROGRESS")
-          if (b == "") b = grab(ARGV[1], "PENDING")
-          printf "%s", b
-          exit
-        }' "$plan_path" 2>/dev/null)"
-      # Fallback for plans without "###" task sections: the first actionable
-      # progress-table row.
-      if [ -z "$task_block" ]; then
-        task_block="$(awk '/^[[:space:]]*\|/ && /TASK:IN_PROGRESS/ { print; exit }' "$plan_path" 2>/dev/null)"
-        [ -n "$task_block" ] || task_block="$(awk '/^[[:space:]]*\|/ && /TASK:PENDING/ { print; exit }' "$plan_path" 2>/dev/null)"
-      fi
-      if [ -n "$task_block" ]; then
-        task_block="$(printf '%s' "$task_block" | trunc 1200 "$plan_path")"
-        part_b="The active plan for this worktree is ${plan_rel} (resolved path: ${plan_path}). The current task is the first IN_PROGRESS (else PENDING) task in that plan; its heading and opening paragraph follow. Read its full task block in the plan before working on it. The plan file is the source of truth for task status; the next-task skill acts on it.
-
-${task_block}"
-      fi
-    fi
+# --- N: the continuation file .session-state/CONTINUE.md ---
+# Rendered by continue-lib.sh (the one parser): a computed header (age,
+# commits since, dirty files, branch change, stale flag, compact/resume note,
+# previous transcript) followed by the file body, bounded.
+part_n=""
+continue_lib="${CONTINUE_LIB:-$(dirname -- "$0")/continue-lib.sh}"
+cfile="$state_dir/CONTINUE.md"
+stamp_epoch=0
+if [ -r "$continue_lib" ]; then
+  # shellcheck source=/dev/null
+  . "$continue_lib"
+  # Record this session's id for its claude process, so claude-closeout can
+  # recover it when CLAUDE_CODE_SESSION_ID is unset (review B5).
+  [ -n "$cur_sid" ] && continue_sid_record "$cur_sid" 2>/dev/null
+  if [ -f "$cfile" ]; then
+    part_n="$(continue_render "$proj" "${source_kind:-startup}" 2>/dev/null)"
+    stamp_epoch="$(continue_stamp "$cfile" epoch 2>/dev/null)"
+    case "$stamp_epoch" in '' | *[!0-9]*) stamp_epoch=0 ;; esac
   fi
 fi
 
-# --- A: distilled handoff (together with B) ---
+# --- S-A (crossover shim): HANDOFF.md "## Next" from sessions that still run
+# the old /closesess body. Shown only when HANDOFF.md is newer than the
+# CONTINUE.md close-out stamp (or there is no close-out stamp). Each use is
+# logged to $XDG_RUNTIME_DIR/claude-continuity-compat.log. Remove (plan 074
+# S9) once every claude process started after the S7 switch and the log shows
+# no S-A line.
 part_a=""
 handoff="$state_dir/HANDOFF.md"
-if [ -f "$handoff" ] && [ -s "$handoff" ]; then
-  # Only the "## Next" section (what to do now) is injected; the full handoff
-  # is one Read away (plan 072 T14). Handoffs without that heading fall back
-  # to their opening text.
-  handoff_next="$(awk '
-    /^## / { if (inside) exit; if ($0 ~ /^## Next/) { inside = 1; print; next } }
-    inside { print }' "$handoff" 2>/dev/null)"
-  if [ -n "$handoff_next" ]; then
-    handoff_txt="$(printf '%s' "$handoff_next" | trunc 1200 "$handoff")"
-    handoff_what='Its "## Next" section follows; read the whole file for what was done and the notify map'
-  else
-    handoff_txt="$(trunc 1200 "$handoff" <"$handoff")"
-    handoff_what='Its opening follows; read the whole file for the rest'
-  fi
-  hmod="$(date -u -r "$handoff" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)"
-  part_a="A distilled handoff exists for this worktree at ${handoff} (last modified ${hmod:-unknown}). If it disagrees with the plan file, the plan file wins. ${handoff_what}:
+if [ -s "$handoff" ]; then
+  hm_epoch="$(stat -c %Y -- "$handoff" 2>/dev/null || printf 0)"
+  if [ "$hm_epoch" -gt "$stamp_epoch" ]; then
+    handoff_next="$(awk '
+      /^## / { if (inside) exit; if ($0 ~ /^## Next/) { inside = 1; print; next } }
+      inside { print }' "$handoff" 2>/dev/null)"
+    if [ -n "$handoff_next" ]; then
+      handoff_txt="$(printf '%s' "$handoff_next" | trunc 1200 "$handoff")"
+    else
+      handoff_txt="$(trunc 1200 "$handoff" <"$handoff")"
+    fi
+    hmod="$(date -u -d "@$hm_epoch" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)"
+    if [ -n "$part_n" ]; then hwhy="it is newer than CONTINUE.md's close-out stamp"; else hwhy="this worktree has no CONTINUE.md close-out yet"; fi
+    part_a="CROSSOVER FALLBACK: an old-style handoff exists at ${handoff} (last modified ${hmod:-unknown}); it is shown because ${hwhy}. Its next step follows; the close-out now writes .session-state/CONTINUE.md instead:
 
 ${handoff_txt}"
-fi
+    # S8: offer the one-shot import when no close-out (and no import) has
+    # written CONTINUE.md yet, so the next start reads one file.
+    cby=""; [ -f "$cfile" ] && command -v continue_stamp >/dev/null 2>&1 && cby="$(continue_stamp "$cfile" by 2>/dev/null)"
+    if [ ! -f "$cfile" ] || { [ -n "$cby" ] && [ "$cby" != import ]; }; then
+      part_a="$part_a
 
-# --- V: breadcrumb verdict (previous session skipped close-out) ---
-part_v=""
-crumb="$state_dir/last-session.json"
-if [ "$source_kind" != "compact" ] && [ -f "$crumb" ]; then
-  part_v="$(jq -r --arg cur "$cur_sid" --argjson now "$(date -u +%s)" '
-    select(.session_id != $cur)
-    | select(((.ended_at_epoch // 0) | tonumber) > ($now - 7 * 86400))
-    | select(.closesess_ran == false)
-    | select(.reflected_by == null)
-    | select((.correction_count // 0) > 0)
-    | "Last session ended without close-out and has \(.correction_count) possible corrections. Run `/closesess --from-last` to reflect on it."
-  ' "$crumb" 2>/dev/null)"
-fi
-
-# --- W: continuity-check WARN lines ---
-part_w=""
-if [ -f "$active_plan_file" ] && [ -n "${CONTINUITY_CHECK:-}" ] && [ -r "${CONTINUITY_CHECK}" ]; then
-  part_w="$(timeout 5 bash "$CONTINUITY_CHECK" "$proj" 2>/dev/null | grep '^WARN:' | head -n 6)"
-  [ -n "$part_w" ] && part_w="Continuity check found problems (fix before relying on the resume pointer):
-${part_w}"
-fi
-
-# --- C: transcript fallback, only when neither B nor A produced anything ---
-part_c=""
-if [ -z "$part_b" ] && [ -z "$part_a" ] && [ -n "$cur_transcript" ]; then
-  tdir="$(dirname "$cur_transcript")"
-  if [ -d "$tdir" ]; then
-    latest="$(fd -I -e jsonl . "$tdir" -d 1 --exec stat --printf '%Y %n\n' 2>/dev/null \
-      | grep -v -F "$cur_transcript" \
-      | sort -n -r | head -n1 | cut -d' ' -f2-)"
-    if [ -n "$latest" ] && [ -f "$latest" ]; then
-      last_text="$(tail -n 2000 "$latest" 2>/dev/null | jq -R 'fromjson? // empty' 2>/dev/null \
-        | jq -rs '[ .[] | select(.type=="assistant") | .message.content[]? | select(.type=="text") | .text ] | last // empty' 2>/dev/null)"
-      if [ -n "$last_text" ]; then
-        last_text="$(printf '%s' "$last_text" | trunc 3000 "$latest")"
-        part_c="No .session-state/active-plan pointer or .session-state/HANDOFF.md was found for this worktree. The most recent prior session in this directory ended with the following assistant message, surfaced as a fallback (it may be stale):
-
-${last_text}"
-      fi
+To carry this into the new format once, run \`claude-closeout continue import-handoff\` (seeds .session-state/CONTINUE.md from it; not a close-out)."
+    fi
+    if command -v continuity_compat_log >/dev/null 2>&1; then
+      continuity_compat_log S-A "$proj" "$cur_sid"
     fi
   fi
 fi
 
-# --- Assemble: I, B, A, V, W, C (empty parts skipped; the INBOX notice leads) ---
+if [ -z "$part_n" ] && [ -d "$state_dir" ]; then
+  part_n="No CONTINUE.md in this worktree yet (.session-state/CONTINUE.md); /closesess writes it."
+fi
+
+# --- W: warn-only check for another claude session in this worktree (plan 074
+# section 7: no lock, nothing blocked). The detector is continue_other_sessions
+# in continue-lib.sh (shared with the `continue write` guard).
+part_w=""
+if command -v continue_other_sessions >/dev/null 2>&1 && others="$(continue_other_sessions "$proj")"; then
+  part_w="WARNING: another claude session already runs in this worktree (pid ${others}). Two sessions in one worktree race on git and on .session-state/; tell the owner, and prefer a separate worktree. Nothing is blocked."
+  # Name background sessions (Claude Code daemon jobs, typically from "send to
+  # background" in the exit dialog) and how the owner switches to or stops one.
+  if command -v continue_session_kind >/dev/null 2>&1; then
+    cfg="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+    for opid in $others; do
+      IFS="$(printf '\t')" read -r okind oid oname odetail <<EOF
+$(continue_session_kind "$opid")
+EOF
+      [ "$okind" = bg ] || continue
+      if [ -n "$oid" ]; then
+        odesc="background session ${oid}"
+        [ -n "$oname" ] && odesc="${odesc} (\"${oname}\")"
+        [ -n "$odetail" ] && odesc="${odesc}, last status: ${odetail}"
+        part_w="${part_w}
+- pid ${opid} is Claude Code ${odesc}. It keeps running with no terminal. The owner can open it with \`CLAUDE_CONFIG_DIR=${cfg} claude attach ${oid}\` or stop it (conversation kept) with \`CLAUDE_CONFIG_DIR=${cfg} claude stop ${oid}\`."
+      else
+        part_w="${part_w}
+- pid ${opid} is a Claude Code background session. It keeps running with no terminal. Find its id with \`CLAUDE_CONFIG_DIR=${cfg} claude agents --cwd ${proj}\`, then \`claude attach <id>\` or \`claude stop <id>\` (conversation kept)."
+      fi
+    done
+  fi
+fi
+
+# --- Assemble: I, W, N, S-A (empty parts skipped; the INBOX notice leads) ---
 ctx=""
-for part in "$part_i" "$part_b" "$part_a" "$part_v" "$part_w" "$part_c"; do
+for part in "$part_i" "$part_w" "$part_n" "$part_a"; do
   [ -n "$part" ] || continue
   if [ -n "$ctx" ]; then
     ctx="${ctx}

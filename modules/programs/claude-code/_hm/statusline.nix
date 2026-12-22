@@ -149,14 +149,6 @@ let
     if [[ "$CTX_SIZE" -eq 0 ]]; then
       CTX_SIZE=$(echo "$JSON_INPUT" | jq -r '.context_window.context_window_size // 0')
     fi
-    # Auto-park: a session that parked and was cleared waits for the owner's
-    # /next-task. The hooks keep <project>/.session-state/resume-pending until
-    # the next prompt; show it, since /clear wiped the screen and token count.
-    PROJ=$(echo "$JSON_INPUT" | jq -r '.workspace.project_dir // .workspace.current_dir // empty')
-    PARK_SEGMENT=""
-    if [[ -n "$PROJ" && -f "$PROJ/.session-state/resume-pending" ]]; then
-      PARK_SEGMENT="\033[48;5;33m\033[38;5;16m\033[1m ⏸ PARKED - type /next-task \033[0m"
-    fi
 
     # Colours are 24-bit (true colour): Solarized accent hues pushed to full
     # saturation, alternating deep-blue and dark-teal segments with bright
@@ -231,7 +223,7 @@ let
       echo -en "$(arrow "$DIR_BG" "$MODEL_BG")"
     fi
     echo -en "$(bg "$MODEL_BG")$(fg "$MODEL_FG") ''${MODEL_ABBR} ''${RESET}$(arrow "$MODEL_BG" "$CTX_BG")"
-    echo -e "$(bg "$CTX_BG")$(fg "$CTX_FG")''${CTX_BOLD} ''${CTX_FMT} ''${RESET}$(arrow "$CTX_BG" "")''${PARK_SEGMENT}"
+    echo -e "$(bg "$CTX_BG")$(fg "$CTX_FG")''${CTX_BOLD} ''${CTX_FMT} ''${RESET}$(arrow "$CTX_BG" "")"
   '';
 
   # 2. Minimal Style - Clean single-line with smart abbreviations (plain text for Claude Code compatibility)

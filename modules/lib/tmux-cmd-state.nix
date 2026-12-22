@@ -32,7 +32,7 @@ rec {
   # Priority order (highest first) is documented in the frozen T2 spec:
   # attention:30 > error:25 > running:20 > done:10.
   # `parked` (added for claude-code autoPark): the session finished its close-out
-  # and waits for /clear + /next-task. It is NOT clearOnView (it must stay visible
+  # and is about to be cleared and resumed. It is NOT clearOnView (it must stay visible
   # until acted on) and it is sticky against `done` and `attention` (see the writer).
   stateNames = [ "attention" "error" "running" "parked" "done" ];
 
@@ -53,8 +53,8 @@ rec {
   # the auto-park hook's `parked`; and an idle parked session gets the
   # Notification -> attention "waiting for input" alert about a minute later
   # (which on the active window would even UNSET the marker). parked must survive
-  # both: it means "type /next-task" until the owner does. `running` (a new
-  # prompt) and `clear` still replace it.
+  # both: it means "closed out" until the /clear. `running` (a new prompt) and
+  # `clear` still replace it.
   stickyStates = [ "parked" ];
   yieldingWrites = [ "done" "attention" ];
 

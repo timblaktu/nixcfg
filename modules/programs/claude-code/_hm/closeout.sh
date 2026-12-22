@@ -7,20 +7,19 @@
 #   check [DIR]        continuity check of the resume pointer + plan cursor
 #                      (exit 1 when any WARN); DIR defaults to the project
 #   rubric             print the session rubric (single KEEP/DROP source)
-#   breadcrumb         summarize .session-state/last-session.json (written by
-#                      the SessionEnd hook for the PREVIOUS session) and say
-#                      whether it is eligible for `/closesess --from-last`
-#   digest [--current | --from-last | --transcript PATH] [--corrections] [--max N]
+#   digest [--current | --transcript PATH] [--corrections] [--max N]
 #                      compact view of a transcript: one line per human (U) and
 #                      assistant (A) prose message, oldest first. EVERY U line
 #                      of the whole transcript is kept; N (default 150) caps
 #                      only the A lines (newest kept). --corrections keeps only
-#                      human messages that look like corrections (same rule as
-#                      the breadcrumb), all of them.
+#                      human messages that look like corrections, all of them.
 #                      Default source: --current.
 #   memdir             print the resolved memory store directory for this repo
 #   snapshot [MEMDIR]  copy the store's *.md to .session-state/closeout-memsnap/
 #                      (taken at the START of a close-out)
+#   done               mark the close-out COMPLETE for this session
+#                      (.session-state/closeout-done/<sid> = epoch); the LAST
+#                      action of /closesess, the auto-park end mark
 #   memdiff [--full] [MEMDIR]
 #                      compare the store against the snapshot: index bytes and
 #                      lines before/after, topic files added/deleted/modified,
@@ -28,7 +27,7 @@
 #   plan-head [PLAN] [MAX_BYTES]
 #                      bounded extract of a plan (banner, table, open task
 #                      blocks, outline with line ranges); PLAN defaults to the
-#                      .session-state/active-plan pointer. Used by /next-task.
+#                      plan CONTINUE.md names. Used by /next-task.
 #   archive [PLAN] [--dry-run]
 #                      move finished task blocks and old banner journal entries
 #                      to the sibling <plan>-archive.md (stubs stay); never
@@ -37,19 +36,41 @@
 #                      report where the plan breaks the lean shape (long open
 #                      rows, big banner / open task blocks, finished blocks
 #                      still inline); exit 1 when anything is reported
-#   mark              record that /closesess completed in THIS session
+#   mark              DEPRECATED (shim S-MK): close-out state is CONTINUE.md
 #                      (first line of .session-state/closesess-ran = session id)
-#   mark --from-last   record that the previous session was reflected on
-#                      (stamps reflected_by/reflected_at into last-session.json
-#                      so the resume hook stops offering --from-last)
+#   continue write [--force] [FILE|-]
+#                      validate, stamp and atomically replace
+#                      .session-state/CONTINUE.md from the section body in FILE
+#                      (default .session-state/CONTINUE.draft.md, deleted on
+#                      success) or stdin; refuses in subagents, over 6 KB, and
+#                      over another session's close-out while another claude
+#                      process runs in this worktree (--force overrides that)
+#   continue show [--inject SOURCE]
+#                      print CONTINUE.md with the rendered age/commits header
+#   continue check --sid SID [--since EPOCH]
+#                      exit 0 when SID's close-out wrote it at/after EPOCH
+#   continue decision --question Q --answer A [--notes N]
+#                      record a decision (newest first) in "## Decisions + why"
+#   continue plan      print the plan CONTINUE.md names (crossover: the
+#                      active-plan pointer); exit 1 when none
+#   continue import-handoff
+#                      one-shot: seed a missing (or hook-only) CONTINUE.md
+#                      from the old HANDOFF.md "## Next" (stamp by=import,
+#                      never a close-out); refuses over a close-out
+#   continue legacy [WORKTREE...]
+#                      one-shot: move compact-*.md, resume-next.done,
+#                      last-session.json and a day-old closesess-ran to
+#                      .session-state/legacy/ (never deletes)
 #
 # Environment: CLAUDE_CODE_SESSION_ID (set by Claude Code in Bash tool
-# commands), CLAUDE_PROJECT_DIR, CLAUDE_CONFIG_DIR. The Nix wrapper exports
-# CONTINUITY_CHECK, SESSION_RUBRIC, TRANSCRIPT_LIB and MEMCHECK_SH.
+# commands; when unset, the id the SessionStart hook recorded for the
+# ancestor claude process), CLAUDE_PROJECT_DIR, CLAUDE_CONFIG_DIR. The Nix wrapper exports
+# CONTINUITY_CHECK, SESSION_RUBRIC, TRANSCRIPT_LIB, MEMCHECK_SH and CONTINUE_LIB.
 #
-# Read-only except: snapshot (writes the snapshot dir), mark (writes the marker
-# or stamps the breadcrumb), archive (moves whole blocks from the plan into its
-# archive file). Never edits memory or HANDOFF.md.
+# Read-only except: snapshot (writes the snapshot dir), done (the end mark), mark (writes the
+# marker), archive (moves whole blocks from the plan into its
+# archive file), continue write/decision/import-handoff (CONTINUE.md and its
+# decisions archive), continue legacy (moves old state files to legacy/). Never edits memory or HANDOFF.md.
 set -u
 export LC_ALL=C.UTF-8 2>/dev/null || true
 
@@ -63,9 +84,16 @@ if [ -z "$proj" ]; then
   [ -n "$proj" ] || proj="$PWD"
 fi
 state_dir="$proj/.session-state"
-crumb="$state_dir/last-session.json"
 snapdir="$state_dir/closeout-memsnap"
 cfgdir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+
+# CLAUDE_CODE_SESSION_ID is undocumented: when it is unset, fall back to the
+# id the SessionStart hook recorded for our claude process (continue-lib.sh
+# continue_sid_lookup), so write/decision/snapshot/digest all still get it.
+if [ -z "${CLAUDE_CODE_SESSION_ID:-}" ] && . "${CONTINUE_LIB:-$here/continue-lib.sh}" 2>/dev/null \
+  && _sid="$(continue_sid_lookup)"; then
+  export CLAUDE_CODE_SESSION_ID="$_sid"
+fi
 
 # Memory store for this repo, keyed like Claude Code: git-common-dir's parent
 # with '/' -> '-' (shared by every worktree of the repo; may be a symlink into
@@ -98,9 +126,26 @@ current_transcript() {
   die "no transcript for session $sid under $cfgdir/projects"
 }
 
+# Like current_transcript, but never fatal: "" when there is none.
+find_transcript() {
+  local sid="${CLAUDE_CODE_SESSION_ID:-}" f
+  [ -n "$sid" ] || return 0
+  for f in "$cfgdir"/projects/*/"$sid".jsonl; do
+    [ -f "$f" ] && { printf '%s\n' "$f"; return 0; }
+  done
+}
+
 cmd="${1:-}"
 [ -n "$cmd" ] || usage
 shift
+
+# default_plan -> the plan CONTINUE.md names (continue_plan_path; shim S-AP
+# falls back to the .session-state/active-plan pointer, logged).
+default_plan() {
+  # shellcheck source=continue-lib.sh
+  . "${CONTINUE_LIB:-$here/continue-lib.sh}" 2>/dev/null || return 1
+  continue_plan_path "$proj"
+}
 
 case "$cmd" in
   check)
@@ -113,33 +158,11 @@ case "$cmd" in
     cat "${SESSION_RUBRIC:-$here/session-rubric.md}" 2>/dev/null || die "session rubric not found"
     ;;
 
-  breadcrumb)
-    if [ ! -f "$crumb" ]; then
-      printf 'no breadcrumb (%s): the SessionEnd hook has not run in this worktree yet\n' "$crumb"
-      exit 0
-    fi
-    jq -r --arg cur "${CLAUDE_CODE_SESSION_ID:-}" --argjson now "$(date -u +%s)" '
-      def age: (($now - ((.ended_at_epoch // 0) | tonumber)) / 3600 | floor);
-      "previous session: \(.session_id)  ended \(.ended_at) (\(age) h ago, reason \(.reason))",
-      "transcript:       \(.transcript_path)",
-      "closesess ran:    \(.closesess_ran)",
-      (if .reflected_by then "reflected on by:  \(.reflected_by) at \(.reflected_at)" else empty end),
-      "correction candidates (\(.correction_count // 0)):",
-      (.correction_candidates[]? | "  - " + (gsub("\\s+"; " ") | .[0:300])),
-      "",
-      (if .session_id == $cur then "eligible for --from-last: NO (this breadcrumb is the CURRENT session)"
-       elif .closesess_ran then "eligible for --from-last: NO (close-out already ran in that session)"
-       elif .reflected_by then "eligible for --from-last: NO (already reflected on)"
-       else "eligible for --from-last: YES" end)
-    ' "$crumb" 2>/dev/null || die "unreadable breadcrumb $crumb"
-    ;;
-
   digest)
     src="current"; tpath=""; only_corr=0; max=150
     while [ $# -gt 0 ]; do
       case "$1" in
         --current) src="current" ;;
-        --from-last) src="last" ;;
         --transcript) src="path"; tpath="${2:-}"; shift ;;
         --corrections) only_corr=1 ;;
         --max) max="${2:-150}"; shift ;;
@@ -147,13 +170,7 @@ case "$cmd" in
       esac
       shift
     done
-    case "$src" in
-      current) tpath="$(current_transcript)" || exit 2 ;;
-      last)
-        [ -f "$crumb" ] || die "no breadcrumb at $crumb"
-        tpath="$(jq -r '.transcript_path // empty' "$crumb")"
-        ;;
-    esac
+    [ "$src" != current ] || tpath="$(current_transcript)" || exit 2
     [ -n "$tpath" ] && [ -f "$tpath" ] || die "transcript not found: ${tpath:-<none>}"
     lib="$(tlib)" || exit 2
     printf '# digest of %s (%s bytes)\n' "$tpath" "$(wc -c <"$tpath")"
@@ -204,6 +221,42 @@ case "$cmd" in
     ib=0; il=0
     [ -f "$md/MEMORY.md" ] && { ib="$(wc -c <"$md/MEMORY.md")"; il="$(wc -l <"$md/MEMORY.md")"; }
     printf 'snapshot: %s files from %s -> %s (index %s bytes / %s lines)\n' "$n" "$md" "$snapdir" "$ib" "$il"
+    # The close-out has started: mark it for this session (the auto-park hook
+    # stops re-asking; `continue write` keeps decisions captured from now on).
+    if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] && . "${CONTINUE_LIB:-$here/continue-lib.sh}" 2>/dev/null \
+      && continue_closeout_mark "$proj" "$CLAUDE_CODE_SESSION_ID"; then
+      printf 'close-out started: marked for session %s\n' "$(printf '%s' "$CLAUDE_CODE_SESSION_ID" | cut -c1-8)"
+    fi
+    ;;
+
+  done)
+    # The end mark: the auto-park watcher clears a session only after it, so
+    # it must be the very last thing /closesess does. Same sid resolution as
+    # snapshot (CLAUDE_CODE_SESSION_ID, else the id recorded for our process).
+    sid="${CLAUDE_CODE_SESSION_ID:-}"
+    [ -n "$sid" ] || die "done: no session id (CLAUDE_CODE_SESSION_ID unset and none recorded for this claude process)"
+    case "$sid" in */* | .*) die "done: bad session id $sid" ;; esac
+    . "${CONTINUE_LIB:-$here/continue-lib.sh}" 2>/dev/null || die "continue-lib.sh not found"
+    # Refuse an end mark the watcher would not accept (its gate: start mark <=
+    # CONTINUE.md stamp <= end mark, stamp by this sid): a session that skips
+    # `continue write` ("the file is still accurate") would otherwise sit
+    # WAITING forever with a done mark that never counts.
+    sid8="$(printf '%s' "$sid" | cut -c1-8)"
+    started="$(continue_closeout_started "$proj" "$sid")" ||
+      die "done: no close-out start mark for session $sid8; run the closesess skill (its 'claude-closeout snapshot' step marks the start), then 'claude-closeout continue write', then done"
+    cf="$state_dir/CONTINUE.md"
+    [ -f "$cf" ] || die "done: no CONTINUE.md; run 'claude-closeout continue write' first"
+    [ -z "$(continue_stamp "$cf" by)" ] ||
+      die "done: CONTINUE.md was not written by a close-out (by=$(continue_stamp "$cf" by)); run 'claude-closeout continue write' first"
+    cs="$(continue_stamp "$cf" sid)"
+    [ "$cs" = "$sid" ] ||
+      die "done: CONTINUE.md was written by session $(printf '%s' "$cs" | cut -c1-8), not $sid8; run 'claude-closeout continue write' (even when its content is still accurate)"
+    ce="$(continue_stamp "$cf" epoch)"
+    case "$ce" in '' | *[!0-9]*) die "done: CONTINUE.md stamp has no epoch; run 'claude-closeout continue write' first" ;; esac
+    [ "$ce" -ge "$started" ] ||
+      die "done: CONTINUE.md predates this close-out's start ($ce < $started); run 'claude-closeout continue write' (even when its content is still accurate)"
+    continue_closeout_done_mark "$proj" "$sid" || die "done: cannot write $state_dir/closeout-done/$sid"
+    printf 'close-out done: marked for session %s\n' "$(printf '%s' "$sid" | cut -c1-8)"
     ;;
 
   memdiff)
@@ -254,8 +307,7 @@ case "$cmd" in
   plan-head)
     p="${1:-}"
     if [ -z "$p" ]; then
-      [ -s "$state_dir/active-plan" ] || die "no plan given and no $state_dir/active-plan pointer"
-      p="$(head -n1 "$state_dir/active-plan")"
+      p="$(default_plan)" || die "no plan given and CONTINUE.md names none (no '- Plan:' line in ## Where)"
     fi
     case "$p" in /*) ;; *) [ -r "$p" ] || p="$proj/$p" ;; esac
     exec bash "${PLAN_HEAD:-$here/plan-head.sh}" "$p" "${2:-40000}"
@@ -265,8 +317,7 @@ case "$cmd" in
     p=""; flag=""
     for a in "$@"; do case "$a" in --*) flag="$a" ;; *) p="$a" ;; esac; done
     if [ -z "$p" ]; then
-      [ -s "$state_dir/active-plan" ] || die "no plan given and no $state_dir/active-plan pointer"
-      p="$(head -n1 "$state_dir/active-plan")"
+      p="$(default_plan)" || die "no plan given and CONTINUE.md names none (no '- Plan:' line in ## Where)"
     fi
     case "$p" in /*) ;; *) [ -r "$p" ] || p="$proj/$p" ;; esac
     exec bash "${PLAN_ARCHIVE:-$here/plan-archive.sh}" "$cmd" "$p" ${flag:+"$flag"}
@@ -274,19 +325,80 @@ case "$cmd" in
 
   mark)
     mkdir -p -- "$state_dir" || die "cannot create $state_dir"
-    if [ "${1:-}" = "--from-last" ]; then
-      [ -f "$crumb" ] || die "no breadcrumb at $crumb"
-      tmp="$crumb.$$"
-      jq --arg by "${CLAUDE_CODE_SESSION_ID:-unknown}" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-        '. + {reflected_by: $by, reflected_at: $at}' "$crumb" >"$tmp" && mv -f -- "$tmp" "$crumb" \
-        || { rm -f -- "$tmp"; die "could not stamp $crumb"; }
-      printf 'marked: previous session %s reflected on\n' "$(jq -r .session_id "$crumb")"
-    else
-      sid="${CLAUDE_CODE_SESSION_ID:-}"
-      [ -n "$sid" ] || die "CLAUDE_CODE_SESSION_ID is not set (run this from a Claude Code Bash tool call)"
-      printf '%s\n' "$sid" >"$state_dir/closesess-ran" || die "cannot write marker"
-      printf 'marked: close-out ran in session %s\n' "$sid"
-    fi
+    sid="${CLAUDE_CODE_SESSION_ID:-}"
+    [ -n "$sid" ] || die "CLAUDE_CODE_SESSION_ID is not set (run this from a Claude Code Bash tool call)"
+    # Shim S-MK (plan 074, removed in S9): old /closesess bodies still call
+    # this. Auto-park no longer reads closesess-ran (only the CONTINUE.md stamp
+    # and the close-out marks count as a close-out).
+    printf '%s\n' "$sid" >"$state_dir/closesess-ran" || die "cannot write marker"
+    printf 'deprecated: close-out state is .session-state/CONTINUE.md (claude-closeout continue write); marked session %s for old readers\n' "$sid"
+    ;;
+
+  continue)
+    # shellcheck source=continue-lib.sh
+    . "${CONTINUE_LIB:-$here/continue-lib.sh}" || die "continue-lib.sh not found"
+    sub="${1:-}"; [ $# -gt 0 ] && shift
+    case "$sub" in
+      write)
+        # A subagent is refused by the decision-hook guard (PreToolUse Bash,
+        # hook JSON agent_id). No env var can tell: CLAUDE_CODE_CHILD_SESSION
+        # is set in the main session's Bash env too (CC 2.1.332).
+        [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] || die "CLAUDE_CODE_SESSION_ID is not set (run this from a Claude Code Bash tool call)"
+        [ "${1:-}" = --force ] && { export CONTINUE_FORCE=1; shift; }
+        src="${1:-$state_dir/CONTINUE.draft.md}"
+        if [ "$src" = - ]; then
+          tmpb="$(mktemp)"; cat >"$tmpb"
+          continue_write "$proj" "$tmpb" "$(find_transcript)"; rc=$?
+          rm -f -- "$tmpb"; exit "$rc"
+        fi
+        [ -f "$src" ] || die "continue write: no body file $src (Write it first, or pipe the body to 'continue write -')"
+        continue_write "$proj" "$src" "$(find_transcript)" || exit 1
+        [ "$(basename -- "$src")" = CONTINUE.draft.md ] && rm -f -- "$src"
+        exit 0
+        ;;
+      show)
+        isrc=show
+        [ "${1:-}" = --inject ] && isrc="${2:-show}"
+        continue_render "$proj" "$isrc" || { printf 'No CONTINUE.md in this worktree yet (%s).\n' "$state_dir/CONTINUE.md"; exit 1; }
+        ;;
+      check)
+        csid=""; since=0
+        while [ $# -gt 0 ]; do
+          case "$1" in
+            --sid) csid="${2:-}"; shift ;;
+            --since) since="${2:-0}"; shift ;;
+            *) usage ;;
+          esac
+          shift
+        done
+        [ -n "$csid" ] || die "continue check: --sid SID is required"
+        continue_written_by "$state_dir/CONTINUE.md" "$csid" "$since"
+        ;;
+      decision)
+        q=""; a=""; n=""
+        while [ $# -gt 0 ]; do
+          case "$1" in
+            --question) q="${2:-}"; shift ;;
+            --answer) a="${2:-}"; shift ;;
+            --notes) n="${2:-}"; shift ;;
+            *) usage ;;
+          esac
+          shift
+        done
+        [ -n "$q" ] && [ -n "$a" ] || die "continue decision: --question and --answer are required"
+        id="manual-$(date +%s)-$$"
+        continue_add_decision "$proj" "$id" manual "$(continue_decision_entry "$id" "$q" "$a" "$n")" \
+          || die "continue decision: could not write $state_dir/CONTINUE.md"
+        printf 'decision recorded in %s\n' "$state_dir/CONTINUE.md"
+        ;;
+      plan) continue_plan_path "$proj" ;;
+      import-handoff) continue_import_handoff "$proj" ;;
+      legacy)
+        if [ $# -eq 0 ]; then continue_legacy "$proj"; exit $?; fi
+        rc=0; for wt in "$@"; do continue_legacy "$wt" || rc=1; done; exit "$rc"
+        ;;
+      *) usage ;;
+    esac
     ;;
 
   -h|--help|help) usage ;;

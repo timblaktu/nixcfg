@@ -17,7 +17,7 @@
 # What counts as a doc: an absolute path (or a file:// URI of the three forms
 # used here: file://wsl.localhost/<distro>/..., file://///wsl.localhost/...,
 # file:///C:/...) ending in .md .html .htm .svg .png .jpg .jpeg .gif .pdf,
-# that exists as a regular file and is not under /nix/store. "Sent" means a
+# that exists as a regular file and is not under /nix/store or a .session-state/ dir. "Sent" means a
 # SendUserFile tool_use anywhere in the session transcript listed that path.
 #
 # Silent when nothing is missing. Skipped under the unattended burndown driver
@@ -39,7 +39,9 @@ scan_docs() {
         -e 's#^file:/+#/#' \
         -e 's#%20# #g' \
     | while IFS= read -r p; do
-        case "$p" in /nix/store/*) continue ;; esac
+        # .session-state/ (CONTINUE.md, inbox notes) is session plumbing the
+        # owner does not read; sending it only opens a browser tab.
+        case "$p" in /nix/store/* | */.session-state/*) continue ;; esac
         [ -f "$p" ] && printf '%s\n' "$p"
       done \
     | sort -u

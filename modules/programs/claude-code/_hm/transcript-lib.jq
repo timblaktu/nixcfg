@@ -1,8 +1,6 @@
 # transcript-lib.jq - shared definitions for reading Claude Code transcript
 # JSONL records. ONE source for "what is a human-typed message" and "what looks
-# like a correction", used by session-end-hook.sh (breadcrumb candidates) and
-# closeout.sh (/closesess digest + corrections), so the count the breadcrumb
-# reports and the list /closesess reflects on come from the same rule.
+# like a correction", used by closeout.sh (/closesess digest + corrections).
 #
 # Usage: prepend this file's text to a jq program (it only defines functions):
 #   jq "$(cat transcript-lib.jq)"' <main filter>'

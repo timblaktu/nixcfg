@@ -6,7 +6,7 @@ the objective or has drifted into the weeds. This is a cold-start re-orientation
 many concurrent sessions and has lost context on this one.
 
 This command is READ-ONLY: do NOT edit code, do NOT edit the plan, do NOT change any `TASK:` status,
-do NOT commit, do NOT write a HANDOFF. Orient only.
+do NOT commit, do NOT write `.session-state/CONTINUE.md`. Orient only.
 
 Optional argument (a specific plan file to orient against instead of auto-resolving): $ARGUMENTS
 
@@ -20,17 +20,14 @@ reading the latest task and skipping these:
    `main` + hundreds/thousands of commits carrying several merged dev workstreams; the merge commits and
    the branch's distance from `main` ARE the big picture. Never state the objective without walking this.
 2. **The plan/session-history trail.** The numbered `user-plans/NNN-*.md` plans plus the
-   `.session-state/` handoffs are a PARALLEL trail that shadows the git history. It is gitignored, so it
+   `.session-state/CONTINUE.md` continuation note are a PARALLEL trail that shadows the git history. It is gitignored, so it
    takes deliberate collection - but it records the WHY (pivots, owner decisions, deferrals) that git alone
    does not. Read the plan sequence, not just the active plan.
 
 ## Plan selection (identical precedence to /next-task)
 
-FIRST, the explicit per-worktree pointer (highest precedence):
-- If `$CLAUDE_PROJECT_DIR/.session-state/active-plan` exists and is non-empty, read its first line as the
-  active plan file path. Resolve it the way the SessionStart resume hook does: if the path is absolute
-  (starts with `/`) use it as-is; otherwise resolve it relative to the worktree root `$CLAUDE_PROJECT_DIR`.
-  If the resolved file exists, use that plan and SKIP the auto-detection below.
+FIRST, the plan named by the per-worktree continuation note (highest precedence):
+- Run `claude-closeout continue plan`. It prints the plan named by the `- Plan:` line in the `## Where` section of `$CLAUDE_PROJECT_DIR/.session-state/CONTINUE.md` (absolute, existing; during the crossover it also accepts a legacy `.session-state/active-plan` pointer). If it prints a plan, use it and SKIP the auto-detection below.
 
 OTHERWISE, fall back to CLAUDE.md auto-detection:
 1. Check the project's CLAUDE.md for active plans with plan file paths.
@@ -60,8 +57,7 @@ Collect BOTH trails plus current state. Budget your effort here - this is where 
     one and a couple of its predecessors.
   - the active plan's "Progress Tracking" table: every `TASK:` row + status (PENDING/IN_PROGRESS/COMPLETE/
     DEFERRED/BLOCKED) + dates, and each task's Definition-of-Done.
-  - `$CLAUDE_PROJECT_DIR/.session-state/HANDOFF.md` if present - the distilled last-session nuance (what was
-    just done, commits, what was NOT done, the next concrete step, pending blockers, dead-ends).
+  - `claude-closeout continue show` (prints `$CLAUDE_PROJECT_DIR/.session-state/CONTINUE.md` if present) - the distilled last-session nuance: Now, Next, Where, Decisions + why, Open threads, Proven vs claimed. If it disagrees with the plan on task status, the plan wins.
 - Cross-check the objective against the repo CLAUDE.md "Architecture" section and any `docs/` that describe
   the branch/integration strategy.
 
@@ -97,7 +93,7 @@ deferred/blocked set honestly: which tasks are BLOCKED-BY-DEP, ENVIRONMENT-not-c
 decision, and on what. Name real blockers; do not pad.
 
 **(d) ON-TRACK / IN-THE-WEEDS SELF-AUDIT** - the point of this command. Explicitly ARGUE whether the most
-recent activity (last few commits + HANDOFF "what was just done" + current dirty state) still advances the
+recent activity (last few commits + CONTINUE.md "Now" + current dirty state) still advances the
 OBJECTIVE in (a), or has drifted. Be adversarial with yourself:
   - Does recent work map to a frontier task in the plan, or is it off-plan churn?
   - Are we polishing/yak-shaving something the objective doesn't need yet (gold-plating)?
@@ -108,4 +104,4 @@ get back on the objective). If genuinely on track, say so plainly - do not manuf
 
 Keep it tight and scannable - plain language, no fluff, no walls of text; call out the important things.
 Respect `$CLAUDE_TERMINAL_WIDTH` for any table. End by naming the resolved plan file and the resume command
-(`/next-task`) so the user can act immediately. Do not write a HANDOFF or touch any file.
+(`/next-task`) so the user can act immediately. Do not write CONTINUE.md or touch any file.

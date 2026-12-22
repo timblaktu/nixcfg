@@ -188,8 +188,8 @@ in
         # running, done - the lib's stateNames). `error` (colour196, added T4) marks
         # a command that finished non-zero; no producer sets it yet (a T5 sources
         # concern) so its arm is present but zero-cost until then.
-        # `parked` (blue, colour33) = a Claude Code session closed out and waits for
-        # /clear + /next-task (claude-code autoPark); it stays until acted on.
+        # `parked` (blue, colour33) = a Claude Code session closed out (claude-code
+        # autoPark); it stays until the /clear that follows resets the pane.
         cmdStateStyles = {
           italic = { running = "fg=colour214 bold italics"; done = "italics"; error = "fg=colour196 bold italics"; attention = "fg=colour201 bold italics blink"; parked = "fg=colour33 bold italics"; };
           color = { running = "fg=colour214 bold"; done = "fg=colour46 bold"; error = "fg=colour196 bold"; attention = "fg=colour201 bold blink"; parked = "fg=colour33 bold"; };
@@ -308,6 +308,20 @@ in
         };
 
         config = lib.mkMerge [
+          # status-right must be set BEFORE the plugins load. tmux-continuum's
+          # continuum.tmux prepends its autosave hook (#(.../continuum_save.sh))
+          # to whatever status-right holds when it runs; home-manager emits
+          # plugins before extraConfig, so a status-right set in extraConfig
+          # wiped the hook on every re-source (autoReload on a new shell,
+          # prefix-r) and autosave silently stopped. Order 900 lands after
+          # home-manager's base settings (mkBefore = 500) and before its
+          # plugins block (default 1000).
+          (lib.mkIf config.programs.tmux.enable {
+            xdg.configFile."tmux/tmux.conf".text = lib.mkOrder 900 ''
+              set -g status-right "${statusRight}"
+            '';
+          })
+
           # Core tmux configuration
           {
             programs.tmux = {
@@ -510,7 +524,8 @@ in
                 set -g status-left "${statusLeft}"
                 set -g status-right-style "${activeScheme.status_right_style}"
                 set -g status-right-length 80
-                set -g status-right "${statusRight}"
+                # status-right itself is set BEFORE the plugins (see the
+                # lib.mkOrder 900 block below programs.tmux), not here.
 
                 # ---- WINDOW CONFIG
                 setw -g window-status-style "''$style_normal"
@@ -801,9 +816,15 @@ in
               # uses before typing). It gives up after ~180 s. Outcomes are
               # logged to ${XDG_RUNTIME_DIR:-/tmp}/claude-tmux-restore.log.
               # Without $TMUX_PANE we fall back to `claude<acct> --next-task`.
+              #
+              # Before any of that, the shim waits until an HTTPS probe of
+              # api.anthropic.com gets a reply (override with
+              # CLAUDE_RESTORE_PROBE_URL), so Claude's one-shot Remote Control
+              # reattach does not run on a network that is not up yet (e.g. the
+              # VPN still signing in after a host restart).
               (pkgs.writeShellApplication {
                 name = "claude-tmux-restore";
-                runtimeInputs = with pkgs; [ coreutils gnugrep gnused tmux util-linux ];
+                runtimeInputs = with pkgs; [ coreutils curl gnugrep gnused tmux util-linux ];
                 text = /* bash */ ''
                   log="''${XDG_RUNTIME_DIR:-/tmp}/claude-tmux-restore.log"
                   say() { printf '%s %s %s\n' "$(date '+%F %T')" "''${pane:-?}" "$*" >>"$log" 2>/dev/null || true; }
@@ -861,8 +882,31 @@ in
                     *" /next-task "*|*" next-task "*) mode="--next-task" ;;
                   esac
 
-                  if [[ "$mode" == "--next-task" && -n "''${TMUX_PANE:-}" ]]; then
-                    pane="$TMUX_PANE"
+                  # Wait for the network before starting Claude. After a host
+                  # restart the corporate VPN can come up many minutes after
+                  # the panes are restored; Claude Code tries to reattach its
+                  # Remote Control session only once at startup and never
+                  # retries, so a pane started on a dead network loses its
+                  # link (and a manual /remote-control then mints a duplicate).
+                  # Any HTTP reply counts as reachable; a hung or refused
+                  # connection does not. No cap: the pane shows why it waits,
+                  # and Ctrl-C drops to a shell instead.
+                  pane="''${TMUX_PANE:-}"
+                  probe_url="''${CLAUDE_RESTORE_PROBE_URL:-https://api.anthropic.com/}"
+                  if ! curl -sS -o /dev/null --max-time 5 "$probe_url" 2>/dev/null; then
+                    say "WAIT no reply from $probe_url"
+                    trap 'say "SKIP wait interrupted; starting a shell"; printf "\n"; exec "''${SHELL:-bash}"' INT
+                    printf 'claude-tmux-restore: waiting for network (connect the VPN)... no reply from %s\n' "$probe_url"
+                    printf 'Claude (%s %s) starts once it answers. Ctrl-C for a shell.\n' "$wrapper" "$mode"
+                    wait_start=$SECONDS
+                    until curl -sS -o /dev/null --max-time 5 "$probe_url" 2>/dev/null; do
+                      sleep 5
+                    done
+                    trap - INT
+                    say "NET reachable after ~$((SECONDS - wait_start)) s"
+                  fi
+
+                  if [[ "$mode" == "--next-task" && -n "$pane" ]]; then
                     if setsid -f "$0" --type-next-task "$TMUX_PANE" </dev/null >>"$log" 2>&1; then
                       exec "$wrapper"
                     fi

@@ -17,7 +17,7 @@
 #                                              session started in CWD (default $PWD):
 #                                              every always-loaded (Tier 1) file with
 #                                              bytes, ~tokens and its group budget, plus
-#                                              the on-demand HANDOFF.md and plan head
+#                                              the continuation note (CONTINUE.md) and plan head
 #   memcheck.sh --tier1-group FILE             print the Tier 1 group FILE belongs to
 #                                              (global|project|rules|memory) or nothing
 #                                              (path + frontmatter test only)
@@ -29,8 +29,10 @@
 #            frontmatter key (user + project rules)
 #   memory   the repo's memory MEMORY.md                     MEMCHECK_BUDGET_MEMORY_KB  (10)
 #   total    sum of the four groups                          MEMCHECK_BUDGET_TOTAL_KB   (34)
-# On demand (reported, not part of the total): handoff = .session-state/HANDOFF.md
-# (MEMCHECK_BUDGET_HANDOFF_KB, 8), plan = the .session-state/active-plan file (no budget).
+# Continuation (reported, not part of the total): handoff = .session-state/CONTINUE.md
+# (plus a legacy HANDOFF.md during the plan 074 crossover) (MEMCHECK_BUDGET_HANDOFF_KB, 8),
+# plan = the plan named by CONTINUE.md "- Plan:" (else the legacy .session-state/active-plan
+# pointer) (no budget).
 # ~tokens = bytes / 2.35 (measured with /context on CLAUDE.md-style markdown).
 # Options:
 #   --max-bytes N   index byte budget        (env MEMCHECK_MAX_BYTES, default 20480)
@@ -153,12 +155,27 @@ startup_report() {
   fi
   store="${MEMCHECK_STORE:-$cfg/projects/$key/memory}"
   [ -f "$store/MEMORY.md" ] && add memory "$store/MEMORY.md"
+  [ -f "$top/.session-state/CONTINUE.md" ] && add handoff "$top/.session-state/CONTINUE.md"
   [ -f "$top/.session-state/HANDOFF.md" ] && add handoff "$top/.session-state/HANDOFF.md"
-  if [ -s "$top/.session-state/active-plan" ]; then
+  # Plan: the "- Plan:" line of CONTINUE.md's "## Where" section (same parse as
+  # continue-lib.sh continue_plan_path), else the legacy active-plan pointer.
+  f=""
+  if [ -f "$top/.session-state/CONTINUE.md" ]; then
+    f="$(awk '
+      /^```/ { fence = !fence }
+      !fence && /^## / { on = ($0 ~ /^## Where[[:space:]]*$/); next }
+      on && /^[[:space:]]*-[[:space:]]+Plan:/ {
+        s = $0; sub(/^[[:space:]]*-[[:space:]]+Plan:[[:space:]]*/, "", s)
+        gsub(/`/, "", s); sub(/[[:space:]]+\(.*$/, "", s); sub(/[[:space:]]+$/, "", s)
+        print s; exit
+      }' "$top/.session-state/CONTINUE.md")"
+    [ -n "$f" ] && [ -f "$f" ] || f=""
+  fi
+  if [ -z "$f" ] && [ -s "$top/.session-state/active-plan" ]; then
     f="$(head -n 1 "$top/.session-state/active-plan")"
     case "$f" in /*) ;; *) f="$top/$f" ;; esac
-    [ -f "$f" ] && add plan "$f"
   fi
+  [ -n "$f" ] && [ -f "$f" ] && add plan "$f"
   printf '%s' "$rows" | jq -R -s \
     --arg cwd "$cwd" \
     --argjson g "${MEMCHECK_BUDGET_GLOBAL_KB:-14}" --argjson p "${MEMCHECK_BUDGET_PROJECT_KB:-10}" \
@@ -196,7 +213,7 @@ if [ "$startup" -eq 1 ]; then
     "  TOTAL     \(.total.bytes | kb) (~\(.total.tokens) tok) / \(.total.budget | kb) budget"
       + (if .total.over then "  OVER" else "" end),
     "",
-    "Read on demand:",
+    "Continuation (CONTINUE.md, injected at start) and plan:",
     row("handoff"; .groups.handoff), row("plan"; .groups.plan),
     "",
     "Files:",

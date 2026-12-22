@@ -115,9 +115,14 @@ let
   resumeHookScript = pkgs.writeShellScript "claude-resume-hook"
     (''
       export PATH=${makeBinPath [ pkgs.bash pkgs.jq pkgs.fd pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.git pkgs.findutils ]}:$PATH
-      export CONTINUITY_CHECK=${continuityCheckScript}
       export INBOX_LIB=${./inbox-lib.sh}
+      export CONTINUE_LIB=${./continue-lib.sh}
     '' + builtins.readFile ./resume-hook.sh);
+  # Stable path, same reason as autoparkHookRelPath below: a session started
+  # before a switch keeps running whatever path its settings.json named, so a
+  # store path would inject the OLD resume context until the process restarts.
+  resumeHookRelPath = ".local/share/claude-code/hooks/claude-resume-hook";
+  resumeHookPath = "${config.home.homeDirectory}/${resumeHookRelPath}";
 
   # Plan 072 T7 - mid-session inbox notice (Stop + UserPromptSubmit). Shares
   # inbox-lib.sh with resume-hook part I, so the scan exists once.
@@ -156,6 +161,7 @@ let
   continuityCheckScript = pkgs.writeShellScript "claude-continuity-check"
     (''
       export PATH=${makeBinPath [ pkgs.git pkgs.coreutils pkgs.gawk pkgs.gnused ]}:$PATH
+      export CONTINUE_LIB=${./continue-lib.sh}
     '' + planShapeEnv + builtins.readFile ./continuity-check.sh);
   # Plan 072 T14 step 4 - lean plan shape. plan-archive.sh moves history out
   # of a plan (`claude-closeout archive`) and reports shape violations
@@ -172,30 +178,20 @@ let
       export PATH=${makeBinPath [ pkgs.coreutils ]}:$PATH
       export SESSION_RUBRIC=${./session-rubric.md}
     '' + builtins.readFile ./pre-compact-hook.sh);
-  postCompactHookScript = pkgs.writeShellScript "claude-post-compact-hook"
-    (''
-      export PATH=${makeBinPath [ pkgs.jq pkgs.coreutils pkgs.git ]}:$PATH
-    '' + builtins.readFile ./post-compact-hook.sh);
-  # transcript-lib.jq is the ONE definition of "human-typed message" and
-  # "looks like a correction", shared by the breadcrumb and /closesess.
-  sessionEndHookScript = pkgs.writeShellScript "claude-session-end-hook"
-    (''
-      export PATH=${makeBinPath [ pkgs.jq pkgs.coreutils pkgs.git ]}:$PATH
-      export TRANSCRIPT_LIB=${./transcript-lib.jq}
-    '' + builtins.readFile ./session-end-hook.sh);
   milestoneNudgeHookScript = pkgs.writeShellScript "claude-milestone-nudge-hook"
     (''
       export PATH=${makeBinPath [ pkgs.jq pkgs.coreutils pkgs.gnugrep ]}:$PATH
     '' + builtins.readFile ./milestone-nudge-hook.sh);
 
   # Plan 072 T5 - /closesess helpers (design 3c). closeout.sh computes the
-  # facts the command judges from (continuity check, rubric, breadcrumb,
+  # facts the command judges from (continuity check, rubric,
   # transcript digest, memory snapshot/diff, ran-marker); it never edits
-  # memory, plans or HANDOFF.md.
+  # memory, plans or CONTINUE.md (`continue write` is the one CONTINUE.md writer).
   closeoutScript = pkgs.writeShellScript "claude-closeout"
     (''
-      export PATH=${makeBinPath [ pkgs.bash pkgs.jq pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.diffutils pkgs.gnused pkgs.git ]}:$PATH
+      export PATH=${makeBinPath [ pkgs.bash pkgs.jq pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.diffutils pkgs.gnused pkgs.git pkgs.util-linux ]}:$PATH
       export CONTINUITY_CHECK=${continuityCheckScript}
+      export CONTINUE_LIB=${./continue-lib.sh}
       export SESSION_RUBRIC=${./session-rubric.md}
       export TRANSCRIPT_LIB=${./transcript-lib.jq}
       export PLAN_HEAD=${./plan-head.sh}
@@ -265,19 +261,19 @@ let
   tier1BudgetWarnScript = pkgs.writeShellScript "claude-tier1-budget-warn"
     (memoryCurationEnv + builtins.readFile ./tier1-budget-warn.sh);
 
-  # Auto-park (cfg.autoPark): Stop asks a large session to close out and park
-  # (once); SessionStart clears the parked state. The marker goes through the one
-  # shared tmux-cmd-state writer, only when the tmux status integration is on.
+  # Auto-park (cfg.autoPark), per-session hooks: Stop/tool hooks ask a large
+  # session to close out, Stop keeps a session under the margin working, and
+  # every hook records the facts the watcher (below) decides on. The marker goes
+  # through the one shared tmux-cmd-state writer, only when tmuxStatus is on.
   autoparkHookScript = pkgs.writeShellScript "claude-autopark-hook"
     (''
-      export PATH=${makeBinPath [ pkgs.jq pkgs.coreutils pkgs.util-linux pkgs.gnused pkgs.gnugrep ]}:$PATH
+      export PATH=${makeBinPath [ pkgs.jq pkgs.coreutils pkgs.util-linux pkgs.gnused pkgs.gnugrep pkgs.gawk ]}:$PATH
+      export CONTINUE_LIB=${./continue-lib.sh}
       export AUTOPARK_THRESHOLD=${toString cfg.autoPark.thresholdTokens}
       export AUTOPARK_REASK_STEP=${toString cfg.autoPark.reaskStepTokens}
       export AUTOPARK_STOP_MARGIN=${toString cfg.autoPark.stopMarginTokens}
-      export AUTOPARK_AUTOCLEAR=${if cfg.autoPark.autoClear.enable then "1" else "0"}
-      export AUTOPARK_AUTOCLEAR_SECS=${toString cfg.autoPark.autoClear.delaySeconds}
-      export AUTOPARK_AUTOCLEAR_RESUME=${if cfg.autoPark.autoClear.resume then "1" else "0"}
-      export AUTOPARK_AUTOCLEAR_SKIP_INVIEW=${if cfg.autoPark.autoClear.skipInView then "1" else "0"}
+      export AUTOPARK_AUTOCONTINUE=${if cfg.autoPark.autoContinue then "1" else "0"}
+      export AUTOPARK_WATCHER=${if cfg.autoPark.autoClear.enable && pkgs.stdenv.hostPlatform.isLinux then "1" else "0"}
       export AUTOPARK_TMUX_STATE=${lib.optionalString cfg.tmuxStatus.enable "${tmuxCmdState.mkHelper { }}/bin/tmux-cmd-state"}
     '' + builtins.readFile ./autopark-hook.sh);
   # settings.json invokes the hook through this STABLE path, never the store
@@ -288,6 +284,38 @@ let
   # account), so one path serves every account.
   autoparkHookRelPath = ".local/share/claude-code/hooks/claude-autopark-hook";
   autoparkHookPath = "${config.home.homeDirectory}/${autoparkHookRelPath}";
+
+  # Auto-park watcher (cfg.autoPark.autoClear): one systemd user service that
+  # every 20 s derives each tmux pane's state from the hooks' fact files
+  # (autopark-decide.jq, a pure function) and takes at most one step: socket
+  # ask, guarded /clear, resume ask. Also the `claude-autopark status` CLI.
+  # tmux is NOT pinned here: it is resolved from the user's PATH at run time,
+  # so the watcher talks to the running server with a matching client (same
+  # rule as the tmux-cmd-state writer).
+  autoparkWatcherScript = pkgs.writeShellScript "claude-autopark-watcher"
+    (''
+      export PATH=${makeBinPath [ pkgs.jq pkgs.coreutils pkgs.util-linux pkgs.gnused pkgs.gnugrep pkgs.gawk pkgs.socat ]}:$PATH
+      export CONTINUE_LIB=${./continue-lib.sh}
+      export AUTOPARK_DECIDE=${./autopark-decide.jq}
+      export AUTOPARK_THRESHOLD=${toString cfg.autoPark.thresholdTokens}
+      export AUTOPARK_STOP_MARGIN=${toString cfg.autoPark.stopMarginTokens}
+      export AUTOPARK_INTERVAL=''${AUTOPARK_INTERVAL:-${toString cfg.autoPark.autoClear.intervalSeconds}}
+      export AUTOPARK_TMUX_STATE=${lib.optionalString cfg.tmuxStatus.enable "${tmuxCmdState.mkHelper { }}/bin/tmux-cmd-state"}
+    '' + builtins.readFile ./autopark-watcher.sh);
+  autoparkCli = pkgs.writeShellScriptBin "claude-autopark" ''exec ${autoparkWatcherScript} "$@"'';
+  autoparkWatcherOn = cfg.autoPark.enable && cfg.autoPark.autoClear.enable && pkgs.stdenv.hostPlatform.isLinux;
+
+  # Decision capture (cfg.hooks.decisionCapture): the owner's AskUserQuestion
+  # answers go into CONTINUE.md "## Decisions + why" as they are made
+  # (PostToolUse), with a Stop-time transcript sweep for any the PostToolUse
+  # missed. Stable path for the same reason as autopark.
+  decisionHookScript = pkgs.writeShellScript "claude-decision-hook"
+    (''
+      export PATH=${makeBinPath [ pkgs.bash pkgs.jq pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.gnused pkgs.git pkgs.util-linux ]}:$PATH
+      export CONTINUE_LIB=${./continue-lib.sh}
+    '' + builtins.readFile ./decision-hook.sh);
+  decisionHookRelPath = ".local/share/claude-code/hooks/claude-decision-hook";
+  decisionHookPath = "${config.home.homeDirectory}/${decisionHookRelPath}";
 
   # Plan 046 T11 — RTK-Tokensave PreToolUse Bash hook (graceful pass-through).
   # RTK (`rtk hook claude`) reads the Bash tool-call JSON on stdin and emits a
@@ -517,7 +545,7 @@ in
         description = ''
           Plan 057 T5 — block a `git add` that explicitly targets the
           per-worktree runtime dir `.session-state/` (or a path under it). Those
-          files (`active-plan`, `HANDOFF.md`) are per-worktree session state that
+          files (`CONTINUE.md`, close-out marks) are per-worktree session state that
           must NEVER be committed; they are already gitignored machine-wide
           (`**/.session-state/`), so this is a SUSPENDER over that belt for the
           case a repo re-tracks plans (opting `user-plans/` back in) and a stray
@@ -957,16 +985,32 @@ in
         type = types.bool;
         default = true;
         description = ''
-          Enable the SessionStart plan-rehydration hook (plan 044, plan 072).
-          On startup/resume/clear/compact it surfaces the active plan's
-          current task (.session-state/active-plan) AND
-          .session-state/HANDOFF.md together, plus a one-line verdict when the
-          previous session ended without /closesess (from the SessionEnd
-          breadcrumb) and any continuity-check warnings; only when neither
-          plan task nor handoff exists does it fall back to the latest prior
-          per-cwd transcript's last assistant message. The PUSH half of a
-          dual-channel resume design; the next-task skill and the readable
-          handoff files are the PULL backstop.
+          Enable the SessionStart continuation hook (plans 044, 072, 074).
+          On startup/resume/clear/compact it injects .session-state/CONTINUE.md
+          with a computed header (age, commits since, branch change, stale
+          flag), after any unread inbox notice. During the plan 074 crossover
+          it also shows HANDOFF.md "## Next" when that file is newer than the
+          CONTINUE.md close-out stamp. The PUSH half of a dual-channel design;
+          /next-task reading CONTINUE.md is the PULL backstop.
+        '';
+      };
+    };
+
+    decisionCapture = {
+      enable = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Capture the owner's AskUserQuestion answers (question, answer, notes)
+          into the "## Decisions + why" section of
+          .session-state/CONTINUE.md as they are made: a PostToolUse hook on
+          AskUserQuestion plus a Stop-time sweep of the transcript tail for
+          answers the PostToolUse missed. Idempotent per tool_use_id; never
+          blocks; a file it creates carries a by=hook stamp, which never
+          counts as a close-out. Also keeps the owner's last 5 typed prompts
+          (UserPromptSubmit; slash commands and long pastes skipped, each cut
+          to ~300 chars, timestamped) in the hook-owned "## Owner said
+          (latest)" section, which `continue write` always preserves.
         '';
       };
     };
@@ -990,31 +1034,14 @@ in
           Code appends to the compaction instructions (manual and auto).
         '';
       };
-      postCompactSave = mkOption {
-        type = types.bool;
-        default = true;
-        description = ''
-          PostCompact hook that saves the compaction summary to
-          <project>/.session-state/compact-<UTC stamp>.md.
-        '';
-      };
-      sessionEndBreadcrumb = mkOption {
-        type = types.bool;
-        default = true;
-        description = ''
-          SessionEnd hook (fires on /clear and exit) that writes
-          <project>/.session-state/last-session.json: transcript path, end
-          reason, whether /closesess ran, last assistant message, and up to 5
-          correction candidates. The resume hook reads it on the next start.
-        '';
-      };
       milestoneNudge = mkOption {
         type = types.bool;
         default = true;
         description = ''
           PostToolUse hook that, when an edit to a user-plans/*.md file marks a
           progress-table row or task heading TASK:COMPLETE, asks the model to
-          refresh HANDOFF.md and note lessons (/closesess).
+          update .session-state/CONTINUE.md (Now/Next) and note lessons
+          (/closesess).
         '';
       };
     };
@@ -1393,21 +1420,32 @@ in
       type = types.bool;
       default = true;
       description = ''
-        Park a session when its context grows past `thresholdTokens`: at the end
-        of the first turn over the threshold, a Stop hook asks Claude (once) to
-        finish or checkpoint the current step, run /closesess and end its reply
-        with "PARKED - owner: /clear then /next-task". When that reply arrives,
-        the session writes `.session-state/parked` (JSON: worktree, session_id,
-        context_tokens, threshold, parked_at; fields are only ever added) and its
-        tmux pane shows the blue `parked` marker. Then /clear +
-        /next-task resume it from its handoff. Between the /clear and the
-        owner's next prompt the session stays visibly waiting:
-        `.session-state/resume-pending` (the parked JSON + cleared_at) exists,
-        the blue marker is re-set, and the powerline status line shows
-        "PARKED - type /next-task". Nothing is compacted and the
-        process never exits. Every turn re-sends the whole context, so frequent
-        parking is the intended behaviour: lower the threshold freely, and do not
-        add logic that delays parking.
+        Close out a session when its context grows past `thresholdTokens` (or
+        ends a turn within `stopMarginTokens` of it): the Stop hook, the
+        in-turn tool hooks, or for an idle session the watcher (`autoClear`),
+        ask Claude to finish or checkpoint the current step and run /closesess,
+        which writes .session-state/CONTINUE.md and the close-out end mark. A
+        turn that ends closed out shows the blue `parked` tmux marker. The
+        watcher then types /clear and asks the cleared session to run the
+        next-task skill, which resumes from CONTINUE.md. Nothing is compacted
+        and the process never exits. Every turn re-sends the whole context, so
+        frequent parking is the intended behaviour: lower the threshold freely,
+        and do not add logic that delays parking.
+        See docs/claude-code-autopark.md.
+      '';
+    };
+    autoContinue = mkOption {
+      type = types.bool;
+      default = true;
+      description = ''
+        When a main-thread turn ends UNDER the stop margin, the Stop hook tells
+        the session to keep working (next step or frontier task) instead of
+        stopping, so it waits for the owner only when it needs guidance: it
+        then asks with AskUserQuestion or ends on a gate sentinel line
+        (ALL_TASKS_DONE, AWAITING_OWNER, USER_INPUT_REQUIRED, BLOCKING_FAILURE).
+        Brakes: a declined/unanswered AskUserQuestion, a completed close-out,
+        no tool call since the previous auto-continue, or 20 auto-continues
+        since the owner's last prompt.
       '';
     };
     thresholdTokens = mkOption {
@@ -1449,39 +1487,26 @@ in
         type = types.bool;
         default = true;
         description = ''
-          Clear a session as soon as it has parked, so the owner finds a blank
-          session and only types /next-task. No hook, API or model tool can run
-          /clear (it is a keystroke command), so the session's own Stop hook starts
-          a detached job that types it into the session's own tmux pane. After
-          `delaySeconds` the job checks that the session is still parked, the
-          transcript has not changed, the input box is empty and no dialog is
-          showing (retrying for up to 20 s while the parking turn finishes); only
-          then it types /clear. Any failed check leaves the PARKED marker for the
-          owner. It never exits or relaunches a session; see `resume` for /next-task.
-          Log: $XDG_RUNTIME_DIR/claude-autopark/autoclear.log.
+          Run the auto-park watcher (Linux only), the systemd user service
+          `claude-autopark`: every `intervalSeconds` it derives each tmux
+          pane's state from the hooks' fact files and takes at most one step:
+          a close-out ask over the session socket, `/clear` (only after a
+          complete /closesess whose turn has ended, with no background task, no
+          dialog and an input box empty for 30 s), then a socket ask to run the
+          next-task skill (never once the owner has typed into the cleared
+          session). No hook, API or model tool can run /clear (it is a
+          keystroke command), so `/clear` is the only key the watcher types.
+          A pane that does not move for 30 min is marked STUCK (red tmux
+          marker). `claude-autopark status` shows every pane's state and why it
+          waits. Log: $XDG_RUNTIME_DIR/claude-autopark/autoclear.log.
+          Off: the owner types /clear and /next-task after a close-out.
+          See docs/claude-code-autopark.md.
         '';
       };
-      delaySeconds = mkOption {
-        type = types.ints.unsigned;
-        default = 0;
-        description = "Extra seconds to wait after parking before /clear (0 = as soon as the session is idle).";
-      };
-      resume = mkOption {
-        type = types.bool;
-        default = true;
-        description = ''
-          Also type /next-task after /clear, so a parked session picks up its plan's
-          next task by itself. Only when the worktree's .session-state/active-plan
-          names an existing plan and .session-state/closesess-ran holds the parked
-          session's id (it wrote its handoff); otherwise it stops at /clear and logs
-          why. Typed once the cleared session's input box is idle (startup hooks
-          done). Off: the owner types /next-task.
-        '';
-      };
-      skipInView = mkOption {
-        type = types.bool;
-        default = false;
-        description = "Do not clear a pane the owner is looking at (active pane, active window, attached session).";
+      intervalSeconds = mkOption {
+        type = types.ints.positive;
+        default = 20;
+        description = "Seconds between two passes of the auto-park watcher over all panes.";
       };
     };
   };
@@ -1548,10 +1573,38 @@ in
   # `types.attrs` merge would not have filtered).
   # Plan 072 T5: claude-closeout / claude-continuity-check / claude-memcheck on
   # PATH (the /closesess command depends on them; module-global like the hooks).
-  config.home.packages = lib.mkIf cfg.enable sessionToolPackages;
-  config.home.file = lib.mkIf (cfg.enable && cfg.autoPark.enable) {
-    ${autoparkHookRelPath}.source = autoparkHookScript;
+  config.home.packages = lib.mkIf cfg.enable (sessionToolPackages ++ lib.optional cfg.autoPark.enable autoparkCli);
+  # The auto-park watcher service (see autoparkWatcherScript). One instance:
+  # the unit, plus a flock on its state directory.
+  config.systemd.user.services.claude-autopark = lib.mkIf (cfg.enable && autoparkWatcherOn) {
+    Unit.Description = "Claude Code auto-park watcher (close-out ask, guarded /clear, resume)";
+    Service = {
+      ExecStart = "${autoparkWatcherScript} run";
+      Restart = "always";
+      RestartSec = 20;
+      # tmux from the user's profile (see autoparkWatcherScript). A service
+      # does not get the login session's TMUX_TMPDIR: with the home-manager
+      # tmux secureSocket (the default) the server lives under
+      # $XDG_RUNTIME_DIR (%t), and without this every tmux call fails with
+      # "error connecting to /tmp/tmux-UID/default", so no input box ever
+      # reads empty and no /clear is ever typed.
+      Environment = [ "PATH=${config.home.profileDirectory}/bin:/etc/profiles/per-user/${config.home.username}/bin:/run/current-system/sw/bin:/usr/local/bin:/usr/bin:/bin" ]
+        ++ lib.optional (config.programs.tmux.enable && config.programs.tmux.secureSocket) "TMUX_TMPDIR=%t";
+    };
+    Install.WantedBy = [ "default.target" ];
   };
+  config.home.file = lib.mkIf cfg.enable (
+    lib.optionalAttrs cfg.autoPark.enable
+      {
+        ${autoparkHookRelPath}.source = autoparkHookScript;
+      }
+    // lib.optionalAttrs cfg.hooks.resume.enable {
+      ${resumeHookRelPath}.source = resumeHookScript;
+    }
+    // lib.optionalAttrs cfg.hooks.decisionCapture.enable {
+      ${decisionHookRelPath}.source = decisionHookScript;
+    }
+  );
 
   config.programs.claude-code._internal.hooks =
     let
@@ -1759,7 +1812,7 @@ in
               # must be a `git add`, and its argument list must reference the
               # .session-state dir as a path token (terminated by / whitespace $).
               if printf '%s' "$cmd" | ${pkgs.gnugrep}/bin/grep -qE 'git[[:space:]]+${gitGlobalOpts}add\b[^;&|]*(^|[[:space:]/])\.session-state(/|$|[[:space:]])'; then
-                gr_block "gitSafety.blockAddSessionState" "🚫 gitSafety: refusing to stage '.session-state/'. WHY: it holds per-worktree session runtime state (active-plan, HANDOFF.md) that must never be committed — it is gitignored machine-wide (memory keep-core-trim-ceremony-userplans / plan 057). TO PROCEED NOW: stage only the intended paths (e.g. git add user-plans/<plan>.md); if you truly must track a file here, relaunch claude with CLAUDE_HOOKS_BYPASS=1. TO AVOID IN FUTURE: never add .session-state — it is per-worktree, not shared. See docs/claude-code-session-guardrails.md."
+                gr_block "gitSafety.blockAddSessionState" "🚫 gitSafety: refusing to stage '.session-state/'. WHY: it holds per-worktree session runtime state (CONTINUE.md, close-out marks) that must never be committed — it is gitignored machine-wide (memory keep-core-trim-ceremony-userplans / plan 057). TO PROCEED NOW: stage only the intended paths (e.g. git add user-plans/<plan>.md); if you truly must track a file here, relaunch claude with CLAUDE_HOOKS_BYPASS=1. TO AVOID IN FUTURE: never add .session-state — it is per-worktree, not shared. See docs/claude-code-session-guardrails.md."
               fi
               exit 0
             '';
@@ -2105,8 +2158,9 @@ in
       # plan's next task is re-surfaced on a fresh session, after /clear (the
       # common reset; plan 072 TC15), and after a long session scrolls/compacts
       # the once-injected context away.
-      # Auto-park. Stop: ask once / record parking. SessionStart startup|clear:
-      # drop the parked state (resume/compact keep it).
+      # Auto-park. Stop: close-out ask / auto-continue / turn end. SessionStart:
+      # record the pane (every source); startup|clear also drop the session's
+      # ask record (resume/compact keep it).
       autoparkHooks = lib.optionalAttrs cfg.autoPark.enable {
         Stop = [
           (mkHook {
@@ -2135,13 +2189,14 @@ in
         ];
         SessionStart = [
           (mkHook {
-            matcher = "startup|clear";
+            matcher = "startup|clear|resume|compact";
             command = "${autoparkHookPath} start";
             continueOnError = true;
             timeout = 5;
           })
         ];
-        # The owner typed: drop the "waiting for /next-task" state.
+        # A turn starts: record it (the watcher never asks a cleared session
+        # to resume once it has one) and reset the auto-continue counter.
         UserPromptSubmit = [
           (mkHook {
             matcher = "";
@@ -2156,7 +2211,49 @@ in
         SessionStart = [
           (mkHook {
             matcher = "startup|resume|clear|compact";
-            command = "${resumeHookScript}";
+            command = resumeHookPath;
+            continueOnError = true;
+            # ~1 s idle, but after a host restart 30+ restored panes run their
+            # SessionStart hooks together and one run took 15.4 s; at the old
+            # 10 s Claude Code cancelled it and dropped the injected CONTINUE.md.
+            # It runs once per start, so a slow run costs nothing; a cancelled
+            # one loses the session's context.
+            timeout = 60;
+          })
+        ];
+      };
+
+      decisionCaptureHooks = lib.optionalAttrs cfg.hooks.decisionCapture.enable {
+        # Refuses `claude-closeout continue write` inside a subagent (hook
+        # JSON agent_id); the only decision-hook mode that blocks.
+        PreToolUse = [
+          (mkHook {
+            matcher = "Bash";
+            command = "${decisionHookPath} guard";
+            continueOnError = true;
+            timeout = 10;
+          })
+        ];
+        PostToolUse = [
+          (mkHook {
+            matcher = "AskUserQuestion";
+            command = "${decisionHookPath} post";
+            continueOnError = true;
+            timeout = 10;
+          })
+        ];
+        Stop = [
+          (mkHook {
+            matcher = "";
+            command = "${decisionHookPath} stop";
+            continueOnError = true;
+            timeout = 10;
+          })
+        ];
+        UserPromptSubmit = [
+          (mkHook {
+            matcher = "";
+            command = "${decisionHookPath} prompt";
             continueOnError = true;
             timeout = 10;
           })
@@ -2165,27 +2262,13 @@ in
 
       # Plan 072 T3 - session capture (design 3a). Contracts verified on CC
       # 2.1.332: PreCompact plain stdout steers the summary (additionalContext
-      # is rejected there); PostCompact carries compact_summary; SessionEnd
-      # fires on /clear (reason "clear") and exit, not on /compact, and its
-      # default timeout (~1.5 s) kills slower hooks, hence the explicit one.
+      # is rejected there).
       sessionCaptureHooks =
         let sc = cfg.hooks.sessionCapture;
         in lib.optionalAttrs sc.enable {
           PreCompact = lib.optional sc.preCompactRubric (mkHook {
             matcher = "";
             command = "${preCompactHookScript}";
-            continueOnError = true;
-            timeout = 5;
-          });
-          PostCompact = lib.optional sc.postCompactSave (mkHook {
-            matcher = "";
-            command = "${postCompactHookScript}";
-            continueOnError = true;
-            timeout = 10;
-          });
-          SessionEnd = lib.optional sc.sessionEndBreadcrumb (mkHook {
-            matcher = "";
-            command = "${sessionEndHookScript}";
             continueOnError = true;
             timeout = 5;
           });
@@ -2362,6 +2445,7 @@ in
       planIntegrityHooks
       loggingHooks
       resumeHooks
+      decisionCaptureHooks
       sessionCaptureHooks
       diskWarnHooks
       autoparkHooks

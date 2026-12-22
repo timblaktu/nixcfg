@@ -129,22 +129,123 @@ in
         # Run all tests with: nix flake check
         # Run a specific test: nix build .#checks.x86_64-linux.regression-test
 
-        # Auto-park hook (programs.claude-code.autoPark): fixture transcripts + a
-        # fake tmux. A session whose turn went on after its PARKED reply must be
-        # skipped by the auto-clear job with nothing typed; a normal park is cleared.
+        # Auto-park hook (programs.claude-code.autoPark): fixture transcripts and
+        # fact files. One ask record shared with the watcher (a watcher-asked
+        # close-out turn is not asked again at its own end), a stale close-out is
+        # asked again, the watcher's fact files, auto-continue and its brakes.
         autopark-hook =
           let
             hook = pkgs.writeShellScript "autopark-hook-under-test"
               (''
-                export PATH=${lib.makeBinPath [ pkgs.jq pkgs.coreutils pkgs.util-linux pkgs.gnused pkgs.gnugrep ]}:$PATH
+                export PATH=${lib.makeBinPath [ pkgs.jq pkgs.coreutils pkgs.util-linux pkgs.gnused pkgs.gnugrep pkgs.gawk ]}:$PATH
+                export CONTINUE_LIB=${../programs/claude-code/_hm/continue-lib.sh}
               '' + builtins.readFile ../programs/claude-code/_hm/autopark-hook.sh);
           in
           pkgs.runCommand "autopark-hook"
             {
-              meta = { description = "Auto-park hook: busy-session guard and parked JSON fixtures"; timeout = 60; };
+              meta = { description = "Auto-park hook: shared ask record, stale close-out, fact files, auto-continue"; timeout = 60; };
               nativeBuildInputs = [ pkgs.bash pkgs.jq pkgs.coreutils pkgs.gnugrep ];
             } ''
             bash ${../programs/claude-code/_hm/autopark-hook-test.sh} ${hook}
+            touch $out
+          '';
+
+        # Auto-park watcher decision (autopark-decide.jq): a pure jq function
+        # from one pane's facts to {state, step, why, stuck}, driven by a table:
+        # every state, each HARD GATE clause false alone (never /clear), the
+        # SAFE-TO-TYPE guard and the four stall classes seen live.
+        autopark-decide =
+          pkgs.runCommand "autopark-decide"
+            {
+              meta = { description = "Auto-park watcher decide table: states, HARD GATE, stall classes"; timeout = 60; };
+              nativeBuildInputs = [ pkgs.bash pkgs.jq pkgs.coreutils pkgs.gnugrep ];
+            } ''
+            bash ${../programs/claude-code/_hm/autopark-decide-test.sh} ${../programs/claude-code/_hm/autopark-decide.jq}
+            touch $out
+          '';
+
+        # Auto-park watcher (autopark-watcher.sh): the real gather -> decide ->
+        # one-step loop against fact files, a fake tmux (keystrokes, markers),
+        # a fake socket, a fake /proc and a fake clock: socket ask, guarded
+        # /clear (re-checked right before typing, never twice per sid), resume
+        # ask (never once the owner typed into the cleared session), STUCK
+        # marker, `claude-autopark status`, single instance.
+        autopark-watcher =
+          let
+            watcher = pkgs.writeShellScript "autopark-watcher-under-test"
+              (''
+                export PATH=${lib.makeBinPath [ pkgs.jq pkgs.coreutils pkgs.util-linux pkgs.gnused pkgs.gnugrep pkgs.gawk ]}:$PATH
+                export CONTINUE_LIB=${../programs/claude-code/_hm/continue-lib.sh}
+                export AUTOPARK_DECIDE=${../programs/claude-code/_hm/autopark-decide.jq}
+              '' + builtins.readFile ../programs/claude-code/_hm/autopark-watcher.sh);
+          in
+          pkgs.runCommand "autopark-watcher"
+            {
+              meta = { description = "Auto-park watcher: socket ask, guarded /clear, resume, STUCK, status (fakes)"; timeout = 120; };
+              nativeBuildInputs = [ pkgs.bash pkgs.jq pkgs.coreutils pkgs.gnugrep pkgs.util-linux ];
+            } ''
+            bash ${../programs/claude-code/_hm/autopark-watcher-test.sh} ${watcher}
+            touch $out
+          '';
+
+        # Session continuity file (.session-state/CONTINUE.md): the real
+        # `claude-closeout continue ...` in a temp git repo - heading/cap/plan
+        # validation, stamp, Decisions merge and trim, check exit codes, render.
+        continue-cli =
+          let
+            cli = pkgs.writeShellScript "claude-closeout-under-test"
+              (''
+                export PATH=${lib.makeBinPath [ pkgs.bash pkgs.jq pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.gnused pkgs.git pkgs.util-linux ]}:$PATH
+                export CONTINUE_LIB=${../programs/claude-code/_hm/continue-lib.sh}
+              '' + builtins.readFile ../programs/claude-code/_hm/closeout.sh);
+          in
+          pkgs.runCommand "continue-cli"
+            {
+              meta = { description = "claude-closeout continue: CONTINUE.md writer, checker and renderer"; timeout = 60; };
+              nativeBuildInputs = [ pkgs.bash pkgs.coreutils pkgs.gnugrep pkgs.gnused pkgs.git ];
+            } ''
+            bash ${../programs/claude-code/_hm/continue-cli-test.sh} ${cli}
+            touch $out
+          '';
+
+        # Decision capture (programs.claude-code.hooks.decisionCapture): the real
+        # decision-hook.sh fed PostToolUse(AskUserQuestion) JSON and a Stop-time
+        # fixture transcript - entries, dedupe, sweep, by=hook stamp, budget trim.
+        decision-capture =
+          let
+            hook = pkgs.writeShellScript "decision-hook-under-test"
+              (''
+                export PATH=${lib.makeBinPath [ pkgs.bash pkgs.jq pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.gnused pkgs.git pkgs.util-linux ]}:$PATH
+                export CONTINUE_LIB=${../programs/claude-code/_hm/continue-lib.sh}
+              '' + builtins.readFile ../programs/claude-code/_hm/decision-hook.sh);
+          in
+          pkgs.runCommand "decision-capture"
+            {
+              meta = { description = "Decision hook: AskUserQuestion answers captured into CONTINUE.md"; timeout = 60; };
+              nativeBuildInputs = [ pkgs.bash pkgs.jq pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.gnused pkgs.git ];
+            } ''
+            bash ${../programs/claude-code/_hm/decision-capture-test.sh} ${hook}
+            touch $out
+          '';
+
+        # SessionStart continuation hook (resume-hook.sh): CONTINUE.md rendered
+        # per source with age / commits since / branch change / stale flag,
+        # inbox first, crossover shim S-A, bounded output.
+        continue-inject =
+          let
+            hook = pkgs.writeShellScript "resume-hook-under-test"
+              (''
+                export PATH=${lib.makeBinPath [ pkgs.bash pkgs.jq pkgs.fd pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.git pkgs.findutils ]}:$PATH
+                export INBOX_LIB=${../programs/claude-code/_hm/inbox-lib.sh}
+                export CONTINUE_LIB=${../programs/claude-code/_hm/continue-lib.sh}
+              '' + builtins.readFile ../programs/claude-code/_hm/resume-hook.sh);
+          in
+          pkgs.runCommand "continue-inject"
+            {
+              meta = { description = "SessionStart hook: CONTINUE.md injection per source"; timeout = 60; };
+              nativeBuildInputs = [ pkgs.bash pkgs.jq pkgs.coreutils pkgs.gawk pkgs.gnugrep pkgs.gnused pkgs.git ];
+            } ''
+            bash ${../programs/claude-code/_hm/continue-inject-test.sh} ${hook} ${../programs/claude-code/_hm/continue-lib.sh}
             touch $out
           '';
 

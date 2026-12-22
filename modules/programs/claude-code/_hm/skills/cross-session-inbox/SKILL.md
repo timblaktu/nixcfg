@@ -44,6 +44,8 @@ Action: <one line - exactly what you need the recipient to do / reply with>
 
 **To initiate:** write into the recipient's `inbox/from-<you>/`, then tell the owner in chat.
 
+**Find the recipient's worktree; never guess it.** A handle is not a path: `~/src/<handle>` may be a stale clone while the live worktree sits elsewhere (e.g. `~/src/paas/<handle>`), and mail dropped there is never seen. Take the path from the recipient's live claude process: `for p in $(pgrep -x .claude-wrapped); do readlink /proc/$p/cwd; done`, matched by basename to the handle; for a reply, use the sender worktree the message's own path or `From:` context gives. Confirm the target is a git worktree (`git -C <path> rev-parse --show-toplevel`) before writing. No live match, or more than one candidate: ask the owner, do not pick.
+
 ## Two channels: file first, then direct message
 
 - An inbox FILE is durable (survives restarts and `/clear`, reaches a session that is not running) but passive (read only when the recipient's hooks run).
@@ -53,4 +55,4 @@ Use both when the recipient is running, ALWAYS in this order: write the file FIR
 
 ## Notify affected sessions immediately
 
-The moment an action of yours affects another session (push to a branch it uses, open/merge an MR it depends on, a pipeline/job result it waits on, a decision that reverses something it holds, finishing work it asked about), send it an ack right away: inbox file, then `SendMessage` if it is running. Never batch acks to the end of the turn or the session. Keep a **NOTIFY MAP** (session -> events it needs to hear about) in the plan banner or HANDOFF so a fresh session after `/clear` knows who depends on its work.
+The moment an action of yours affects another session (push to a branch it uses, open/merge an MR it depends on, a pipeline/job result it waits on, a decision that reverses something it holds, finishing work it asked about), send it an ack right away: inbox file, then `SendMessage` if it is running. Never batch acks to the end of the turn or the session. Keep a **NOTIFY MAP** (session -> events it needs to hear about) in the plan banner or `.session-state/CONTINUE.md` ("## Open threads") so a fresh session after `/clear` knows who depends on its work.

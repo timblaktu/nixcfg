@@ -9,14 +9,14 @@ Produce a clear, scannable OVERVIEW for an owner who runs many concurrent sessio
 
 ## Plan selection (same precedence as /next-task)
 
-1. If `$CLAUDE_PROJECT_DIR/.session-state/active-plan` exists and is non-empty, its first line names the plan (absolute path as-is; relative = relative to `$CLAUDE_PROJECT_DIR`). Use it if the file exists.
+1. Run `claude-closeout continue plan`: it prints the plan named by the `- Plan:` line of `$CLAUDE_PROJECT_DIR/.session-state/CONTINUE.md` (absolute, existing; during the crossover it also accepts a legacy `.session-state/active-plan` pointer). Use it if it prints one.
 2. Otherwise auto-detect: the plan in `user-plans/` with an IN_PROGRESS task, most recent session date first; else the most recent PENDING; else ask.
-3. No plan at all: build the report from git + HANDOFF + session-state only, and say so.
+3. No plan at all: build the report from git + CONTINUE.md + session-state only, and say so.
 
 ## Gather (read-only; rg/fd/git; never mutate)
 
 - **The plan**: the "ACTIVE FOCUS / RESUME SCOPE" banner, any "RESUME HERE" / "CURRENT FRONTIER" / "UPDATE" blocks, the NOTIFY MAP, and the Progress Tracking table (status of every row). The banner scopes the active track; parked tracks are listed as parked, not as work.
-- **`$CLAUDE_PROJECT_DIR/.session-state/HANDOFF.md`** (the last session's distilled state). If it disagrees with the plan, the plan wins.
+- **`claude-closeout continue show`** (prints `$CLAUDE_PROJECT_DIR/.session-state/CONTINUE.md`, the last session's distilled state: Now, Next, Where, Decisions + why, Open threads, Proven vs claimed). If it disagrees with the plan on task status, the plan wins. Do not write it.
 - **Git**: current branch, `git status -sb` (ahead/behind origin, unpushed local commits), `git log --oneline -10`, and the default branch it will merge into.
 - **CI** (only if a CLI for the forge is available and authenticated; skip silently otherwise): status of the latest pipeline on this branch and any pipeline the plan says is running. Never trigger anything.
 - **Siblings and collaborators**:
@@ -44,5 +44,5 @@ Produce a clear, scannable OVERVIEW for an owner who runs many concurrent sessio
 - Fit tables to `$CLAUDE_TERMINAL_WIDTH` (abbreviate, then split, then switch to key: value lists).
 - Render any real filesystem path as a clickable `file://wsl.localhost/<distro>/<abs-path-without-leading-slash>` link (distro lowercase from `${WSL_DISTRO_NAME:-$WSL_DISTRO}`).
 - No em dashes; use a normal hyphen.
-- Keep it to one screenful or two. Depth stays in the plan and HANDOFF; this report points at them.
+- Keep it to one screenful or two. Depth stays in the plan and CONTINUE.md; this report points at them.
 - Do not end with a question or offer unless something genuinely needs the owner's decision; if it does, say what and why in one line.

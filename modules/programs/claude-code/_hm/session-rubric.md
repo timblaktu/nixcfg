@@ -1,6 +1,6 @@
 # Session rubric: what to KEEP and what to DROP
 
-Apply this when summarizing a session (compaction, close-out, handoff). It is the single source of the keep/drop rules.
+Apply this when summarizing a session (compaction, close-out, CONTINUE.md). It is the single source of the keep/drop rules.
 
 KEEP:
 - Decisions made, each with its reason (the why).

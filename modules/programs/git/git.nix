@@ -127,7 +127,7 @@ in
             # Code 2.1.x fires an unsuppressable permission prompt on EVERY write
             # under .claude/, so the session workflow moves numbered plan files to
             # `user-plans/` (repo root) and the per-worktree runtime files
-            # (active-plan, HANDOFF.md) to `.session-state/` (repo root). Governance
+            # (CONTINUE.md) to `.session-state/` (repo root). Governance
             # is DEFAULT-IGNORE machine-wide: every repo on this machine ignores
             # both dirs by default (zero per-repo work for internal GitLab repos).
             # A repo that WANTS to track its plans (e.g. nixcfg, which keeps plans
