@@ -206,38 +206,39 @@ gantt
   dateFormat X
   axisFormat %S
   section slot 1
-  pane 1           :0, 2
-  pane 9           :2, 4
-  pane 17          :4, 6
+  pane 1                    :t01, 0, 2s
+  pane 9                    :t02, after t01, 2s
+  pane 17                   :t03, after t02, 2s
   section slot 2
-  pane 2           :0, 1
-  pane 10          :1, 3
-  pane 18          :3, 5
+  pane 2                    :t04, 0, 1s
+  pane 10                   :t05, after t04, 2s
+  pane 18                   :t06, after t05, 2s
   section slot 3
-  pane 3           :0, 2
-  pane 11          :2, 3
-  pane 19          :3, 5
+  pane 3                    :t07, 0, 2s
+  pane 11                   :t08, after t07, 1s
+  pane 19                   :t09, after t08, 2s
   section slot 4
-  pane 4           :0, 1
-  pane 12          :1, 2
-  pane 20          :2, 4
+  pane 4                    :t10, 0, 1s
+  pane 12                   :t11, after t10, 1s
+  pane 20                   :t12, after t11, 2s
   section slot 5
-  pane 5 hangs until killed :crit, 0, 12
+  pane 5 hangs until killed :crit, t13, 0, 12s
   section slot 6
-  pane 6           :0, 2
-  pane 13          :2, 4
-  pane 21          :4, 5
+  pane 6                    :t14, 0, 2s
+  pane 13                   :t15, after t14, 2s
+  pane 21                   :t16, after t15, 1s
   section slot 7
-  pane 7           :0, 1
-  pane 14          :1, 3
-  pane 22          :3, 4
+  pane 7                    :t17, 0, 1s
+  pane 14                   :t18, after t17, 2s
+  pane 22                   :t19, after t18, 1s
   section slot 8
-  pane 8           :0, 2
-  pane 15          :2, 3
-  pane 16          :3, 4
-  pane 23          :4, 6
+  pane 8                    :t20, 0, 2s
+  pane 15                   :t21, after t20, 1s
+  pane 16                   :t22, after t21, 1s
+  pane 23                   :t23, after t22, 2s
   section after all
-  FAIL line and heartbeat :milestone, 12, 12
+  FAIL line and heartbeat   :milestone, m1, after t13, 0s
+
 ```
 
 Measured with `claude-autopark status` (the same gathering and decision as a pass) on about 23 panes:
@@ -505,7 +506,7 @@ sequenceDiagram
   participant Watcher
   Watcher->>New: types /clear (sid changes)
   Owner->>New: types /next-task before the next pass
-  New->>Files: UserPromptSubmit: turn started_at; transcript: the typed command
+  New->>Files: UserPromptSubmit writes turn started_at, transcript gets the typed command
   Watcher->>Files: read facts (next pass)
   Note over Watcher: the fresh session already has a turn:<br/>not CLEARED, no resume ask
   Note over Watcher: the same check runs again right before a resume ask is sent
