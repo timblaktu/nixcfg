@@ -483,8 +483,9 @@ in
           displayName = "Claude Max Account";
           # Remote Control (drive these local sessions from the Claude phone app /
           # web). CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC is deliberately NOT set:
-          # it hard-disables Remote Control. DISABLE_TELEMETRY is kept (RC-compatible
-          # on claude-code >= 2.1.283) and remoteControl.enable sets
+          # it hard-disables Remote Control and claude.ai skill sync. DISABLE_TELEMETRY
+          # is kept (RC-compatible on claude-code >= 2.1.283; claude.ai skill sync
+          # needs >= 2.1.341 with it set) and remoteControl.enable sets
           # remoteControlAtStartup so sessions auto-connect despite it.
           remoteControl.enable = true;
           extraEnvVars = {
