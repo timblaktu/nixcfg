@@ -249,7 +249,7 @@ ask_needed() {
 # The close-out steps, shared by every ask. After the watcher's /clear the
 # start hook injects .session-state/CONTINUE.md and the next-task skill follows
 # it, so the session must write that file and the end mark.
-closeout_steps='finish or checkpoint the current step and start no new work (do not abandon a running pipeline watch without recording it in Open threads). Then run /closesess (the cheap mode is fine if context is tight): its step 5 writes .session-state/CONTINUE.md and its last step writes the end mark (`claude-closeout done`). Once the close-out is complete and this turn has ended, the auto-park watcher clears this session and resumes it with the next-task skill. Background agents or commands may keep running: the /clear waits for them, but a turn that starts after the end mark (their notification) makes the close-out stale and you will be asked to close out again'
+closeout_steps='finish or checkpoint the current step and start no new work (do not abandon a running pipeline watch without recording it in Open threads). Then run /closesess (the cheap mode is fine if context is tight): its step 5 writes .session-state/CONTINUE.md and its last step writes the end mark (`claude-closeout done`). Once the close-out is complete and this turn has ended, the auto-park watcher clears this session and resumes it with the next-task skill. Stop background agents and commands before the end mark (closesess does): the /clear waits while one runs, and a turn that starts after the end mark (its notification) makes the close-out stale and you will be asked to close out again'
 
 # ask_text TOKENS: the instruction, firmer on a repeat. Call BEFORE the ask is recorded.
 ask_text() {

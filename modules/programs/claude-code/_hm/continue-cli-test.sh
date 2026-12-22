@@ -239,8 +239,22 @@ expect "sid fallback: no record -> still refused" '[ $? != 0 ] && grep -qx "via 
 
 # Close-out END mark: `done` (last action of /closesess) writes
 # closeout-done/<sid> = epoch, by env sid or the recorded one; no sid -> refused.
+# It refuses (nothing written) unless this sid's start mark exists and
+# CONTINUE.md was written by this sid at or after that start.
+(export CLAUDE_CODE_SESSION_ID=bbbbbbbb-9999 CONTINUE_NOW=1700000010; body "b wrote" | "$cli" continue write - >/dev/null 2>&1; "$cli" done >"$work/o" 2>&1)
+expect "done: no start mark -> refused" '[ $? != 0 ] && grep -q "no close-out start mark" "$work/o" && [ ! -e "$st/closeout-done/bbbbbbbb-9999" ]'
+(export CONTINUE_NOW=1700000050; body "stale own" | "$cli" continue write - >/dev/null 2>&1)
+(export CONTINUE_NOW=1700000100; "$cli" snapshot "$work/mem" >/dev/null 2>&1)
+(export CONTINUE_NOW=1700000105; "$cli" done >"$work/o" 2>&1)
+expect "done: CONTINUE.md predates the start -> refused" '[ $? != 0 ] && grep -q "predates this close-out" "$work/o" && [ ! -e "$st/closeout-done/$CLAUDE_CODE_SESSION_ID" ]'
+(export CLAUDE_CODE_SESSION_ID=bbbbbbbb-9999 CONTINUE_NOW=1700000106; body "b again" | "$cli" continue write - >/dev/null 2>&1)
+(export CONTINUE_NOW=1700000107; "$cli" done >"$work/o" 2>&1)
+expect "done: CONTINUE.md by another session -> refused" '[ $? != 0 ] && grep -q "written by session bbbbbbbb, not aaaaaaaa" "$work/o" && [ ! -e "$st/closeout-done/$CLAUDE_CODE_SESSION_ID" ]'
+(export CONTINUE_NOW=1700000110; body "fresh own" | "$cli" continue write - >/dev/null 2>&1)
 (export CONTINUE_NOW=1700000123; "$cli" done >"$work/o" 2>&1)
 expect "done marks the close-out end" '[ $? = 0 ] && grep -q "close-out done" "$work/o" && [ "$(cat "$st/closeout-done/$CLAUDE_CODE_SESSION_ID")" = 1700000123 ]'
+(unset CLAUDE_CODE_SESSION_ID; export CONTINUE_PROC_ROOT="$fp" CLAUDE_PID=300 CONTINUE_NOW=1700000200; "$cli" snapshot "$work/mem" >/dev/null 2>&1)
+(unset CLAUDE_CODE_SESSION_ID; export CONTINUE_PROC_ROOT="$fp" CLAUDE_PID=300 CONTINUE_NOW=1700000201 CONTINUE_FORCE=1; body "via recorded sid 2" | "$cli" continue write - >/dev/null 2>&1)
 (unset CLAUDE_CODE_SESSION_ID; export CONTINUE_PROC_ROOT="$fp" CLAUDE_PID=300; "$cli" done >/dev/null 2>&1)
 expect "done: recorded sid fallback" '[ $? = 0 ] && grep -qE "^[0-9]+$" "$st/closeout-done/ffffffff-5555"'
 (unset CLAUDE_CODE_SESSION_ID; export CONTINUE_PROC_ROOT="$fp" CLAUDE_PID=301; "$cli" done >/dev/null 2>&1)

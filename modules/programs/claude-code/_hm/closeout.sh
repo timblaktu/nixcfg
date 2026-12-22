@@ -237,6 +237,24 @@ case "$cmd" in
     [ -n "$sid" ] || die "done: no session id (CLAUDE_CODE_SESSION_ID unset and none recorded for this claude process)"
     case "$sid" in */* | .*) die "done: bad session id $sid" ;; esac
     . "${CONTINUE_LIB:-$here/continue-lib.sh}" 2>/dev/null || die "continue-lib.sh not found"
+    # Refuse an end mark the watcher would not accept (its gate: start mark <=
+    # CONTINUE.md stamp <= end mark, stamp by this sid): a session that skips
+    # `continue write` ("the file is still accurate") would otherwise sit
+    # WAITING forever with a done mark that never counts.
+    sid8="$(printf '%s' "$sid" | cut -c1-8)"
+    started="$(continue_closeout_started "$proj" "$sid")" ||
+      die "done: no close-out start mark for session $sid8; run the closesess skill (its 'claude-closeout snapshot' step marks the start), then 'claude-closeout continue write', then done"
+    cf="$state_dir/CONTINUE.md"
+    [ -f "$cf" ] || die "done: no CONTINUE.md; run 'claude-closeout continue write' first"
+    [ -z "$(continue_stamp "$cf" by)" ] ||
+      die "done: CONTINUE.md was not written by a close-out (by=$(continue_stamp "$cf" by)); run 'claude-closeout continue write' first"
+    cs="$(continue_stamp "$cf" sid)"
+    [ "$cs" = "$sid" ] ||
+      die "done: CONTINUE.md was written by session $(printf '%s' "$cs" | cut -c1-8), not $sid8; run 'claude-closeout continue write' (even when its content is still accurate)"
+    ce="$(continue_stamp "$cf" epoch)"
+    case "$ce" in '' | *[!0-9]*) die "done: CONTINUE.md stamp has no epoch; run 'claude-closeout continue write' first" ;; esac
+    [ "$ce" -ge "$started" ] ||
+      die "done: CONTINUE.md predates this close-out's start ($ce < $started); run 'claude-closeout continue write' (even when its content is still accurate)"
     continue_closeout_done_mark "$proj" "$sid" || die "done: cannot write $state_dir/closeout-done/$sid"
     printf 'close-out done: marked for session %s\n' "$(printf '%s' "$sid" | cut -c1-8)"
     ;;
