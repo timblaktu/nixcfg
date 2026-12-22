@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Diagnose, report and (with -Fix) repair Microsoft Edge windows that are "open" but
   cannot be seen: the window is visible and NOT minimized, yet it sits at the
