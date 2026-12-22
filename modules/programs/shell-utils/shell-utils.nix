@@ -78,6 +78,34 @@ _:
             runtimeInputs = with pkgs; [ coreutils openssh bash ];
           })
 
+          # edge-repair - diagnose/repair Edge windows stuck off-screen
+          # ("open" in Alt-Tab but invisible). No args = report only; --fix repairs.
+          # See docs/wsl-edge-window-tools.md.
+          (pkgs.writeShellApplication {
+            name = "edge-repair";
+            runtimeInputs = with pkgs; [ coreutils gnused ];
+            text =
+              let
+                repairPs1 = pkgs.writeText "Repair-EdgeWindow.ps1"
+                  (builtins.readFile (filesDir + "/bin/Repair-EdgeWindow.ps1"));
+              in
+                /* bash */ ''
+                distro="''${WSL_DISTRO:-''${WSL_DISTRO_NAME:-nixos}}"
+                ps1_rel="$(printf '%s' "${repairPs1}" | sed 's:^/::; s:/:\\:g')"
+                ps1_win="\\\\wsl.localhost\\$distro\\$ps1_rel"
+                args=()
+                # --auto: repair silently (prints only REPAIRED lines). Every Edge
+                # launcher (edge-focus, xdg-open, pane-backlink) runs this first.
+                case "''${1:-}" in
+                  --fix) args=(-Fix) ;;
+                  --auto) args=(-Fix -Quiet) ;;
+                  "") ;;
+                  *) echo "Usage: edge-repair [--fix|--auto]"; exit 1 ;;
+                esac
+                powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$ps1_win" "''${args[@]}"
+              '';
+          })
+
           # edge-focus - bring a Microsoft Edge tab to the foreground from WSL
           # (drives the exact window HWND via UI Automation; see the .ps1 worker).
           (pkgs.writeShellApplication {
@@ -87,6 +115,8 @@ _:
               let
                 ps1 = pkgs.writeText "Focus-EdgeTab.ps1"
                   (builtins.readFile (filesDir + "/bin/Focus-EdgeTab.ps1"));
+                repairPs1 = pkgs.writeText "Repair-EdgeWindow.ps1"
+                  (builtins.readFile (filesDir + "/bin/Repair-EdgeWindow.ps1"));
               in
                 /* bash */ ''
                 # WSL-only: needs powershell.exe (Windows PATH). Convert the ps1's
@@ -95,9 +125,17 @@ _:
                 # Bash-tool shell), where `wslpath -w` fails with "command not found"
                 # and used to break edge-focus entirely.
                 distro="''${WSL_DISTRO:-''${WSL_DISTRO_NAME:-nixos}}"
-                ps1_rel="$(printf '%s' "${ps1}" | sed 's:^/::; s:/:\\:g')"
-                ps1_win="\\\\wsl.localhost\\$distro\\$ps1_rel"
+                to_unc() { printf '\\\\wsl.localhost\\%s\\%s' "$distro" "$(printf '%s' "$1" | sed 's:^/::; s:/:\\:g')"; }
+                ps1_win="$(to_unc "${ps1}")"
+                repair_win="$(to_unc "${repairPs1}")"
                 run_ps() { powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$ps1_win" "$@"; }
+
+                # An Edge window stuck at the minimized parking spot while flagged
+                # maximized (seen after undocking during sleep) shows 0 tabs to UI
+                # Automation, so tab lookup would miss and open duplicates, and
+                # foregrounding cannot make it visible. Repair it first (silent when
+                # every window is healthy; prints REPAIRED when it fixed one).
+                powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$repair_win" -Fix -Quiet || true
 
                 usage() {
                   echo "Usage:"
