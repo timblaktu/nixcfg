@@ -40,6 +40,7 @@
 set -u
 
 mode="${1:-status}"
+self="$0"
 dir="${XDG_RUNTIME_DIR:-/tmp}/claude-autopark"
 log="$dir/autoclear.log"
 proc="${AUTOPARK_PROC_ROOT:-/proc}"
@@ -148,25 +149,25 @@ has_turn_of() {
     <"$1" 2>/dev/null || printf false
 }
 
-# ppids_of: "PID PPID" for every process, from ONE awk over all status files.
-# (Reading each status file with its own sed, for every pane, cost ~1 s per pane
-# at ~340 processes: nearly the whole pass, measured 2026-12-22.) A process that
-# exits mid-read is skipped.
-ppids_of() {
-  awk '/^PPid:/ { f = FILENAME; sub(/\/status$/, "", f); sub(/.*\//, "", f); print f, $2; nextfile }' \
-    "$proc"/[0-9]*/status 2>/dev/null || true
+# children_of PID: the direct children of ONE process, from the kernel's
+# per-thread child lists (/proc/PID/task/*/children, CONFIG_PROC_CHILDREN).
+# Each pane reads only its own claude process, never the whole process table:
+# a pane's work stays proportional to that pane. (The first version ran one sed
+# per /proc/*/status file for every pane, ~1 s per pane at ~340 processes; a
+# shared one-awk table read was ~11 ms per pass; this is ~3 ms per pane, run in
+# the pane's own lane. Measured 2026-12-22.) A process that is gone reads empty.
+children_of() {
+  cat "$proc/$1"/task/*/children 2>/dev/null || true
 }
 
 # bg_count CLAUDE_PID TRANSCRIPT: background tasks of THIS conversation still
 # running: children of the claude process whose stdout is a Claude Code task
 # file .../tasks/<id>.output, where <id> appears in the transcript or one of its
 # subagent transcripts (a task from before an earlier /clear does not count).
-# The process table comes from bg_ppids when the caller has read it once for
-# the whole pass (pass_all, status), else it is read here.
 bg_count() {
   bc_n=0
   num "$1" || { printf 0; return; }
-  for bc_c in $(printf '%s\n' "${bg_ppids-$(ppids_of)}" | awk -v p="$1" '$2 == p { print $1 }'); do
+  for bc_c in $(children_of "$1"); do
     out="$(readlink -- "$proc/$bc_c/fd/1" 2>/dev/null)" || continue
     case "$out" in */tasks/*.output) ;; *) continue ;; esac
     id="${out##*/}" id="${id%.output}"
@@ -385,8 +386,8 @@ pass_one() {
     # For the resume ask this is the last look at the owner: a prompt typed
     # into the cleared session since the first gather (the owner ran
     # /next-task first) means a turn started, and no resume ask is sent.
-    # The process table too is read again (a background task may have started).
-    bg_ppids="$(ppids_of)"
+    # gather reads this pane's claude children again too (a background task
+    # may have started), and nothing beyond this pane.
     gather "$p" || return 0
     facts="$g_facts"
     d="$(decide "$facts")"
@@ -469,32 +470,38 @@ pass_one() {
 panes() {
   for pf in "$dir"/panes/*.json; do
     [ -f "$pf" ] || continue
-    pf="${pf##*/}"
-    printf '%s\n' "${pf%.json}"
+    pf="${pf##*/}" pf="${pf%.json}"
+    num "$pf" && printf '%s\n' "$pf"
   done | sort -n
 }
 
-# jobs_max: how many panes are looked at at once (AUTOPARK_JOBS, default 8).
-jobs_max() {
-  jm="${AUTOPARK_JOBS:-8}"
-  num "$jm" && [ "$jm" -ge 1 ] || jm=1
-  printf '%s' "$jm"
+# fan_out SUBCOMMAND [PARALLEL-OPTS...]: run `$self SUBCOMMAND PANE` for every
+# pane, AUTOPARK_JOBS (8) at a time, each killed after AUTOPARK_PANE_TIMEOUT
+# (120) seconds, with GNU parallel. Each pane is its own process (they share no
+# fact file: each writes its own watch/<pane> and asks|turns/<sid>; log lines
+# are one O_APPEND printf each; each reads only its own claude process's
+# children, see children_of). Per-pane start, runtime and exit go to
+# watch/.joblog-SUBCOMMAND; a pane that timed out or failed gets one FAIL line
+# (in the log for a pass, on stderr for status, which writes no log).
+fan_out() {
+  fo_sub="$1"
+  shift
+  mkdir -p -- "$dir/watch" || return 1
+  panes | PARALLEL_HOME="$dir/parallel" parallel --will-cite \
+    -j "${AUTOPARK_JOBS:-8}" --timeout "${AUTOPARK_PANE_TIMEOUT:-120}" \
+    --joblog "$dir/watch/.joblog-$fo_sub" "$@" "$self" "$fo_sub" {} || true
+  # Joblog columns: Seq Host Starttime JobRuntime Send Receive Exitval Signal Command.
+  awk -F'\t' 'NR > 1 && ($7 != 0 || $8 != 0) { n = split($9, c, " "); print c[n], $7, $8, $4 }' \
+    "$dir/watch/.joblog-$fo_sub" 2>/dev/null |
+    while read -r fo_p fo_x fo_s fo_t; do
+      fo_m="FAIL $fo_sub: exit $fo_x, signal $fo_s after ${fo_t%.*} s (timeout ${AUTOPARK_PANE_TIMEOUT:-120} s)"
+      if [ "$fo_sub" = pass-one ]; then say - "$fo_p" "$fo_m"; else printf '%%%s %s\n' "$fo_p" "$fo_m" >&2; fi
+    done
 }
 
-# pass_all: every pane once, up to jobs_max at a time. Panes share no fact
-# file (each writes its own watch/<pane> and asks|turns/<sid>), and every log
-# line is one O_APPEND printf, so concurrent panes do not interleave.
+# pass_all: every pane once, in parallel (fan_out); the heartbeat after all.
 pass_all() {
-  bg_ppids="$(ppids_of)"
-  pa_max="$(jobs_max)" pa_n=0
-  for pn in $(panes); do
-    num "$pn" || continue
-    if [ "$pa_n" -ge "$pa_max" ]; then wait -n; pa_n=$((pa_n - 1)); fi
-    (pass_one "$pn") &
-    pa_n=$((pa_n + 1))
-  done
-  wait
-  unset bg_ppids
+  fan_out pass-one
   mkdir -p -- "$dir/watch" && now_s >"$dir/watch/.pass"
 }
 
@@ -514,26 +521,11 @@ status() {
     printf 'watcher: last pass %s ago\n' "$(dur $((st_now - st_hb)))"
   else printf 'watcher: no pass recorded (is the claude-autopark service running?)\n'; fi
   printf '%-6s %-28s %7s %-21s %7s  %s\n' PANE WORKTREE TOKENS STATE SINCE WHY
-  # Rows are gathered in parallel (as in pass_all), each into its own file,
-  # then printed in pane order.
-  st_tmp="$(mktemp -d)" || return 1
-  bg_ppids="$(ppids_of)"
-  st_max="$(jobs_max)" st_n=0
-  for pn in $(panes); do
-    num "$pn" || continue
-    if [ "$st_n" -ge "$st_max" ]; then wait -n; st_n=$((st_n - 1)); fi
-    (status_row "$pn" >"$st_tmp/$pn") &
-    st_n=$((st_n + 1))
-  done
-  wait
-  unset bg_ppids
-  st_rows=0
-  for pn in $(panes); do
-    [ -s "$st_tmp/$pn" ] || continue
-    cat -- "$st_tmp/$pn"
-    st_rows=$((st_rows + 1))
-  done
-  rm -rf -- "$st_tmp"
+  # Rows are gathered in parallel, printed in pane order (-k).
+  export st_now
+  st_out="$(fan_out status-row -k)"
+  [ -z "$st_out" ] || printf '%s\n' "$st_out"
+  st_rows="$(printf '%s' "$st_out" | grep -c .)"
   [ "$st_rows" -gt 0 ] || printf '(no Claude Code session in a tmux pane is tracked)\n'
 }
 
@@ -579,6 +571,9 @@ case "$mode" in
     pass_all
     ;;
   status) status ;;
+  # One pane, run by fan_out under GNU parallel (internal).
+  pass-one) num "${2:-}" && pass_one "$2" ;;
+  status-row) num "${2:-}" && status_row "$2" ;;
   *)
     printf 'usage: claude-autopark status | pass | run\n' >&2
     exit 2

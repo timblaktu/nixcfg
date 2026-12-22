@@ -174,7 +174,7 @@ in
           let
             watcher = pkgs.writeShellScript "autopark-watcher-under-test"
               (''
-                export PATH=${lib.makeBinPath [ pkgs.jq pkgs.coreutils pkgs.util-linux pkgs.gnused pkgs.gnugrep pkgs.gawk ]}:$PATH
+                export PATH=${lib.makeBinPath [ pkgs.jq pkgs.coreutils pkgs.util-linux pkgs.gnused pkgs.gnugrep pkgs.gawk pkgs.parallel ]}:$PATH
                 export CONTINUE_LIB=${../programs/claude-code/_hm/continue-lib.sh}
                 export AUTOPARK_DECIDE=${../programs/claude-code/_hm/autopark-decide.jq}
               '' + builtins.readFile ../programs/claude-code/_hm/autopark-watcher.sh);

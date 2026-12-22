@@ -294,7 +294,7 @@ let
   # rule as the tmux-cmd-state writer).
   autoparkWatcherScript = pkgs.writeShellScript "claude-autopark-watcher"
     (''
-      export PATH=${makeBinPath [ pkgs.jq pkgs.coreutils pkgs.util-linux pkgs.gnused pkgs.gnugrep pkgs.gawk pkgs.socat ]}:$PATH
+      export PATH=${makeBinPath [ pkgs.jq pkgs.coreutils pkgs.util-linux pkgs.gnused pkgs.gnugrep pkgs.gawk pkgs.socat pkgs.parallel ]}:$PATH
       export CONTINUE_LIB=${./continue-lib.sh}
       export AUTOPARK_DECIDE=${./autopark-decide.jq}
       export AUTOPARK_THRESHOLD=${toString cfg.autoPark.thresholdTokens}
