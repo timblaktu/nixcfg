@@ -186,6 +186,8 @@ in
           options = {
             navigate = true;
             light = false;
+            # bat's built-in Solarized theme, matching the terminal palette.
+            syntax-theme = "Solarized (dark)";
             side-by-side = true;
             line-numbers = true;
           };
