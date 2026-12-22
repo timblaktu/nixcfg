@@ -34,6 +34,7 @@ mkdir -p "$dir/panes" "$dir/turns" "$dir/asks" "$dir/watch" "$AUTOPARK_PROC_ROOT
 { printf '#!%s\n' "$BASH"; cat <<'EOF'; } >"$work/bin/tmux"
 pane=""
 for a in "$@"; do case "$a" in %*) pane="${a#%}" ;; esac; done
+[ ! -f "$FAKE/hang.$pane" ] || sleep 8 # a pane whose tmux never answers
 case "$1" in
   capture-pane)
     if [ -f "$FAKE/screen.$pane" ]; then cat -- "$FAKE/screen.$pane"
@@ -323,6 +324,23 @@ check 'parallel pass: every log line whole (no interleaving)' \
   '[ "$(grep -cvE "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z [^ ]+ %[^ ]+ [A-Z]" "$log")" = 0 ]'
 check 'parallel pass: heartbeat written after every pane' '[ -s "$dir/watch/.pass" ]'
 rm -rf "$AUTOPARK_PROC_ROOT/7999"
+
+N=$((N + 10000))
+# --- M. GNU parallel per-pane timeout: a pane whose tmux hangs is killed after
+#     AUTOPARK_PANE_TIMEOUT and logged as FAIL; the other panes' steps still
+#     happen; every pane gets a joblog row (start, runtime, exit).
+session 90 7090 hang90
+session 91 7091 ok91
+: >"$FAKE/hang.90"
+m_t0=$(date +%s)
+AUTOPARK_PANE_TIMEOUT=2 run_pass $N
+m_dt=$(($(date +%s) - m_t0))
+rm -f "$FAKE/hang.90"
+check 'timeout: the hung pane is killed, the pass does not wait for it' '[ "$m_dt" -lt 8 ]'
+check 'timeout: one FAIL line names the hung pane' '[ "$(loglines " %90 FAIL pass-one: exit")" = 1 ]'
+check 'timeout: the other pane still got its ask' '[ "$(sock_lines 7091)" = 1 ]'
+check 'joblog: a row per pane with runtime and exit' \
+  '[ "$(awk -F"\t" "NR > 1" "$dir/watch/.joblog-pass-one" | wc -l)" = "$(ls "$dir"/panes/*.json | wc -l)" ]'
 
 # --- K. One watcher: `run` exits while another holds the lock.
 exec 8>"$dir/watch.lock"
