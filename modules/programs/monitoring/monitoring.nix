@@ -201,7 +201,7 @@
           btop = {
             colorTheme = lib.mkOption {
               type = lib.types.str;
-              default = "gruvbox_dark_v2";
+              default = "solarized_dark";
               description = "btop color theme name";
             };
 

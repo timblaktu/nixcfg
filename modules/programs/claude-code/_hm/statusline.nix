@@ -57,6 +57,19 @@ let
       ${optionalString (!cfg.obfuscate) ''printf '%s' "$1"; return 0''}
       printf '%s' "''${1:0:1}"
     }
+    # The directory the session was STARTED in (workspace.project_dir), not the
+    # agent's current directory (workspace.current_dir): a `cd` into a subfolder
+    # must not change what the status line shows, since the owner reads it to
+    # tell sessions apart. current_dir is only a fallback for older versions.
+    cc_session_dir() {
+      printf '%s' "$1" | jq -r '.workspace.project_dir // .workspace.current_dir // "~"'
+    }
+    # The session's name: the basename of its start directory, the same name
+    # the account wrapper passes as `--name` (Remote Control title). Constant
+    # for the life of the session.
+    cc_session_name() {
+      if [[ "$1" == "$HOME" || "$1" == "~" ]]; then printf '~'; else printf '%s' "''${1##*/}"; fi
+    }
   '';
 
   # Create statusline scripts using pkgs.writers
@@ -125,8 +138,9 @@ let
     
     MODEL=$(cc_model_abbrev "$(echo "$JSON_INPUT" | jq -r '.model.display_name // "Claude"')")
     
+    ACCT_KEY="$ACCOUNT"  # full name (MAX/PRO/WORK), picks the pill colour
     ACCOUNT=$(cc_acct_abbrev "$ACCOUNT")
-    DIR=$(echo "$JSON_INPUT" | jq -r '.workspace.current_dir // "~"')
+    DIR=$(cc_session_dir "$JSON_INPUT")
     # Tokens currently in this session's context (input + cache read + cache
     # creation of the last response, the same count the auto-park hook uses),
     # measured against the auto-park threshold, else the model's full window.
@@ -144,93 +158,80 @@ let
       PARK_SEGMENT="\033[48;5;33m\033[38;5;16m\033[1m ⏸ PARKED - type /next-task \033[0m"
     fi
 
-    # Generate consistent color from account name using sha256sum
-    ACCT_HASH=$(echo -n "$ACCOUNT" | sha256sum | cut -c1-8)
-    COLOR_NUM=$((0x''${ACCT_HASH:0:2} % 6 + 1))
-    
-    # Define powerline colors
-    case $COLOR_NUM in
-      1) ACCT_COLOR="38;5;33"  ;;  # Blue
-      2) ACCT_COLOR="38;5;40"  ;;  # Green
-      3) ACCT_COLOR="38;5;208" ;;  # Orange
-      4) ACCT_COLOR="38;5;201" ;;  # Magenta
-      5) ACCT_COLOR="38;5;226" ;;  # Yellow
-      6) ACCT_COLOR="38;5;51"  ;;  # Cyan
+    # Colours are 24-bit (true colour): Solarized accent hues pushed to full
+    # saturation, alternating deep-blue and dark-teal segments with bright
+    # white text, so the bar stays vivid against the Solarized-dark terminal
+    # background (#00222b). Muted Solarized tones read as pastel on screen.
+    # Account pill: a FIXED colour per account (a hash of the abbreviated name
+    # gave MAX and PRO the same colour, defeating the point of the pill).
+    case "$ACCT_KEY" in
+      MAX)  ACCT_BG="108;60;230"; ACCT_FG="255;255;255" ;;  # violet
+      PRO)  ACCT_BG="20;110;220"; ACCT_FG="255;255;255" ;;  # blue
+      WORK) ACCT_BG="210;70;20";  ACCT_FG="255;255;255" ;;  # orange-rust
+      *)    ACCT_BG="0;150;140";  ACCT_FG="255;255;255" ;;  # teal
     esac
-    
-    # Powerline symbols
-    SEP=""
-    
-    # ANSI colors
-    BG_ACCT="\033[48;5;''${ACCT_COLOR#*;}m"
-    FG_ACCT="\033[''${ACCT_COLOR}m"
-    BG_DIR="\033[48;5;238m"
-    FG_DIR="\033[38;5;255m"
-    BG_GIT="\033[48;5;236m"
-    FG_GIT="\033[38;5;220m"
-    BG_MODEL="\033[48;5;234m"
-    FG_MODEL="\033[38;5;45m"
-    BG_CTX="\033[48;5;232m"
-    FG_CTX="\033[38;5;82m"
+    DIR_BG="0;95;135";     DIR_FG="255;255;255"
+    GIT_BG="7;54;66"
+    MODEL_BG="0;95;135";   MODEL_FG="140;255;245"
+    CTX_BG="7;54;66";      CTX_FG="255;255;255"; CTX_BOLD=""
+    bg() { printf '\033[48;2;%sm' "$1"; }
+    fg() { printf '\033[38;2;%sm' "$1"; }
+    # Powerline arrow from one segment colour into the next ("" = terminal bg)
+    arrow() { if [[ -n "$2" ]]; then printf '%s%s%s' "$(bg "$2")" "$(fg "$1")" "$SEP"; else printf '\033[49m%s%s' "$(fg "$1")" "$SEP"; fi; printf '\033[0m'; }
+    SEP=$'\ue0b0'      # powerline arrow (Nerd Font)
+    BRANCH_ICON=$'\ue725'  # git branch (Nerd Font)
     RESET="\033[0m"
-    
-    # Abbreviate directory
-    if [[ "$DIR" == "$HOME" ]]; then
-      DIR_ABBR="~"
-    elif [[ "$DIR" == "$HOME"/* ]]; then
-      REL_PATH="''${DIR#$HOME/}"
-      IFS='/' read -ra PARTS <<< "$REL_PATH"
-      if [[ ''${#PARTS[@]} -gt 3 ]]; then
-        DIR_ABBR="~/''${PARTS[0]:0:1}/…/''${PARTS[-1]}"
-      else
-        DIR_ABBR="~/$REL_PATH"
-      fi
-    else
-      DIR_ABBR="''${DIR##*/}"
-    fi
-    
-    # Git branch detection using git
+
+    # Session name (basename of the start directory)
+    DIR_ABBR=$(cc_session_name "$DIR")
+
+    # Git branch: green when clean, yellow with a dot when there are
+    # uncommitted changes
     cd "$DIR" 2>/dev/null || true
-    GIT_BRANCH="$(git symbolic-ref --short HEAD 2>/dev/null || git describe --tags --always 2>/dev/null || echo "")"
+    GIT_BRANCH="$(git symbolic-ref --short HEAD 2>/dev/null || git describe --tags --always 2>/dev/null || echo "")"
+    GIT_TEXT=""
     if [[ -n "$GIT_BRANCH" ]]; then
       GIT_BRANCH="''${GIT_BRANCH:0:15}"
-      # Check for dirty state
       if [[ -n $(git status --porcelain 2>/dev/null) ]]; then
-        GIT_STATUS="*"
+        GIT_FG="255;205;0"; GIT_TEXT=" ''${BRANCH_ICON} ''${GIT_BRANCH} ●"
       else
-        GIT_STATUS=""
+        GIT_FG="170;220;0"; GIT_TEXT=" ''${BRANCH_ICON} ''${GIT_BRANCH}"
       fi
-      GIT_SEGMENT="''${BG_GIT}''${FG_GIT}  ''${GIT_BRANCH}''${GIT_STATUS} ''${RESET}''${BG_MODEL}\033[38;5;236m''${SEP}''${RESET}"
-    else
-      GIT_SEGMENT=""
     fi
-    
+
     # Model abbreviation using sed
     MODEL_ABBR=$(echo "$MODEL" | sed -E 's/Claude 3\.5 Sonnet/C3.5-S/; s/Claude 3 Opus/C3-O/; s/Claude 3 Haiku/C3-H/; s/Claude Opus 4\.1/C4.1-O/; s/Claude Opus 4/C4-O/; s/Claude Sonnet 4/C4-S/')
-    
-    # Format context tokens compactly: 950, 12k, 359k, 1.2M (shown as used/size)
+
+    # Format context tokens compactly: 950, 12k, 359k, 1.2M
     human_count() {
       awk -v n="$1" 'BEGIN { if (n >= 1000000) { s = sprintf("%.1fM", n / 1000000); sub(/\.0M$/, "M", s); print s } else if (n >= 1000) printf "%dk\n", n / 1000; else printf "%d\n", n }'
     }
-    CTX_FMT=$(human_count "$CTX_USED")
-    if [[ "$CTX_SIZE" =~ ^[0-9]+$ && "$CTX_SIZE" -gt 0 ]]; then
-      CTX_FMT="$CTX_FMT/$(human_count "$CTX_SIZE")"
-      # Green below 75% of the limit, orange from 75%, red once over it
-      if [[ "$CTX_USED" =~ ^[0-9]+$ ]]; then
-        if (( CTX_USED > CTX_SIZE )); then
-          FG_CTX="\033[38;5;196m"
-        elif (( CTX_USED * 4 >= CTX_SIZE * 3 )); then
-          FG_CTX="\033[38;5;214m"
-        fi
+    # The used count in the limit's unit, without repeating it: 105/150k
+    count_in_unit_of() {
+      awk -v n="$1" -v s="$2" 'BEGIN { if (s >= 1000000) { v = sprintf("%.1f", n / 1000000); sub(/\.0$/, "", v); print v } else if (s >= 1000) printf "%d\n", n / 1000; else printf "%d\n", n }'
+    }
+    if [[ "$CTX_SIZE" =~ ^[0-9]+$ && "$CTX_SIZE" -gt 0 && "$CTX_USED" =~ ^[0-9]+$ ]]; then
+      CTX_FMT="$(count_in_unit_of "$CTX_USED" "$CTX_SIZE")/$(human_count "$CTX_SIZE")"
+      # The whole block changes colour: orange from 75% of the limit, red over it
+      if (( CTX_USED > CTX_SIZE )); then
+        CTX_BG="220;20;20"; CTX_FG="255;255;255"; CTX_BOLD="\033[1m"
+      elif (( CTX_USED * 4 >= CTX_SIZE * 3 )); then
+        CTX_BG="255;140;0"; CTX_FG="0;0;0"; CTX_BOLD="\033[1m"
       fi
+    else
+      CTX_FMT=$(human_count "$CTX_USED")
     fi
-    
+
     # Build statusline - make account name bold and prominent
-    echo -en "''${BG_ACCT}\033[38;5;0m\033[1m ● ''${ACCOUNT} ''${RESET}''${FG_ACCT}''${BG_DIR}''${SEP}''${RESET}"
-    echo -en "''${BG_DIR}''${FG_DIR}  ''${DIR_ABBR} ''${RESET}"
-    [[ -n "$GIT_BRANCH" ]] && echo -en "''${BG_GIT}\033[38;5;238m''${SEP}''${RESET}''${GIT_SEGMENT}"
-    echo -en "''${BG_MODEL}''${FG_MODEL} 🤖 ''${MODEL_ABBR} ''${RESET}''${BG_CTX}\033[38;5;234m''${SEP}''${RESET}"
-    echo -e "''${BG_CTX}''${FG_CTX} 🪙 ''${CTX_FMT} ''${RESET}\033[38;5;232m''${SEP}''${RESET}''${PARK_SEGMENT}"
+    echo -en "$(bg "$ACCT_BG")$(fg "$ACCT_FG")\033[1m ● ''${ACCOUNT} ''${RESET}$(arrow "$ACCT_BG" "$DIR_BG")"
+    echo -en "$(bg "$DIR_BG")$(fg "$DIR_FG")  ''${DIR_ABBR} ''${RESET}"
+    if [[ -n "$GIT_TEXT" ]]; then
+      echo -en "$(arrow "$DIR_BG" "$GIT_BG")$(bg "$GIT_BG")$(fg "$GIT_FG")\033[1m''${GIT_TEXT} ''${RESET}$(arrow "$GIT_BG" "$MODEL_BG")"
+    else
+      echo -en "$(arrow "$DIR_BG" "$MODEL_BG")"
+    fi
+    echo -en "$(bg "$MODEL_BG")$(fg "$MODEL_FG") ''${MODEL_ABBR} ''${RESET}$(arrow "$MODEL_BG" "$CTX_BG")"
+    echo -e "$(bg "$CTX_BG")$(fg "$CTX_FG")''${CTX_BOLD} ''${CTX_FMT} ''${RESET}$(arrow "$CTX_BG" "")''${PARK_SEGMENT}"
   '';
 
   # 2. Minimal Style - Clean single-line with smart abbreviations (plain text for Claude Code compatibility)
@@ -280,19 +281,11 @@ let
     MODEL=$(cc_model_abbrev "$(echo "$JSON" | jq -r '.model.display_name // "Claude"')")
     
     ACCOUNT=$(cc_acct_abbrev "$ACCOUNT")
-    DIR=$(echo "$JSON" | jq -r '.workspace.current_dir // "~"')
+    DIR=$(cc_session_dir "$JSON")
     COST=$(echo "$JSON" | jq -r '.cost.total_cost_usd // 0')
-    
-    # Smart directory abbreviation
-    DIR_BASE=$(basename "$DIR")
-    if [[ "$DIR" == "$HOME" ]]; then
-      DIR_DISPLAY="~"
-    elif [[ "$DIR" == "$HOME"/* ]]; then
-      DIR_PARENT=$(dirname "''${DIR#$HOME/}" | head -c 1)
-      [[ "$DIR_PARENT" == "/" || "$DIR_PARENT" == "." ]] && DIR_DISPLAY="~/$DIR_BASE" || DIR_DISPLAY="~/$DIR_PARENT…/$DIR_BASE"
-    else
-      DIR_DISPLAY="/$DIR_BASE"
-    fi
+
+    # Session name (basename of the start directory)
+    DIR_DISPLAY=$(cc_session_name "$DIR")
     
     # Git branch/worktree detection
     cd "$DIR" 2>/dev/null || true
@@ -366,7 +359,7 @@ let
     MODEL=$(cc_model_abbrev "$(echo "$JSON_INPUT" | jq -r '.model.display_name // "Claude"')")
     
     ACCOUNT=$(cc_acct_abbrev "$ACCOUNT")
-    DIR=$(echo "$JSON_INPUT" | jq -r '.workspace.current_dir // "~"')
+    DIR=$(cc_session_dir "$JSON_INPUT")
     COST=$(echo "$JSON_INPUT" | jq -r '.cost.total_cost_usd // 0')
     SESSION_ID=$(echo "$JSON_INPUT" | jq -r '.session_id // ""')
     DURATION=$(echo "$JSON_INPUT" | jq -r '.cost.total_duration_ms // 0')
@@ -385,24 +378,8 @@ let
     DIM='\033[2m'
     BOLD='\033[1m'
     
-    # Directory with breadcrumb
-    if [[ "$DIR" == "$HOME" ]]; then
-      DIR_DISPLAY="~"
-    elif [[ "$DIR" == "$HOME"/* ]]; then
-      REL="''${DIR#$HOME/}"
-      IFS='/' read -ra PARTS <<< "$REL"
-      if [[ ''${#PARTS[@]} -gt 2 ]]; then
-        DIR_DISPLAY="~"
-        for ((i=0; i<''${#PARTS[@]}-1; i++)); do
-          DIR_DISPLAY+="/''${PARTS[$i]:0:1}"
-        done
-        DIR_DISPLAY+="/''${PARTS[-1]}"
-      else
-        DIR_DISPLAY="~/$REL"
-      fi
-    else
-      DIR_DISPLAY="''${DIR}"
-    fi
+    # Session name (basename of the start directory)
+    DIR_DISPLAY=$(cc_session_name "$DIR")
     
     # Enhanced git info
     cd "$DIR" 2>/dev/null || true
@@ -459,7 +436,7 @@ let
     ACCOUNT=$(echo "$JSON" | jq -r '.account // "user"')
     MODEL=$(cc_model_abbrev "$(echo "$JSON" | jq -r '.model.display_name // "Claude"')")
     ACCOUNT=$(cc_acct_abbrev "$ACCOUNT")
-    DIR=$(echo "$JSON" | jq -r '.workspace.current_dir // "~"')
+    DIR=$(cc_session_dir "$JSON")
     COST=$(echo "$JSON" | jq -r '.cost.total_cost_usd // 0')
     LINES_ADDED=$(echo "$JSON" | jq -r '.cost.total_lines_added // 0')
     LINES_REMOVED=$(echo "$JSON" | jq -r '.cost.total_lines_removed // 0')
@@ -476,11 +453,9 @@ let
     DIM='\033[2m'
     BOLD='\033[1m'
     
-    # Directory
-    DIR_NAME=$(basename "$DIR")
-    DIR_PARENT=$(dirname "$DIR")
-    [[ "$DIR_PARENT" == "$HOME" ]] && DIR_PARENT="~"
-    [[ "$DIR_PARENT" == "/" ]] && DIR_PARENT=""
+    # Session name (basename of the start directory)
+    DIR_NAME=$(cc_session_name "$DIR")
+    DIR_PARENT=""
     
     # Git info with ahead/behind indicators
     cd "$DIR" 2>/dev/null || true
@@ -543,9 +518,9 @@ let
     ACCOUNT=$(echo "$JSON" | jq -r '.account // "user"')
     MODEL=$(cc_model_abbrev "$(echo "$JSON" | jq -r '.model.display_name // "Claude"')")
     ACCOUNT=$(cc_acct_abbrev "$ACCOUNT")
-    DIR=$(echo "$JSON" | jq -r '.workspace.current_dir // "~"')
+    DIR=$(cc_session_dir "$JSON")
     COST=$(echo "$JSON" | jq -r '.cost.total_cost_usd // 0')
-    
+
     # Fast hash-based color (no external commands)
     HASH=0
     for ((i=0; i<''${#ACCOUNT}; i++)); do
@@ -558,15 +533,8 @@ let
     COLOR="''${COLORS[$COLOR_INDEX]}"
     RESET='\033[0m'
     
-    # Fast directory abbreviation (no subshells)
-    case "$DIR" in
-      "$HOME") DIR_DISPLAY="~" ;;
-      "$HOME"/*) 
-        REL="''${DIR#$HOME/}"
-        DIR_DISPLAY="~/''${REL##*/}"
-        ;;
-      *) DIR_DISPLAY="''${DIR##*/}" ;;
-    esac
+    # Session name (basename of the start directory)
+    DIR_DISPLAY=$(cc_session_name "$DIR")
     
     # Cached git info (updates every 5 seconds)
     GIT_CACHE="$CACHE_DIR/git-$(echo -n "$DIR" | md5sum | cut -c1-8)"

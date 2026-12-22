@@ -210,8 +210,9 @@
             maplocalleader = " ";
           };
 
-          # Set default colorscheme explicitly to avoid conflicts
-          colorscheme = lib.mkForce "gruvbox";
+          # Set default colorscheme explicitly to avoid conflicts. Solarized
+          # matches the terminal palette; gruvbox stays installed for <leader>cg.
+          colorscheme = lib.mkForce "solarized-osaka";
 
           colorschemes = {
             base16 = {
@@ -219,9 +220,11 @@
               colorscheme = "solarized-dark";
             };
             solarized-osaka = {
-              enable = false; # Disabled - enable only when using this theme
+              enable = true; # The active colorscheme
               settings = {
-                transparent = false;
+                # Transparent: the terminal/tmux background shows through, so
+                # tmux's inactive-pane dimming still applies inside nvim.
+                transparent = true;
                 styles = {
                   comments = { italic = true; };
                   keywords = { italic = false; };
@@ -246,7 +249,7 @@
               };
             };
             gruvbox = {
-              enable = true; # This is the active colorscheme
+              enable = true; # Installed for <leader>cg; not the default
               settings = {
                 contrast = "medium";
                 transparent_mode = false;

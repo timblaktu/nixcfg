@@ -33,6 +33,33 @@ in
         # Options: "default" | "classic" | "subtle" | "high-contrast" | "solarized" | "minimal" | "balanced"
         colorScheme = "classic";
 
+        # The terminal's 16-colour palette, in palette order, so tmux's dim=
+        # (see ACTIVE PANE HIGHLIGHT) darkens the real colours. Taken from the
+        # Windows Terminal module when this host uses it; empty otherwise.
+        terminalPalette =
+          let d = config.windowsTerminal.colorScheme.definition or null;
+          in lib.optionals (d != null) (map (n: d.${n}) [
+            "black"
+            "red"
+            "green"
+            "yellow"
+            "blue"
+            "purple"
+            "cyan"
+            "white"
+            "brightBlack"
+            "brightRed"
+            "brightGreen"
+            "brightYellow"
+            "brightBlue"
+            "brightPurple"
+            "brightCyan"
+            "brightWhite"
+          ]);
+        paneColours = lib.concatStringsSep "\n" (lib.imap0
+          (i: c: "set -gw 'pane-colours[${toString i}]' '${c}'")
+          terminalPalette);
+
         # Width thresholds
         narrowWidth = "60";
         mediumWidth = "100";
@@ -137,7 +164,10 @@ in
 
         # Status bar components - pointer char only shown when nested
         pointerChar = "→";
-        statusLeft = "#[''$lock_open]#(pgrep tmux | wc -l | awk '$1 > 1 {print \"${pointerChar}\"}')#[''$style_normal]#{=10;p10:host_short} %b %d %T";
+        # A "..." string, so $lock_open needs no '' escape (that is only for
+        # ''...'' strings); a '' here reached tmux literally and broke the style.
+        # \\\" emits \" so the awk quotes survive tmux's own "..." parsing.
+        statusLeft = "#[$lock_open]#(pgrep tmux | wc -l | awk '$1 > 1 {print \\\"${pointerChar}\\\"}')#[$style_normal]#{=10;p10:host_short} %b %d %T";
         statusRight = "${batterySection} ${cpuRamSection}";
 
         # ---- COMMAND-STATUS WINDOW STYLING ----
@@ -283,6 +313,23 @@ in
             programs.tmux = {
               enable = lib.mkDefault true;
 
+              # tmux 3.8a for the dim= style (inactive-pane fading, added in
+              # 3.8); our nixpkgs still ships 3.7b. Drop this override once
+              # nixpkgs' tmux is >= 3.8. Clients elsewhere that still use
+              # pkgs.tmux (3.7b) can talk to the 3.8a server: both use
+              # client/server protocol version 8.
+              package = lib.mkDefault (
+                if lib.versionAtLeast pkgs.tmux.version "3.8" then pkgs.tmux
+                else
+                  pkgs.tmux.overrideAttrs (finalAttrs: prev: {
+                    version = "3.8a";
+                    src = prev.src.override {
+                      tag = finalAttrs.version;
+                      hash = "sha256-mRgO/v2xjkkzmH5PjkQXJ3yjW4JzDM7ocHID/O/1cM8=";
+                    };
+                  })
+              );
+
               # Basic configuration
               shortcut = "a";
               escapeTime = 1;
@@ -331,14 +378,9 @@ in
                 set -g default-command "exec ${if config.programs.zsh.enable then "${config.programs.zsh.package}/bin/zsh" else "${pkgs.bash}/bin/bash"}"
               '' + ''
                 # ---- TERMINAL AND COLOR SETTINGS ----
-                set -g default-terminal "tmux-256color"
-                set -ga terminal-overrides ",*256col*:Tc"
-                set -ga terminal-overrides ",alacritty:Tc"
-                set -ga terminal-overrides ",xterm-kitty:Tc"
-                set -ga terminal-overrides ",*:bold=\\E[1m"
-                set -ga terminal-overrides ",*:dim=\\E[2m"
-                set -ga terminal-overrides ",*:smul=\\E[4m"
-                set -ga terminal-overrides ",*:sitm=\\E[3m"
+                # default-terminal and terminal-overrides live in the `sensible`
+                # plugin's extraConfig below so they load before any plugin
+                # run-shell (see the comment there).
                 # (Removed 2026-08-17: `terminal-features ",*:focus:0"`. It stripped
                 # the focus capability so tmux never requested focus reports from the
                 # terminal - which also blocks neovim's FocusGained. It was a
@@ -348,11 +390,36 @@ in
                 set-hook -g client-resized 'refresh-client -S'
 
                 # ---- PANE BORDER ----
-                set -g pane-border-lines single
+                # Plain dividers only: the inactive-pane dimming below marks the
+                # active pane, so a highlighted active border (and a border line
+                # across the top of every pane) was redundant noise.
+                # heavy: owner's pick after trying single/heavy/double live.
+                # A border always fills one full cell; only its glyph changes.
+                set -g pane-border-lines heavy
                 set -g pane-border-style 'fg=colour238'
-                set -g pane-active-border-style 'fg=colour51,bold'
-                set -g pane-border-status top
-                set -g pane-border-format "#{?pane_active,#[fg=colour51 bold],#[fg=colour238]}"
+                set -g pane-active-border-style 'fg=colour238'
+                set -g pane-border-status off
+
+                # ---- ACTIVE PANE HIGHLIGHT ----
+                # tmux draws borders only BETWEEN panes, so a pane touching the
+                # window edge shows its highlighted border on 2 of 4 sides at most.
+                # Instead the active pane is the one LIGHTER area (#00222b, a
+                # darkened Solarized base03) and everything else is the dark
+                # terminal background (#00131a): window padding, pane borders,
+                # status bar and the inactive panes.
+                # Inactive panes use dim= (tmux >= 3.8): tmux scales EVERY colour
+                # in the pane 40% toward black as it draws, including RGB colours
+                # (Claude Code's UI, nvim with termguicolors) that no palette
+                # trick can reach. bg=#00222b dimmed 40% is #001419, which matches
+                # the #00131a around it. Without the explicit bg the pane would
+                # dim the terminal background itself to near-black.
+                set -g window-style 'bg=#00222b,dim=40'
+                set -g window-active-style 'bg=#00222b'${lib.optionalString (paneColours != "") ''
+
+                # dim= turns the 16 basic colours into RGB first. Without the
+                # real palette tmux would use its built-in xterm values and the
+                # dimmed colours would change hue, so pass the terminal's palette.
+                ${paneColours}''}
 
                 # ---- WINDOW MANAGEMENT ----
                 set -g renumber-windows on
@@ -513,7 +580,29 @@ in
               '';
 
               plugins = with pkgs.tmuxPlugins; [
-                sensible
+                {
+                  # Terminal capabilities go FIRST. Home Manager writes each
+                  # plugin's extraConfig before its run-shell, and all plugins
+                  # before programs.tmux.extraConfig. At boot the plugin
+                  # run-shells (resurrect/continuum restore) take seconds, and a
+                  # client that attaches meanwhile is set up without these
+                  # overrides: no Tc/RGB, so hex colours like the inactive-pane
+                  # #00131a fall back to near-black until it reattaches.
+                  plugin = sensible;
+                  extraConfig = ''
+                    set -g default-terminal "tmux-256color"
+                    # Reset first: -ga appends, so every config reload added
+                    # another copy of the whole list.
+                    set -su terminal-overrides
+                    set -ga terminal-overrides ",*256col*:Tc"
+                    set -ga terminal-overrides ",alacritty:Tc"
+                    set -ga terminal-overrides ",xterm-kitty:Tc"
+                    set -ga terminal-overrides ",*:bold=\\E[1m"
+                    set -ga terminal-overrides ",*:dim=\\E[2m"
+                    set -ga terminal-overrides ",*:smul=\\E[4m"
+                    set -ga terminal-overrides ",*:sitm=\\E[3m"
+                  '';
+                }
                 yank
                 {
                   plugin = resurrect;
