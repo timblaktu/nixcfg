@@ -16,6 +16,8 @@
   into the primary monitor's work area forces Windows to really lay the window out
   again, then SW_MAXIMIZE when it was maximized before. No tabs are touched.
 
+  Full write-up (symptom, evidence, suspected trigger): docs/wsl-edge-window-tools.md
+
 .USAGE
   powershell -NoProfile -ExecutionPolicy Bypass -File Repair-EdgeWindow.ps1 [-Fix] [-Quiet]
   Exit codes: 0 = all Edge windows healthy (or repaired), 1 = stuck window(s) found

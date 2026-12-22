@@ -61,4 +61,7 @@ url="$(jq -r '.url // empty' "$best_idx")"
 ps1_win="\\\\wsl.localhost\\${distro}$(printf '%s' "$ps1_dir/Jump-EdgeTab.ps1" | sed 's:/:\\:g')"
 args=(-Match "$title" -Url "$url")
 if [[ -n "$anchor" ]]; then args+=(-Anchor "$anchor"); fi
+# Repair an Edge window stuck off-screen first: its tabs are invisible to UI
+# Automation, so the jump would miss (docs/wsl-edge-window-tools.md).
+if command -v edge-repair >/dev/null 2>&1; then edge-repair --auto >&2 || true; fi
 powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$ps1_win" "${args[@]}" | tr -d '\r'

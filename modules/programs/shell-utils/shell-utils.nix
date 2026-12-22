@@ -94,10 +94,13 @@ _:
                 ps1_rel="$(printf '%s' "${repairPs1}" | sed 's:^/::; s:/:\\:g')"
                 ps1_win="\\\\wsl.localhost\\$distro\\$ps1_rel"
                 args=()
+                # --auto: repair silently (prints only REPAIRED lines). Every Edge
+                # launcher (edge-focus, xdg-open, pane-backlink) runs this first.
                 case "''${1:-}" in
                   --fix) args=(-Fix) ;;
+                  --auto) args=(-Fix -Quiet) ;;
                   "") ;;
-                  *) echo "Usage: edge-repair [--fix]"; exit 1 ;;
+                  *) echo "Usage: edge-repair [--fix|--auto]"; exit 1 ;;
                 esac
                 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$ps1_win" "''${args[@]}"
               '';

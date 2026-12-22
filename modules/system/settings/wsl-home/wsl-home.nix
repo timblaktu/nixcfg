@@ -356,6 +356,13 @@
                     ;;
                 esac
 
+                # Repair an Edge window stuck off-screen before handing it a URL or
+                # file, else the open lands in an invisible window
+                # (docs/wsl-edge-window-tools.md). Silent when Edge is healthy.
+                if command -v edge-repair >/dev/null 2>&1; then
+                  edge-repair --auto >&2 || true
+                fi
+
                 exec powershell.exe -NoProfile -Command "Start-Process '$arg'" 2>/dev/null
               '';
             };
