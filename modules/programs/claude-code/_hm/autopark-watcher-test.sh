@@ -298,6 +298,32 @@ check 'status: a row per pane with state, tokens and why' \
 check 'status: STUCK shown' 'printf "%s\n" "$out" | grep -q "^%7 .*READY-TO-CLEAR STUCK"'
 check 'status acts on nothing' '[ "$(cat "$dir"/watch/*.json | md5sum)" = "$before" ] && [ "$(clears_for 13)" = 0 ]'
 
+N=$((N + 10000)) # each section later than the last: every pass visits every pane
+# --- L. A parallel pass (AUTOPARK_JOBS=4) over 24 panes takes the same steps a
+#     serial one would: one ask per over-threshold session, one /clear per
+#     complete close-out, none where a background task of that conversation
+#     runs (the process table is read once per pass), and every log line whole.
+for i in $(seq 60 71); do session "$i" $((7000 + i)) "pa$i"; done
+for i in $(seq 72 83); do complete "$i" $((7000 + i)) "pc$i"; done
+mkdir -p "$AUTOPARK_PROC_ROOT/7999/fd"
+printf 'Name:\tbash\nPPid:\t7083\n' >"$AUTOPARK_PROC_ROOT/7999/status"
+ln -s /tmp/claude/tasks/bgpar.output "$AUTOPARK_PROC_ROOT/7999/fd/1"
+printf '%s\n' '{"type":"user","isSidechain":false,"message":{"role":"user","content":[{"type":"tool_result","content":"started bgpar"}]}}' >>"$work/pc83/t.jsonl"
+jq -c --argjson z "$(size "$work/pc83/t.jsonl")" '.size = $z' "$dir/turns/pc83.json" >"$work/x" && mv -f "$work/x" "$dir/turns/pc83.json"
+jq -c --argjson z "$(size "$work/pc83/t.jsonl")" '.transcript_size = $z' "$dir/watch/83.json" >"$work/x" && mv -f "$work/x" "$dir/watch/83.json"
+AUTOPARK_JOBS=4 run_pass $N
+ok_ask=0 ok_clr=0
+for i in $(seq 60 71); do [ "$(sock_lines $((7000 + i)))" = 1 ] && [ "$(keys_for "$i")" = 0 ] && ok_ask=$((ok_ask + 1)); done
+for i in $(seq 72 82); do [ "$(clears_for "$i")" = 1 ] && ok_clr=$((ok_clr + 1)); done
+check 'parallel pass: one ask to each of 12 sessions' '[ "$ok_ask" = 12 ] && [ "$(loglines " %[67][0-9] ASK NEEDS-CLOSEOUT")" = 12 ]'
+check 'parallel pass: one /clear for each of 11 close-outs' '[ "$ok_clr" = 11 ] && [ "$(grep -cE " pc[0-9]+ %[78][0-9] CLEAR READY-TO-CLEAR" "$log")" = 11 ]'
+check 'parallel pass: background task (shared process table) holds its clear' \
+  '[ "$(keys_for 83)" = 0 ] && [ "$(watch 83 .why)" = "background task running (1)" ]'
+check 'parallel pass: every log line whole (no interleaving)' \
+  '[ "$(grep -cvE "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z [^ ]+ %[^ ]+ [A-Z]" "$log")" = 0 ]'
+check 'parallel pass: heartbeat written after every pane' '[ -s "$dir/watch/.pass" ]'
+rm -rf "$AUTOPARK_PROC_ROOT/7999"
+
 # --- K. One watcher: `run` exits while another holds the lock.
 exec 8>"$dir/watch.lock"
 flock -n 8

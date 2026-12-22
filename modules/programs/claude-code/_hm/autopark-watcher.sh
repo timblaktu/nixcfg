@@ -148,17 +148,26 @@ has_turn_of() {
     <"$1" 2>/dev/null || printf false
 }
 
+# ppids_of: "PID PPID" for every process, from ONE awk over all status files.
+# (Reading each status file with its own sed, for every pane, cost ~1 s per pane
+# at ~340 processes: nearly the whole pass, measured 2026-12-22.) A process that
+# exits mid-read is skipped.
+ppids_of() {
+  awk '/^PPid:/ { f = FILENAME; sub(/\/status$/, "", f); sub(/.*\//, "", f); print f, $2; nextfile }' \
+    "$proc"/[0-9]*/status 2>/dev/null || true
+}
+
 # bg_count CLAUDE_PID TRANSCRIPT: background tasks of THIS conversation still
 # running: children of the claude process whose stdout is a Claude Code task
 # file .../tasks/<id>.output, where <id> appears in the transcript or one of its
 # subagent transcripts (a task from before an earlier /clear does not count).
+# The process table comes from bg_ppids when the caller has read it once for
+# the whole pass (pass_all, status), else it is read here.
 bg_count() {
   bc_n=0
   num "$1" || { printf 0; return; }
-  for st in "$proc"/[0-9]*/status; do
-    [ -f "$st" ] || continue
-    [ "$(sed -n 's/^PPid:[[:space:]]*//p' "$st" 2>/dev/null)" = "$1" ] || continue
-    out="$(readlink -- "${st%/status}/fd/1" 2>/dev/null)" || continue
+  for bc_c in $(printf '%s\n' "${bg_ppids-$(ppids_of)}" | awk -v p="$1" '$2 == p { print $1 }'); do
+    out="$(readlink -- "$proc/$bc_c/fd/1" 2>/dev/null)" || continue
     case "$out" in */tasks/*.output) ;; *) continue ;; esac
     id="${out##*/}" id="${id%.output}"
     # An unreadable transcript keeps the task counted (fail safe: no clear).
@@ -376,6 +385,8 @@ pass_one() {
     # For the resume ask this is the last look at the owner: a prompt typed
     # into the cleared session since the first gather (the owner ran
     # /next-task first) means a turn started, and no resume ask is sent.
+    # The process table too is read again (a background task may have started).
+    bg_ppids="$(ppids_of)"
     gather "$p" || return 0
     facts="$g_facts"
     d="$(decide "$facts")"
@@ -463,11 +474,27 @@ panes() {
   done | sort -n
 }
 
+# jobs_max: how many panes are looked at at once (AUTOPARK_JOBS, default 8).
+jobs_max() {
+  jm="${AUTOPARK_JOBS:-8}"
+  num "$jm" && [ "$jm" -ge 1 ] || jm=1
+  printf '%s' "$jm"
+}
+
+# pass_all: every pane once, up to jobs_max at a time. Panes share no fact
+# file (each writes its own watch/<pane> and asks|turns/<sid>), and every log
+# line is one O_APPEND printf, so concurrent panes do not interleave.
 pass_all() {
+  bg_ppids="$(ppids_of)"
+  pa_max="$(jobs_max)" pa_n=0
   for pn in $(panes); do
     num "$pn" || continue
-    (pass_one "$pn")
+    if [ "$pa_n" -ge "$pa_max" ]; then wait -n; pa_n=$((pa_n - 1)); fi
+    (pass_one "$pn") &
+    pa_n=$((pa_n + 1))
   done
+  wait
+  unset bg_ppids
   mkdir -p -- "$dir/watch" && now_s >"$dir/watch/.pass"
 }
 
@@ -486,29 +513,48 @@ status() {
     num "$st_hb" || st_hb="$st_now"
     printf 'watcher: last pass %s ago\n' "$(dur $((st_now - st_hb)))"
   else printf 'watcher: no pass recorded (is the claude-autopark service running?)\n'; fi
-  st_rows=0
   printf '%-6s %-28s %7s %-21s %7s  %s\n' PANE WORKTREE TOKENS STATE SINCE WHY
+  # Rows are gathered in parallel (as in pass_all), each into its own file,
+  # then printed in pane order.
+  st_tmp="$(mktemp -d)" || return 1
+  bg_ppids="$(ppids_of)"
+  st_max="$(jobs_max)" st_n=0
   for pn in $(panes); do
     num "$pn" || continue
-    gather "$pn" || continue
-    facts="$g_facts"
-    d="$(decide "$facts")"
-    [ -n "$d" ] || continue
-    printf '%s\n%s\n' "$facts" "$d" | jq -rs --argjson now "$st_now" '
-      .[0] as $f | .[1] as $d
-      | ($f.watch // {}) as $w
-      | [ "%\($f.pane)",
-          (($f.root // "-") | split("/") | last | .[0:28]),
-          (if ($f.tokens | type) == "number" then "\(($f.tokens / 1000) | floor)k" else "-" end),
-          ($d.state + (if $d.stuck then " STUCK" else "" end)),
-          (if $w.state == $d.state and ($w.since | type) == "number" then $now - $w.since else 0 end),
-          $d.why ] | @tsv' |
-      while IFS='	' read -r c1 c2 c3 c4 c5 c6; do
-        printf '%-6s %-28s %7s %-21s %7s  %s\n' "$c1" "$c2" "$c3" "$c4" "$(dur "$c5")" "$c6"
-      done
+    if [ "$st_n" -ge "$st_max" ]; then wait -n; st_n=$((st_n - 1)); fi
+    (status_row "$pn" >"$st_tmp/$pn") &
+    st_n=$((st_n + 1))
+  done
+  wait
+  unset bg_ppids
+  st_rows=0
+  for pn in $(panes); do
+    [ -s "$st_tmp/$pn" ] || continue
+    cat -- "$st_tmp/$pn"
     st_rows=$((st_rows + 1))
   done
+  rm -rf -- "$st_tmp"
   [ "$st_rows" -gt 0 ] || printf '(no Claude Code session in a tmux pane is tracked)\n'
+}
+
+# status_row PANE: its status line, or nothing (no pane file, no decision).
+status_row() {
+  gather "$1" || return 0
+  facts="$g_facts"
+  d="$(decide "$facts")"
+  [ -n "$d" ] || return 0
+  printf '%s\n%s\n' "$facts" "$d" | jq -rs --argjson now "$st_now" '
+    .[0] as $f | .[1] as $d
+    | ($f.watch // {}) as $w
+    | [ "%\($f.pane)",
+        (($f.root // "-") | split("/") | last | .[0:28]),
+        (if ($f.tokens | type) == "number" then "\(($f.tokens / 1000) | floor)k" else "-" end),
+        ($d.state + (if $d.stuck then " STUCK" else "" end)),
+        (if $w.state == $d.state and ($w.since | type) == "number" then $now - $w.since else 0 end),
+        $d.why ] | @tsv' |
+    while IFS='	' read -r c1 c2 c3 c4 c5 c6; do
+      printf '%-6s %-28s %7s %-21s %7s  %s\n' "$c1" "$c2" "$c3" "$c4" "$(dur "$c5")" "$c6"
+    done
 }
 
 case "$mode" in
