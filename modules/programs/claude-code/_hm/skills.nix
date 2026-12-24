@@ -613,11 +613,22 @@ in
           accountSkillsDir="${runtimePath}/.claude-${accountName}/skills"
           $DRY_RUN_CMD mkdir -p "$accountSkillsDir"
 
+          # claude.ai skill sync writes <config>/skills/synced/ at session start;
+          # a skills dir that is (or links into) the read-only store blocks it.
+          case "$(readlink -f "$accountSkillsDir" 2>/dev/null)" in
+            /nix/store/*)
+              echo "  ⚠️  $accountSkillsDir resolves into /nix/store: claude.ai skill sync cannot create synced/" >&2
+              ;;
+          esac
+
           # Prune skill directories that are no longer declared
           if [[ -d "$accountSkillsDir" ]]; then
             for existing in "$accountSkillsDir"/*/; do
               [[ -d "$existing" ]] || continue
               skillName="$(basename "$existing")"
+              # synced/ is owned by Claude Code's claude.ai skill sync: never prune,
+              # clean or replace it (docs: code.claude.com/docs/en/skills).
+              [[ "$skillName" == "synced" ]] && continue
               found=0
               for declared in "''${declaredSkills[@]}"; do
                 if [[ "$skillName" == "$declared" ]]; then
@@ -674,6 +685,10 @@ in
       {
         assertion = all (name: builtinSkillDefs ? ${name}) (attrNames enabledBuiltins);
         message = "Unknown builtin skill(s) enabled. Available: ${concatStringsSep ", " (attrNames builtinSkillDefs)}";
+      }
+      {
+        assertion = !(allSkills ? synced);
+        message = "programs.claude-code.skills: no skill may be named 'synced' (reserved for Claude Code's claude.ai skill sync directory).";
       }
     ];
   };

@@ -58,9 +58,9 @@
 - Aligned output is measured in DISPLAY CELLS, not characters: most emoji/CJK are 2 cells, `U+FE0F` flips widths, `column -t` misaligns emoji. Use emoji sets that are all 2 cells with no variation selector.
 - Layered systems (stacks, call paths, pipelines): LEAD with a small ASCII tree, `├─ layer  ──► role`, CAPS on the layer under discussion, then prose.
 - Copy-paste content never goes in chat code fences: put it in a temp `.md` sent with `SendUserFile`. (Not for content sent straight to an API.)
-- **Message drafts for people** (Teams/Slack post, DM, email, MR/issue comment): plain markdown with links embedded in the claim words (`[p0-factory green](<job-url>)`), never bare trailing URLs, never `>` block quotes (they paste as a grey block). Deliver as a `.md` via `SendUserFile`; the owner copies from the rendered page. Never `clip.exe` a draft (raw markdown pastes unformatted).
+- **Message drafts for people** (Teams/Slack post, DM, email, MR/issue comment): plain markdown with links embedded in the claim words (`[p0-factory green](<job-url>)`), never bare trailing URLs, never `>` block quotes (they paste as a grey block). **When the `paste-ready-message` skill is available (synced from claude.ai), deliver drafts exactly as it says; it overrides the delivery rules in this bullet and the one above.** Without that skill: deliver as a `.md` via `SendUserFile`; the owner copies from the rendered page. Never `clip.exe` a draft (raw markdown pastes unformatted).
 <!-- when:wsl -->
-- On WSL: also `edge-focus` a message draft. `clip.exe` only for plain single-purpose text (a command, a SHA, a squash commit message); long content is also opened with `edge-focus`.
+- On WSL: also `edge-focus` a message draft delivered as a file. `clip.exe` only for plain single-purpose text (a command, a SHA, a squash commit message); long content is also opened with `edge-focus`.
 <!-- end:wsl -->
 
 ## Presenting Decisions to the User (MANDATORY)
