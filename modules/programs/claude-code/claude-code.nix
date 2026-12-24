@@ -432,6 +432,18 @@
                 (`skillListingBudgetFraction`). Null = omit (upstream default).
               '';
             };
+            overrides = mkOption {
+              type = types.attrsOf types.str;
+              default = { };
+              example = { internal-comms = "off"; morning = "off"; };
+              description = ''
+                Per-skill visibility overrides (`skillOverrides`), keyed by skill
+                name. `"off"` hides the skill from Claude Code only; skills synced
+                from claude.ai stay enabled in the web and phone apps. A bare name
+                and the `anthropic-skills:` prefixed form both match synced skills.
+                Empty = omit.
+              '';
+            };
           };
 
           # ─────────────────────────────────────────────────────────────────────
@@ -1671,6 +1683,9 @@
                 }
                 // optionalAttrs (cfg.skillSettings.listingBudgetFraction != null) {
                   skillListingBudgetFraction = cfg.skillSettings.listingBudgetFraction;
+                }
+                // optionalAttrs (cfg.skillSettings.overrides != { }) {
+                  skillOverrides = cfg.skillSettings.overrides;
                 }
                 # Plan 046 T7 — reliability / UX / attribution settings (flat top-level)
                 // t7Json
