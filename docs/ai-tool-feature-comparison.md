@@ -648,7 +648,7 @@ set). File paths are under `modules/programs/claude-code/`.
 | Freeform custom hooks (now serialized) | (any entry) | `hooks.custom` (was dead; now wired) | T5 |
 | Skill/command frontmatter | `argument-hint`, `allowed-tools`, `context: fork`, `effort`, `shell`, `paths`, `hooks`, `when_to_use`, ... | `_hm/skills.nix` custom-skill submodule | T6 |
 | Subagent frontmatter | `permissionMode`, `isolation: worktree`, `memory`, `maxTurns`, `skills`, `mcpServers`, `effort`, `background`, `color`, ... | `_hm/sub-agents.nix` `mkSubAgent` | T6 |
-| Plugin/skill settings | `extraKnownMarketplaces`, `disableBundledSkills`, `maxSkillDescriptionChars`, `skillListingBudgetFraction` | `plugins.*` / `skillSettings.*` | T6 |
+| Plugin/skill settings | `extraKnownMarketplaces`, `disableBundledSkills`, `maxSkillDescriptionChars`, `skillListingBudgetFraction`, `skillOverrides` | `plugins.*` / `skillSettings.*` | T6 |
 | Reliability / unattended | `CLAUDE_CODE_MAX_RETRIES` (≤15), `CLAUDE_CODE_RETRY_WATCHDOG`, `CLAUDE_CODE_SAFE_MODE`, `autoUpdatesChannel`, `minimumVersion`, `required{Minimum,Maximum}Version` | `reliability.*` | T7 |
 | MCP runtime timeouts | `MCP_TIMEOUT`, `MCP_TOOL_TIMEOUT`, `MAX_MCP_OUTPUT_TOKENS`, `CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT` | `mcpRuntime.*` | T7 |
 | UX | `outputStyle`, `effortLevel`, `editorMode` (persistent again) | `ux.*` | T7 |
