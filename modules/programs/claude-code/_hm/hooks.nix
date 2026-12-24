@@ -1057,17 +1057,25 @@ in
         description = ''
           Enable the deliver-check hooks. A "doc" is an existing local file
           ending .md/.html/.htm/.svg/.png/.jpg/.jpeg/.gif/.pdf named by an
-          absolute path or file:// URI (not under /nix/store); "sent" means a
-          SendUserFile call anywhere in the session listed it.
+          absolute path or file:// URI (not under /nix/store or a
+          .session-state/ dir); before a question a bare or relative name
+          that resolves (cwd, git root, user-plans/, files the session sent
+          or wrote) counts too. Every deny/block is appended to
+          ''${XDG_STATE_HOME:-~/.local/state}/claude-deliver-check/denies.log.
         '';
       };
       beforeAsk = mkOption {
         type = types.bool;
         default = true;
         description = ''
-          PreToolUse hook on AskUserQuestion: deny the question ONCE when it
-          refers to an unsent doc, telling the model to send it first and ask
-          again. The same question is never denied twice.
+          PreToolUse hook on AskUserQuestion. Prose before a tool call reaches
+          the user only as a one-line summary, so the question text must
+          carry its context. Deny the question ONCE, with reason codes, when
+          (a) it names a doc not sent with SendUserFile since the turn began
+          or the last answered question; (b) it depends on docs but has no
+          "Doc:" line or file:// link; (c) docs were sent but the call right
+          before the question is not SendUserFile. The same question is never
+          denied twice.
         '';
       };
       atStop = mkOption {
