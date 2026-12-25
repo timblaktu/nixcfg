@@ -64,10 +64,10 @@ Protects the discipline behind our numbered plan files (the ones under `user-pla
 
 You may be following a session from the Claude phone app, where a file path, a `file://` link or a browser window opened on the PC shows nothing. The only thing that reaches you there is a file the session sends with its SendUserFile tool. The always-loaded instructions say to send every doc you are meant to read, every time, without guessing whether you are remote. These two checks catch the times it forgets. Neither blocks the session for good; each nudges once and then lets go.
 
-- **Before a question** (`deliverCheck.beforeAsk`): if a question to you mentions a local doc that was never sent, the question is turned back once with "send it first, then ask again".
+- **Before a question** (`deliverCheck.beforeAsk`): whatever the session writes just before a question reaches you only as a one-line generated summary (on the terminal and on the phone), so the question itself has to carry its context. A question is turned back once, saying what to fix, when it names a doc that was not sent during this turn (or since your last answer), when it depends on a doc but has no `Doc:` line naming it, or when something other than the doc's send happened between the send and the question.
 - **At the end of a turn** (`deliverCheck.atStop`): if the last message points at a local doc that was never sent, the turn is held open once with the same instruction.
 
-A "doc" here is an existing file ending in .md, .html, .svg, .png, .jpg, .gif or .pdf. A file the session only edited (not one you should read) may trigger a nudge; the session can ignore it and finish.
+A "doc" here is an existing file ending in .md, .html, .svg, .png, .jpg, .gif or .pdf. A file the session only edited (not one you should read) may trigger a nudge; the session can ignore it and finish (or ask the same question again unchanged). Every nudge is logged to `~/.local/state/claude-deliver-check/denies.log`, so how often they fire can be measured.
 
 ## Turning a rule off
 

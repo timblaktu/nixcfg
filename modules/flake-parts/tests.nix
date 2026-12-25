@@ -150,6 +150,26 @@ in
             touch $out
           '';
 
+        # Deliver-check hook (programs.claude-code.hooks.deliverCheck): fixture
+        # transcripts. Doc detection (absolute, file://, bare/relative names),
+        # ask-mode reason codes a/b/c over the turn / answered-question
+        # window, deny-once dedupe, the deny log and stop mode.
+        deliver-check =
+          let
+            hook = pkgs.writeShellScript "deliver-check-under-test"
+              (''
+                export PATH=${lib.makeBinPath [ pkgs.jq pkgs.coreutils pkgs.gnugrep pkgs.gnused ]}:$PATH
+              '' + builtins.readFile ../programs/claude-code/_hm/deliver-check.sh);
+          in
+          pkgs.runCommand "deliver-check"
+            {
+              meta = { description = "Deliver-check hook: doc detection, ask reason codes, deny log, stop mode"; timeout = 60; };
+              nativeBuildInputs = [ pkgs.bash pkgs.jq pkgs.coreutils pkgs.gnugrep pkgs.gnused ];
+            } ''
+            bash ${../programs/claude-code/_hm/deliver-check-test.sh} ${hook}
+            touch $out
+          '';
+
         # Auto-park watcher decision (autopark-decide.jq): a pure jq function
         # from one pane's facts to {state, step, why, stuck}, driven by a table:
         # every state, each HARD GATE clause false alone (never /clear), the
