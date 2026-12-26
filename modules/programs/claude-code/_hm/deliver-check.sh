@@ -184,7 +184,7 @@ case "$mode" in
     codes="" why=""
     if [ -n "$missing" ]; then
       codes="${codes}a"
-      why="${why} [a] Not sent with SendUserFile since the turn began or the last answered question: $(list "$missing"). The user may be on the phone app, where paths, file:// links and browser windows show nothing; send each doc (display=render), even if it went out earlier."
+      why="${why} [a] Not sent with SendUserFile since the turn began or the last answered question: $(list "$missing"). The user may be on the phone app, where paths, file:// links and browser windows show nothing; send each doc (display=render), even if it went out earlier. A SendUserFile in the same parallel batch as the question does not count (the two run at once, so the card can land after the question): send in its own call, wait for its result, then ask."
     fi
     if [ -n "$refs$sentwin" ] && ! printf '%s' "$qtext" | grep -qE '(^|[[:space:]])Doc:|file://'; then
       codes="${codes}b"

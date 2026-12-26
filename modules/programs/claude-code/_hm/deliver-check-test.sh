@@ -87,6 +87,13 @@ out="$(ask "Rename the branch to foo?")"; [ -z "$out" ]; check "ask: no docs any
 newsess a1; add "$(u "go")" "$(bash_tu)"
 out="$(ask "$GOODQ")"; denied "$out" && [ "$(codes "$out")" = "a" ]; check "ask: doc never sent -> a" $?
 
+# Parallel batch: the sibling SendUserFile is not in the transcript yet when
+# the question's PreToolUse hook runs; only the question's own tool_use is.
+newsess apar; add "$(u "go")" "$(bash_tu)" "$(tu AskUserQuestion '{"questions":[]}' cur)"
+out="$(ask "$GOODQ")"; denied "$out" && [ "$(codes "$out")" = "a" ] \
+  && printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecisionReason' | grep -q 'same parallel batch'
+check "ask: send in the same parallel batch -> a, reason says send in its own call" $?
+
 newsess a2; add "$(u "first turn")" "$(send "$D")" "$(u "second turn")" "$(bash_tu)"
 out="$(ask "$GOODQ")"; denied "$out" && [ "$(codes "$out")" = "a" ]; check "ask: sent only in an earlier turn -> a" $?
 
