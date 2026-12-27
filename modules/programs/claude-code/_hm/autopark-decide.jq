@@ -45,7 +45,13 @@
 #     "resume_sid",             sid owed a resume (set on entering CLEARED)
 #     "input_empty_since",      input box empty on every capture since (null = not)
 #     "transcript_size"         transcript bytes on the last pass
+#     "auto_cleared",           resume_sid's /clear was typed by the watcher
+#     "switched_sid"            sid the model/effort switch was typed for (written first)
 #   } | null,
+#   "switch": {model, effort} | null
+#                               what to type after the watcher's /clear: the
+#                               wanted model / effort where it differs from what
+#                               the pane last ran (null = nothing to switch)
 #   "prev": {sid, ask, closeout, turn, running} | null
 #                               the previous pane sid's facts, given when the
 #                               pane sid changed since the last pass
@@ -54,13 +60,18 @@
 # OUTPUT: {state, step, why, stuck}
 #   step: "none" | "wait" | "drop" (GONE: drop pane + watch files) |
 #         "ask" (socket close-out ask) | "clear" (type /clear) |
-#         "resume-ask" (socket ask: run the next-task skill)
-#   The watcher re-gathers the facts and re-runs this right before "clear".
+#         "resume-ask" (socket ask: run the next-task skill) |
+#         "switch" (type /model and/or /effort, then resume-ask next pass)
+#   The watcher re-gathers the facts and re-runs this right before "clear",
+#   "switch" and "resume-ask".
 #
 # STATES, first match wins:
 #   GONE            claude process dead
 #   CLEARED         the pane sid changed after a gated /clear and no turn has
-#                   started in the new conversation: resume ask, once more
+#                   started in the new conversation: after the watcher's own
+#                   /clear, first the model/effort switch when one is wanted
+#                   (once, only while the box is empty and no dialog shows);
+#                   then resume ask, once more
 #                   after 3 min, then STUCK. Gated = the watcher typed it
 #                   (watch.cleared_from = old sid), or the owner typed it and
 #                   the OLD sid passed HARD GATE clauses 1-3 (clause 4, no
@@ -132,6 +143,18 @@ def base:
   | ($w.resume_sid == .sid
      or ($sid_changed and ($w.cleared_from != null and $w.cleared_from == $w.sid or $prev_gate))) as $owed
   | (if $w.resume_sid == .sid then ($w.attempts // 0) else 0 end) as $att
+  # The watcher typed this /clear itself (not the owner): on the pass that sees
+  # the sid change, cleared_from = the old sid; later passes go by the
+  # watcher's record of that (watch.auto_cleared, written on entering CLEARED).
+  | (if $w.resume_sid == .sid then ($w.auto_cleared // false)
+     else ($sid_changed and $w.cleared_from != null and $w.cleared_from == $w.sid) end) as $auto_cleared
+  # Model/effort switch before the first resume ask: only after the watcher's
+  # own /clear (the owner may be at a pane they cleared), once per sid, only
+  # while it is safe to type (empty input box, no dialog); otherwise skipped,
+  # never at the cost of the resume ask.
+  | ($auto_cleared and $w.switched_sid != .sid
+     and ((.switch.model // null) != null or (.switch.effort // null) != null)
+     and .input_empty and ((.dialog // false) | not)) as $switch_due
   | ($now - (($w.step_at | num) // 0)) as $since_step
   # A close-out ask is due: none yet; or the last ask is 10 min old and either
   # a close-out finished since it (voided or out of order: last ask <= end
@@ -160,7 +183,10 @@ def base:
   if (.alive | not) then {state: "GONE", step: "drop", why: "claude process gone"}
 
   elif $owed and (.has_turn | not) then
-    (if $att == 0 then {state: "CLEARED", step: "resume-ask", why: "cleared; asking it to run the next-task skill"}
+    (if $att == 0 and $switch_due then
+       {state: "CLEARED", step: "switch",
+        why: "cleared; switching to \([.switch.model, .switch.effort | strings] | join(" / ")) before the resume ask"}
+     elif $att == 0 then {state: "CLEARED", step: "resume-ask", why: "cleared; asking it to run the next-task skill"}
      elif $since_step < resume_retry then {state: "CLEARED", step: "wait", why: "resume asked \($since_step) s ago, no turn yet"}
      elif $att < resume_max then {state: "CLEARED", step: "resume-ask", why: "no turn \(resume_retry) s after the resume ask; asking again"}
      else {state: "CLEARED", step: "none", why: "resume asked \($att) times, no turn started", stuck: true} end)
