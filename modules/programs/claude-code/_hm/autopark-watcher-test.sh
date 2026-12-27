@@ -342,6 +342,76 @@ check 'timeout: the other pane still got its ask' '[ "$(sock_lines 7091)" = 1 ]'
 check 'joblog: a row per pane with runtime and exit' \
   '[ "$(awk -F"\t" "NR > 1" "$dir/watch/.joblog-pass-one" | wc -l)" = "$(ls "$dir"/panes/*.json | wc -l)" ]'
 
+N=$((N + 10000))
+# --- S. Model/effort switch after the watcher's OWN /clear (AUTOPARK_MODEL /
+#     AUTOPARK_EFFORT set): typed once, then the resume ask; never when the
+#     pane already runs the wanted model, never after an owner-typed /clear,
+#     never into a dialog; a switch that gets no reply still leads to the ask.
+# stdout_on_enter PANE TRANSCRIPT: each Enter appends the built-in command's
+# <local-command-stdout> echo (what /model and /effort write).
+stdout_on_enter() {
+  printf '%s\n' "printf '%s\\n' '{\"type\":\"user\",\"isSidechain\":false,\"message\":{\"role\":\"user\",\"content\":\"<local-command-stdout>Set model</local-command-stdout>\"}}' >>'$2'" >"$FAKE/onenter.$1"
+}
+seen_set() { # seen_set PANE MODEL EFFORT: the watch file's last-seen model/effort
+  jq -c --arg m "$2" --arg e "$3" '.seen_model = $m | .seen_effort = $e' "$dir/watch/$1.json" >"$work/x" && mv -f "$work/x" "$dir/watch/$1.json"
+}
+sw() { AUTOPARK_MODEL=opus AUTOPARK_EFFORT=high run_pass "$1"; }
+# S1: seen sonnet/medium -> /model opus + /effort high, each once, then resume.
+cleared 20 6020 s1o s1n
+seen_set 20 claude-sonnet-5-5 medium
+stdout_on_enter 20 "$work/s1o/new.jsonl"
+sw $N
+check 'S1 own /clear, other model+effort -> /model opus and /effort high typed once each' \
+  '[ "$(grep -c -- "-t %20 -l /model opus" "$FAKE/keys")" = 1 ] && [ "$(grep -c -- "-t %20 -l /effort high" "$FAKE/keys")" = 1 ] && [ "$(keys_for 20)" = 4 ]'
+check 'S1 switch: switched_sid written, SWITCH logged, no resume ask yet' \
+  '[ "$(watch 20 .switched_sid)" = s1n ] && [ "$(loglines "s1n %20 SWITCH CLEARED")" = 1 ] && [ "$(sock_lines 6020)" = 0 ]'
+check 'S1 the /model and /effort echoes are not a turn' '[ "$(watch 20 .has_turn)" = false ]'
+sw $((N + 10))
+check 'S1 next pass -> resume ask, nothing more typed' \
+  '[ "$(sock_lines 6020)" = 1 ] && [ "$(keys_for 20)" = 4 ] && [ "$(loglines "s1n %20 RESUME CLEARED")" = 1 ]'
+sw $((N + 300))
+check 'S1 resume re-ask: still no second switch for this sid' '[ "$(sock_lines 6020)" = 2 ] && [ "$(keys_for 20)" = 4 ]'
+# S2: an alias matches the full id it names; effort equal -> nothing to switch.
+cleared 21 6021 s2o s2n
+seen_set 21 claude-opus-5-5 high
+sw $N
+check 'S2 already on the wanted model/effort -> no switch, resume ask' '[ "$(keys_for 21)" = 0 ] && [ "$(sock_lines 6021)" = 1 ]'
+# S3: only the effort differs -> only /effort typed.
+cleared 22 6022 s3o s3n
+seen_set 22 claude-opus-5-5 low
+stdout_on_enter 22 "$work/s3o/new.jsonl"
+sw $N
+check 'S3 only effort differs -> only /effort high typed' \
+  '[ "$(grep -c -- "-t %22 -l /effort high" "$FAKE/keys")" = 1 ] && [ "$(keys_for 22)" = 2 ]'
+# S4: the owner typed /clear after a gated close-out -> resume ask, no switch.
+complete 23 6023 s4o
+seen_set 23 claude-sonnet-5-5 medium
+mkdir -p "$work/s4n"
+printf '%s\n' '{"type":"user","isSidechain":false,"isMeta":true,"message":{"role":"user","content":"hook context"}}' >"$work/s4n/t.jsonl"
+jq -cn --arg t "$work/s4n/t.jsonl" --arg r "$work/s4o" '{pane: "23", sid: "s4n", transcript: $t, root: $r, claude_pid: 6023, source: "clear", at: 3}' >"$dir/panes/23.json"
+sw $N
+check 'S4 owner-typed /clear -> resume ask, nothing typed' '[ "$(keys_for 23)" = 0 ] && [ "$(sock_lines 6023)" = 1 ]'
+# S5: a dialog on screen -> no switch, the resume ask still goes out.
+cleared 24 6024 s5o s5n
+seen_set 24 claude-sonnet-5-5 medium
+printf '%s\n' 'Switch model?' '' '❯ 1. Yes' '  2. No' >"$FAKE/screen.24"
+sw $N
+check 'S5 dialog open -> no switch typed, resume ask' '[ "$(keys_for 24)" = 0 ] && [ "$(sock_lines 6024)" = 1 ]'
+# S6: /model typed but no echo within AUTOPARK_SWITCH_WAIT -> FAIL logged,
+#     /effort not typed, next pass still asks to resume.
+cleared 25 6025 s6o s6n
+seen_set 25 claude-sonnet-5-5 medium
+AUTOPARK_SWITCH_WAIT=1 sw $N
+check 'S6 no reply to /model -> FAIL switch logged, /effort not typed' \
+  '[ "$(loglines "s6n %25 FAIL switch CLEARED")" = 1 ] && [ "$(keys_for 25)" = 2 ] && [ "$(watch 25 .switched_sid)" = s6n ]'
+sw $((N + 10))
+check 'S6 next pass -> resume ask anyway, nothing more typed' '[ "$(sock_lines 6025)" = 1 ] && [ "$(keys_for 25)" = 2 ]'
+# S7: AUTOPARK_MODEL/EFFORT unset -> the switch step never happens.
+cleared 26 6026 s7o s7n
+seen_set 26 claude-sonnet-5-5 medium
+run_pass $N
+check 'S7 nothing wanted -> no switch, resume ask' '[ "$(keys_for 26)" = 0 ] && [ "$(sock_lines 6026)" = 1 ]'
+
 # --- K. One watcher: `run` exits while another holds the lock.
 exec 8>"$dir/watch.lock"
 flock -n 8
