@@ -193,6 +193,7 @@ let
       "continue-cli"
       "continue-inject"
       "decision-capture"
+      "deliver-check"
       "opencode-json-syntax"
       "opencode-mcp-structure"
       "skill-injection-awscli"
