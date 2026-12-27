@@ -170,6 +170,13 @@ ev prompt
 if [ "$(jget "$pf" '.sid + "," + .source')" = facts,hook ]; then pass 'prompt re-points a pane file naming another session'; else fail "prompt re-points the pane ($(cat "$pf" 2>/dev/null))"; fi
 rm -f "$facts/turns/facts.json"
 tf="$facts/turns/$sid.json"
+for c in '/model claude-opus-5-6' '/effort medium' '/clear'; do
+  ev prompt "$(jq -cn --arg p "$c" '{prompt: $p}')" >/dev/null
+done
+if [ ! -e "$tf" ]; then pass '/model, /effort, /clear record no turn start'; else fail "/model, /effort, /clear record no turn start ($(cat "$tf"))"; fi
+ev prompt '{"prompt":"/modelx is not /model"}' >/dev/null
+if [ -e "$tf" ]; then pass 'a prompt merely starting with /model... records a turn'; else fail 'a prompt starting with /modelx records a turn'; fi
+rm -f "$tf"
 ev prompt
 if [ "$(jget "$tf" '(.started_at | type) + "," + (.continues | tostring)')" = number,0 ]; then pass 'prompt records started_at, continues=0'; else fail "prompt records started_at ($(cat "$tf" 2>/dev/null))"; fi
 ev stop '{"last_assistant_message":"hello"}' >/dev/null

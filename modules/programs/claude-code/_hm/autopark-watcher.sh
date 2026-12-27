@@ -35,6 +35,8 @@
 #                         and per-worktree override files)
 #   AUTOPARK_TMUX_STATE   the tmux-cmd-state writer ("" = no STUCK marker)
 #   AUTOPARK_INTERVAL     seconds between passes (20)
+#   AUTOPARK_MODEL, AUTOPARK_EFFORT  what to type with /model and /effort after
+#                         the watcher's own /clear ("" = never switch)
 # Test seams: AUTOPARK_NOW (clock), AUTOPARK_PROC_ROOT (/proc),
 # AUTOPARK_SOCK_DIR ($XDG_RUNTIME_DIR/cc-socks).
 set -u
@@ -96,6 +98,38 @@ tokens_of() {
   ' 2>/dev/null | tail -n 1
 }
 
+# seen_of TRANSCRIPT: "MODEL<TAB>EFFORT" the last main-thread reply ran with
+# (requestedModel, else message.model; effort), "-" for an unknown field.
+# Nothing when the transcript has no real reply yet (just after /clear).
+seen_of() {
+  [ -r "$1" ] || return 0
+  tail -n 1000 -- "$1" 2>/dev/null | jq -Rr '
+    fromjson?
+    | select(.type == "assistant" and (.isSidechain | not))
+    | [(.requestedModel // .message.model // null), (.effort // null)]
+    | select(.[0] != null and .[0] != "<synthetic>")
+    | map(if . == null or . == "" then "-" else tostring end) | @tsv
+  ' 2>/dev/null | tail -n 1
+}
+
+# switch_of SEEN_MODEL SEEN_EFFORT: the switch facts for decide.jq, from the
+# wanted AUTOPARK_MODEL / AUTOPARK_EFFORT ("" = do not switch). A wanted alias
+# (opus, sonnet, ...) matches any full id that contains it; an unknown seen
+# value ("-") counts as different.
+switch_of() {
+  jq -cn --arg wm "${AUTOPARK_MODEL:-}" --arg we "${AUTOPARK_EFFORT:-}" --arg sm "$1" --arg se "$2" '
+    def same($w; $s): $s == $w or (($w | startswith("claude-") | not) and ($s | contains($w)));
+    {model: (if $wm == "" or same($wm; $sm) then null else $wm end),
+     effort: (if $we == "" or $we == $se then null else $we end)}'
+}
+
+# local_cmd (jq def): the echo of a built-in /clear, /model or /effort (its
+# caveat, command-name and stdout user entries) - not a turn. The watcher types
+# /model and /effort into a cleared session before its resume ask.
+# shellcheck disable=SC2016
+local_cmd='def local_cmd: .type == "user" and (.message.content | type) == "string"
+  and (.message.content | test("<command-name>/(clear|model|effort)</command-name>") or test("^\\s*<local-command-")); '
+
 # running_of TRANSCRIPT SIZE [ENDED]: true when a turn runs. With SIZE
 # (transcript bytes at the last turn end, from the Stop hook): the bytes after
 # it hold a main-thread user/assistant entry or a queue enqueue that is not
@@ -111,16 +145,16 @@ running_of() {
   if num "${2:-}"; then
     ro_end="${3:-}"
     num "$ro_end" || ro_end=-1
-    tail -c +"$(($2 + 1))" -- "$1" 2>/dev/null | head -n 500 | jq -nR --argjson e "$ro_end" '
+    tail -c +"$(($2 + 1))" -- "$1" 2>/dev/null | head -n 500 | jq -nR --argjson e "$ro_end" "$local_cmd"'
       def after_end: ([.timestamp | strings | sub("\\.[0-9]+"; "") | fromdateiso8601?] | first) as $t
         | $t == null or $t > $e;
-      any(inputs | fromjson? | objects;
+      any(inputs | fromjson? | objects | select(local_cmd | not);
         (((.type == "user" or .type == "assistant") and (.isSidechain | not))
          or (.type == "queue-operation" and .operation == "enqueue"))
         and after_end)' 2>/dev/null || printf false
   else
-    tail -n 200 -- "$1" 2>/dev/null | jq -nR '
-      [inputs | fromjson? | objects] as $e
+    tail -n 200 -- "$1" 2>/dev/null | jq -nR "$local_cmd"'
+      [inputs | fromjson? | objects | select(local_cmd | not)] as $e
       | ([$e | to_entries[] | select((.value.type == "user" or .value.type == "assistant") and (.value.isSidechain | not)) | .key] | last) as $l
       | if $l == null then false
         else ($e[$l].type == "user"
@@ -145,7 +179,7 @@ has_turn_of() {
       or (.type == "user" and (.isMeta | not)
           and ((.message.content | type) != "string"
                or (.message.content
-                   | (test("<command-name>/clear</command-name>") or test("^\\s*<local-command-")) | not))))' \
+                   | (test("<command-name>/(clear|model|effort)</command-name>") or test("^\\s*<local-command-")) | not))))' \
     <"$1" 2>/dev/null || printf false
 }
 
@@ -275,8 +309,8 @@ gather() {
 $(printf '%s' "$g_pj" | jq -r 'def d: if . == null or . == "" then "-" else tostring end; [(.sid | d), (.transcript | d), (.root | d), (.claude_pid | d)] | @tsv')
 EOF
   g_w="$(jfile "$dir/watch/$g_p.json")"
-  IFS='	' read -r g_wsid g_wsize g_wtok g_whas g_wtp g_wroot <<EOF
-$(printf '%s' "$g_w" | jq -r 'def d: if . == null or . == "" then "-" else tostring end; [(.sid | d), (.transcript_size | d), (.tokens | d), (.has_turn // false | tostring), (.transcript | d), (.root | d)] | @tsv')
+  IFS='	' read -r g_wsid g_wsize g_wtok g_whas g_wtp g_wroot g_wsm g_wse <<EOF
+$(printf '%s' "$g_w" | jq -r 'def d: if . == null or . == "" then "-" else tostring end; [(.sid | d), (.transcript_size | d), (.tokens | d), (.has_turn // false | tostring), (.transcript | d), (.root | d), (.seen_model | d), (.seen_effort | d)] | @tsv')
 EOF
   g_now="$(now_s)"
   g_alive=false
@@ -293,6 +327,20 @@ EOF
   if [ "$g_wsid" = "$g_sid" ] && [ "$g_wsize" = "$g_size" ] && num "$g_wtok"; then g_tok="$g_wtok"
   else g_tok="$(tokens_of "$g_tp")"; fi
   num "$g_tok" || g_tok=null
+  # Model/effort the pane last ran with: from this transcript when it changed,
+  # else the watch file's, which carries the old session's across a /clear (a
+  # cleared transcript has no reply yet).
+  g_sm="$g_wsm" g_se="$g_wse"
+  if [ "$g_wsid" != "$g_sid" ] || [ "$g_wsize" != "$g_size" ] || [ "$g_sm" = - ]; then
+    g_seen="$(seen_of "$g_tp")"
+    if [ -n "$g_seen" ]; then
+      IFS='	' read -r g_sm g_se <<EOF
+$g_seen
+EOF
+    fi
+  fi
+  if [ -n "${AUTOPARK_MODEL:-}${AUTOPARK_EFFORT:-}" ]; then g_switch="$(switch_of "$g_sm" "$g_se")"; else g_switch=null; fi
+  [ -n "$g_switch" ] || g_switch=null
   # has_turn: the transcript shows a turn, or UserPromptSubmit already recorded
   # a prompt for this sid (the owner typed; the transcript may lag behind).
   if [ "$g_wsid" = "$g_sid" ] && [ "$g_whas" = true ]; then g_has=true
@@ -324,10 +372,11 @@ EOF
     --argjson thr "$g_thr" --argjson mar "$g_mar" --argjson size "$g_size" --argjson run "${g_run:-false}" \
     --argjson has "${g_has:-false}" --argjson turn "$g_turn" --argjson ask "$g_ask" --argjson co "$g_co" \
     --argjson bg "$g_bg" --argjson dialog "$g_dialog" --argjson empty "$g_empty" --argjson w "$g_w" \
-    --argjson prev "$g_prev" --argjson pj "$g_pj" '
+    --argjson prev "$g_prev" --argjson pj "$g_pj" --argjson sw "$g_switch" --arg sm "$g_sm" --arg se "$g_se" '
     {now: $now, alive: true, pane: $p, sid: $s, tokens: $tok, threshold: $thr, margin: $mar,
      transcript_size: $size, running: $run, has_turn: $has, turn: $turn, ask: $ask, closeout: $co,
-     bg_tasks: $bg, dialog: $dialog, input_empty: $empty, watch: $w, prev: $prev,
+     bg_tasks: $bg, dialog: $dialog, input_empty: $empty, watch: $w, prev: $prev, switch: $sw,
+     seen: {model: (if $sm == "-" then null else $sm end), effort: (if $se == "-" then null else $se end)},
      root: $pj.root, transcript: $pj.transcript, claude_pid: $pj.claude_pid}')"
   [ -n "$g_facts" ]
 }
@@ -362,6 +411,61 @@ record_socket_ask() {
     --argjson t "$2" --argjson n "$(now_s)"
 }
 
+# switch_pane PANE TRANSCRIPT MODEL EFFORT: type `/model MODEL` and/or
+# `/effort EFFORT` (an empty one is skipped) into a just-cleared pane; stdout =
+# one line saying what happened, exit 1 = not done. One pane at a time (a host
+# lock, $dir/switch.lock): each command rewrites the session's --settings file,
+# which every pane of an account shares. Each command must show its
+# <local-command-stdout> in the transcript within AUTOPARK_SWITCH_WAIT (15) s
+# before the next is typed. Right after /clear Claude Code asks nothing for
+# either; a dialog that shows anyway (a warm cache asks "Switch model?") is
+# dismissed with Escape (= keep the model) and nothing more is typed.
+switch_pane() {
+  exec 8>"$dir/switch.lock"
+  if ! flock -w "${AUTOPARK_SWITCH_LOCK_WAIT:-60}" 8; then
+    exec 8>&-
+    printf 'another pane held the switch lock for %s s; nothing typed' "${AUTOPARK_SWITCH_LOCK_WAIT:-60}"
+    return 1
+  fi
+  sp_done=""
+  for sp_c in "${3:+/model $3}" "${4:+/effort $4}"; do
+    [ -n "$sp_c" ] || continue
+    read -r sp_dialog sp_empty <<EOF
+$(screen_of "$1")
+EOF
+    if [ "$sp_dialog" = true ] || [ "$sp_empty" != true ]; then
+      printf '%sstopped before %s: input box not empty or a dialog shows' "${sp_done:+$sp_done; }" "$sp_c"
+      exec 8>&-
+      return 1
+    fi
+    sp_sz="$(stat -c %s -- "$2" 2>/dev/null || printf 0)"
+    if ! { tmux send-keys -t "%$1" -l "$sp_c" && tmux send-keys -t "%$1" Enter; }; then
+      printf '%ssend-keys failed for %s' "${sp_done:+$sp_done; }" "$sp_c"
+      exec 8>&-
+      return 1
+    fi
+    sp_ok=false sp_i=0
+    while [ "$sp_i" -lt $((${AUTOPARK_SWITCH_WAIT:-15} * 2)) ]; do
+      if tail -c +"$((sp_sz + 1))" -- "$2" 2>/dev/null | grep -qF '<local-command-stdout>'; then sp_ok=true; break; fi
+      sleep 0.5
+      sp_i=$((sp_i + 1))
+    done
+    if [ "$sp_ok" != true ]; then
+      sp_why="no reply in ${AUTOPARK_SWITCH_WAIT:-15} s"
+      if [ "$(screen_of "$1" | cut -d' ' -f1)" = true ]; then
+        tmux send-keys -t "%$1" Escape
+        sp_why="a dialog showed; Escape sent (model kept)"
+      fi
+      printf '%s%s: %s' "${sp_done:+$sp_done; }" "$sp_c" "$sp_why"
+      exec 8>&-
+      return 1
+    fi
+    sp_done="${sp_done:+$sp_done, }$sp_c"
+  done
+  exec 8>&-
+  printf 'typed %s' "$sp_done"
+}
+
 # marker PANE STATE: the tmux-cmd-state writer for another pane: it addresses
 # the pane through TMUX/TMUX_PANE, which a service does not have.
 tmux_sock=""
@@ -381,7 +485,7 @@ pass_one() {
   d="$(decide "$facts")"
   [ -n "$d" ] || { say "$g_sid" "$p" "FAIL decide: no decision for these facts"; return 0; }
   step="$(printf '%s' "$d" | jq -r .step)"
-  if [ "$step" = clear ] || [ "$step" = resume-ask ]; then
+  if [ "$step" = clear ] || [ "$step" = resume-ask ] || [ "$step" = switch ]; then
     # Right before acting: gather and decide again; only the same step acts.
     # For the resume ask this is the last look at the owner: a prompt typed
     # into the cleared session since the first gather (the owner ran
@@ -414,12 +518,16 @@ pass_one() {
         since: (if $w.state == $d.state then ($w.since // $now) else $now end),
         sid: $f.sid, root: $f.root, transcript: $f.transcript,
         transcript_size: $f.transcript_size, tokens: $f.tokens, has_turn: $f.has_turn,
+        seen_model: $f.seen.model, seen_effort: $f.seen.effort,
         input_empty_since: (if $f.input_empty then (if $w.sid == $f.sid then ($w.input_empty_since // $now) else $now end) else null end),
         why: $d.why, stuck: ($d.stuck // false), marked: (($d.stuck // false) and $mk), pass_at: $now}
-    | if ($st == "ask" or $st == "clear" or $st == "resume-ask") then .last_step = $st | .step_at = $now else . end
+    | if ($st == "ask" or $st == "clear" or $st == "resume-ask" or $st == "switch") then .last_step = $st | .step_at = $now else . end
     | if $st == "clear" then .cleared_from = $f.sid else . end
+    | if $st == "switch" then .switched_sid = $f.sid else . end
     | if $d.state == "CLEARED" then
         .attempts = ((if $w.resume_sid == $f.sid then ($w.attempts // 0) else 0 end) + (if $st == "resume-ask" then 1 else 0 end))
+        | .auto_cleared = (if $w.resume_sid == $f.sid then ($w.auto_cleared // false)
+                           else ($w.sid != $f.sid and $w.cleared_from != null and $w.cleared_from == $w.sid) end)
         | .resume_sid = $f.sid
       else . end')"
   state="$(printf '%s' "$d" | jq -r .state)"
@@ -438,6 +546,15 @@ pass_one() {
       if tmux send-keys -t "%$p" -l '/clear' && tmux send-keys -t "%$p" Enter; then
         say "$g_sid" "$p" "CLEAR $state: $why"
       else say "$g_sid" "$p" "FAIL clear: send-keys failed"; fi
+      ;;
+    switch)
+      # switched_sid is in the watch record BEFORE anything is typed: whatever
+      # happens next, the next pass goes on to the resume ask.
+      put "$dir/watch/$p.json" "$w_new" || { say "$g_sid" "$p" "FAIL switch: cannot write the watch record; nothing typed"; return 0; }
+      if sw_r="$(switch_pane "$p" "$g_tp" "$(printf '%s' "$facts" | jq -r '.switch.model // empty')" \
+        "$(printf '%s' "$facts" | jq -r '.switch.effort // empty')")"; then
+        say "$g_sid" "$p" "SWITCH $state: $why: $sw_r"
+      else say "$g_sid" "$p" "FAIL switch $state: $sw_r"; fi
       ;;
     resume-ask)
       put "$dir/watch/$p.json" "$w_new"

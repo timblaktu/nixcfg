@@ -78,9 +78,10 @@
           debug = mkEnableOption "debug output for all components";
 
           defaultModel = mkOption {
-            type = types.enum [ "sonnet" "opus" "haiku" ];
+            type = types.either (types.enum [ "sonnet" "opus" "haiku" ]) (types.strMatching "claude-[-a-z0-9.]+([[]1m[]])?");
             default = "sonnet";
-            description = "Default Claude model";
+            example = "claude-opus-5-5";
+            description = "Default Claude model: an alias (sonnet, opus, haiku) or a full model id (claude-...).";
           };
 
           aiGuidance = mkOption {
@@ -1005,9 +1006,9 @@
                 };
 
                 model = mkOption {
-                  type = types.nullOr (types.enum [ "sonnet" "opus" "haiku" ]);
+                  type = types.nullOr (types.either (types.enum [ "sonnet" "opus" "haiku" ]) (types.strMatching "claude-[-a-z0-9.]+([[]1m[]])?"));
                   default = null;
-                  description = "Default model for this account (null means use global default)";
+                  description = "Default model for this account: an alias or a full model id (claude-...); null means use the global default";
                 };
 
                 api = {
