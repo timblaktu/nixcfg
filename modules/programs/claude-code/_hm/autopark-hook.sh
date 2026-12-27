@@ -362,8 +362,14 @@ case "$mode" in
 
   # UserPromptSubmit: a new turn starts, and the owner's own prompt resets the
   # auto-continue counter. tmuxStatus maps the same event to `running`.
+  # /clear, /model and /effort are not turns: the hook also fires for these
+  # built-in commands, and the watcher types /model and /effort into a cleared
+  # session before its resume ask (a recorded start would cancel that ask).
   prompt)
     ensure_pane
+    case "$(field prompt)" in
+      /clear | /clear\ * | /model | /model\ * | /effort | /effort\ *) exit 0 ;;
+    esac
     fact_put "$turns_file" '.sid = $s | .started_at = $n | .continues = 0 | del(.cont_size, .cont_at)' \
       --arg s "$sid" --argjson n "$(now_s)" || true
     ;;
