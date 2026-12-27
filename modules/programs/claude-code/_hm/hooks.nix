@@ -301,6 +301,8 @@ let
       export AUTOPARK_STOP_MARGIN=${toString cfg.autoPark.stopMarginTokens}
       export AUTOPARK_INTERVAL=''${AUTOPARK_INTERVAL:-${toString cfg.autoPark.autoClear.intervalSeconds}}
       export AUTOPARK_TMUX_STATE=${lib.optionalString cfg.tmuxStatus.enable "${tmuxCmdState.mkHelper { }}/bin/tmux-cmd-state"}
+      export AUTOPARK_MODEL=${lib.escapeShellArg (toString cfg.autoPark.autoClear.model)}
+      export AUTOPARK_EFFORT=${lib.escapeShellArg (toString cfg.autoPark.autoClear.effort)}
     '' + builtins.readFile ./autopark-watcher.sh);
   autoparkCli = pkgs.writeShellScriptBin "claude-autopark" ''exec ${autoparkWatcherScript} "$@"'';
   autoparkWatcherOn = cfg.autoPark.enable && cfg.autoPark.autoClear.enable && pkgs.stdenv.hostPlatform.isLinux;
@@ -1503,7 +1505,9 @@ in
           dialog and an input box empty for 30 s), then a socket ask to run the
           next-task skill (never once the owner has typed into the cleared
           session). No hook, API or model tool can run /clear (it is a
-          keystroke command), so `/clear` is the only key the watcher types.
+          keystroke command), so the watcher types `/clear`, and right after
+          its own `/clear` also `/model` and `/effort` when `model` / `effort`
+          differ from what the session last ran.
           A pane that does not move for 30 min is marked STUCK (red tmux
           marker). `claude-autopark status` shows every pane's state and why it
           waits. Log: $XDG_RUNTIME_DIR/claude-autopark/autoclear.log.
@@ -1515,6 +1519,35 @@ in
         type = types.ints.positive;
         default = 20;
         description = "Seconds between two passes of the auto-park watcher over all panes.";
+      };
+      model = mkOption {
+        type = types.nullOr types.str;
+        default = cfg.defaultModel;
+        defaultText = lib.literalExpression "config.programs.claude-code.defaultModel";
+        example = "claude-opus-5-5";
+        description = ''
+          Model every parked session runs after the watcher's own `/clear`:
+          before the resume ask the watcher types `/model <this>` into the
+          cleared session when its last reply ran a different model. An alias
+          (`opus`, `sonnet`, ...) counts as matching any full id containing
+          it; a full id (`claude-...`) must match exactly. Only after a
+          `/clear` the watcher typed (never one you typed), one pane at a time,
+          and a switch that fails or gets no reply in 15 s is skipped (the
+          resume ask still follows). Null: never type /model. The value is
+          global (one watcher serves every account).
+        '';
+      };
+      effort = mkOption {
+        type = types.nullOr (types.enum [ "low" "medium" "high" "xhigh" ]);
+        default = cfg.ux.effortLevel;
+        defaultText = lib.literalExpression "config.programs.claude-code.ux.effortLevel";
+        example = "high";
+        description = ''
+          Reasoning effort every parked session runs after the watcher's own
+          `/clear`: the watcher types `/effort <this>` when the session's last
+          reply ran a different effort, under the same rules as `model`.
+          Null: never type /effort.
+        '';
       };
     };
   };

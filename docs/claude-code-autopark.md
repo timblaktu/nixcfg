@@ -545,11 +545,44 @@ sequenceDiagram
 
 The branches are checked top to bottom, in the same order as the table in [auto-continue](#auto-continue-at-the-end-of-a-turn).
 
+### Model and effort after the watcher's `/clear`
+
+A running session keeps the model and effort it started with: a settings.json change does not reach it, not even after `/clear`; only `/model` and `/effort` typed into the session do. So the watcher sets them at the one moment it is already typing into a pane nobody is using: right after its own `/clear`, before the resume ask.
+
+```mermaid
+---
+title: "Model/effort switch between the watcher's /clear and its resume ask"
+---
+sequenceDiagram
+  autonumber
+  participant Watcher
+  participant New as fresh session
+  participant Files as watch file + transcript
+  Watcher->>New: types /clear (sid changes)
+  Watcher->>Files: last model/effort of the OLD session (kept in watch/<pane>.json)
+  alt differs from autoClear.model / autoClear.effort, input box empty, no dialog
+    Watcher->>Files: switched_sid = new sid (written before typing)
+    Watcher->>New: /model <id>, waits for its output (15 s), then /effort <level>
+    Note over Watcher: one pane at a time (switch.lock): each command rewrites the shared --settings file
+  else already the same, or not safe to type
+    Note over Watcher: nothing typed
+  end
+  Watcher->>New: resume ask (next pass)
+```
+
+| setting | default | meaning |
+|---|---|---|
+| `autoPark.autoClear.model` | `defaultModel` | `/model` target; an alias (`opus`) matches any full id containing it, a full id (`claude-...`) must match exactly; null = never switch |
+| `autoPark.autoClear.effort` | `ux.effortLevel` | `/effort` target; null = never switch |
+
+Rules: only after a `/clear` the watcher typed itself (a `/clear` you typed means you are at that pane), at most once per sid, and a switch that fails, finds a dialog, or gets no output in 15 s is logged (`FAIL switch`) and skipped: the resume ask always follows. The echoes of `/clear`, `/model` and `/effort` never count as a turn. The wanted values are global: one watcher serves every account. `defaultModel` and an account's `model` also accept a full id, so a restarted session and a switched one agree.
+
 ## Guarantees and limits
 
 Guaranteed by code:
 
 - `/clear` is only ever typed after this session's own complete close-out (HARD GATE), into an input box that has been empty for 30 s, and never twice for the same sid.
+- `/model` and `/effort` are only typed right after the watcher's own `/clear`, at most once per sid, and never delay the resume ask.
 - A turn that started after the close-out (a task notification, your prompt) invalidates that close-out.
 - The resume ask is never sent to a fresh session that already has a turn or that you have typed into.
 - No background task of the conversation is cut off by a clear.
@@ -570,7 +603,7 @@ Known limits:
 | [`autopark-hook.sh`](../modules/programs/claude-code/_hm/autopark-hook.sh) | the hooks: fact recording, auto-continue, in-turn close-out ask |
 | [`autopark-decide.jq`](../modules/programs/claude-code/_hm/autopark-decide.jq) | the watcher's pure decision function (facts in, state and step out) |
 | [`autopark-watcher.sh`](../modules/programs/claude-code/_hm/autopark-watcher.sh) | the watcher: gathers facts, runs the decision, takes the step; also `claude-autopark status`. `children_of` reads one claude process's children per pane; `fan_out` runs the panes under GNU parallel |
-| [`autopark-watcher-test.sh`](../modules/programs/claude-code/_hm/autopark-watcher-test.sh) | watcher tests against fake tmux, socket, `/proc` and clock; section L: 24 panes with `AUTOPARK_JOBS=4` take the same steps as a serial pass, with no interleaved log lines, a pane-scoped child list that still holds a clear, and the heartbeat; section M: a hung pane is killed at the time limit and logged as FAIL, the other pane still acts, every pane has a joblog row |
+| [`autopark-watcher-test.sh`](../modules/programs/claude-code/_hm/autopark-watcher-test.sh) | watcher tests against fake tmux, socket, `/proc` and clock; section L: 24 panes with `AUTOPARK_JOBS=4` take the same steps as a serial pass, with no interleaved log lines, a pane-scoped child list that still holds a clear, and the heartbeat; section M: a hung pane is killed at the time limit and logged as FAIL, the other pane still acts, every pane has a joblog row; section S: the model/effort switch after the watcher's own `/clear` |
 | [`commands/closesess.md`](../modules/programs/claude-code/_hm/commands/closesess.md) | the close-out procedure (start mark, stamp, end mark) |
 | [`task-automation.nix`](../modules/programs/claude-code/_hm/task-automation.nix) | the next-task skill (`AWAITING_OWNER` at each Present/STOP) |
 | [`hooks.nix`](../modules/programs/claude-code/_hm/hooks.nix) | hook wiring, the watcher service and the `autoPark.*` options |

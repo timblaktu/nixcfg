@@ -35,6 +35,8 @@
 #                         and per-worktree override files)
 #   AUTOPARK_TMUX_STATE   the tmux-cmd-state writer ("" = no STUCK marker)
 #   AUTOPARK_INTERVAL     seconds between passes (20)
+#   AUTOPARK_MODEL, AUTOPARK_EFFORT  what to type with /model and /effort after
+#                         the watcher's own /clear ("" = never switch)
 # Test seams: AUTOPARK_NOW (clock), AUTOPARK_PROC_ROOT (/proc),
 # AUTOPARK_SOCK_DIR ($XDG_RUNTIME_DIR/cc-socks).
 set -u
