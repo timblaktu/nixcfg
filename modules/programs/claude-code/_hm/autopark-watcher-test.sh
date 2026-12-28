@@ -411,6 +411,28 @@ cleared 26 6026 s7o s7n
 seen_set 26 claude-sonnet-5-5 medium
 run_pass $N
 check 'S7 nothing wanted -> no switch, resume ask' '[ "$(keys_for 26)" = 0 ] && [ "$(sock_lines 6026)" = 1 ]'
+# in_account PANE ACCOUNT: move the pane's transcript under .claude-ACCOUNT/projects/.
+in_account() {
+  ia_t="$(jq -r .transcript "$dir/panes/$1.json")"
+  mkdir -p "$work/.claude-$2/projects"
+  ia_n="$work/.claude-$2/projects/$(basename "$(dirname "$ia_t")").jsonl"
+  mv -f "$ia_t" "$ia_n"
+  jq -c --arg t "$ia_n" '.transcript = $t' "$dir/panes/$1.json" >"$work/x" && mv -f "$work/x" "$dir/panes/$1.json"
+}
+# S8: AUTOPARK_SWITCH_ACCOUNTS set, the pane's account (from its transcript
+#     path) is not listed -> no switch, the resume ask still goes out.
+cleared 27 6027 s8o s8n
+in_account 27 work
+seen_set 27 claude-sonnet-5-5 medium
+AUTOPARK_SWITCH_ACCOUNTS='max pro' sw $N
+check 'S8 account not in AUTOPARK_SWITCH_ACCOUNTS -> no switch, resume ask' '[ "$(keys_for 27)" = 0 ] && [ "$(sock_lines 6027)" = 1 ]'
+# S9: the pane's account is listed -> the switch is typed as in S1.
+cleared 28 6028 s9o s9n
+in_account 28 max
+seen_set 28 claude-sonnet-5-5 medium
+stdout_on_enter 28 "$work/.claude-max/projects/s9o.jsonl"
+AUTOPARK_SWITCH_ACCOUNTS='max pro' sw $N
+check 'S9 account listed -> /model opus typed' '[ "$(grep -c -- "-t %28 -l /model opus" "$FAKE/keys")" = 1 ] && [ "$(sock_lines 6028)" = 0 ]'
 
 # --- K. One watcher: `run` exits while another holds the lock.
 exec 8>"$dir/watch.lock"
