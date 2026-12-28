@@ -303,6 +303,8 @@ let
       export AUTOPARK_TMUX_STATE=${lib.optionalString cfg.tmuxStatus.enable "${tmuxCmdState.mkHelper { }}/bin/tmux-cmd-state"}
       export AUTOPARK_MODEL=${lib.escapeShellArg (toString cfg.autoPark.autoClear.model)}
       export AUTOPARK_EFFORT=${lib.escapeShellArg (toString cfg.autoPark.autoClear.effort)}
+    '' + lib.optionalString (cfg.autoPark.autoClear.switchAccounts != null) ''
+      export AUTOPARK_SWITCH_ACCOUNTS=${lib.escapeShellArg (lib.concatStringsSep " " cfg.autoPark.autoClear.switchAccounts)}
     '' + builtins.readFile ./autopark-watcher.sh);
   autoparkCli = pkgs.writeShellScriptBin "claude-autopark" ''exec ${autoparkWatcherScript} "$@"'';
   autoparkWatcherOn = cfg.autoPark.enable && cfg.autoPark.autoClear.enable && pkgs.stdenv.hostPlatform.isLinux;
@@ -1534,7 +1536,8 @@ in
           `/clear` the watcher typed (never one you typed), one pane at a time,
           and a switch that fails or gets no reply in 15 s is skipped (the
           resume ask still follows). Null: never type /model. The value is
-          global (one watcher serves every account).
+          global (one watcher serves every account); `switchAccounts` limits
+          which accounts' panes are switched.
         '';
       };
       effort = mkOption {
@@ -1547,6 +1550,20 @@ in
           `/clear`: the watcher types `/effort <this>` when the session's last
           reply ran a different effort, under the same rules as `model`.
           Null: never type /effort.
+        '';
+      };
+      switchAccounts = mkOption {
+        type = types.nullOr (types.listOf types.str);
+        default = lib.attrNames (lib.filterAttrs (_: a: a.enable && a.api.baseUrl == null) cfg.accounts);
+        defaultText = lib.literalMD "the enabled accounts that use Anthropic's own API (`api.baseUrl` unset)";
+        example = [ "max" "pro" ];
+        description = ''
+          Accounts whose parked sessions get the `model` / `effort` switch.
+          A pane of any other account is cleared and resumed on the model it
+          had. The default leaves out accounts behind a custom API endpoint,
+          where an alias such as `opus` can map to a different model. Null:
+          every account. The account is read from the session's transcript
+          path (`.claude-<account>/projects/`).
         '';
       };
     };

@@ -574,8 +574,9 @@ sequenceDiagram
 |---|---|---|
 | `autoPark.autoClear.model` | `defaultModel` | `/model` target; an alias (`opus`) matches any full id containing it, a full id (`claude-...`) must match exactly; null = never switch |
 | `autoPark.autoClear.effort` | `ux.effortLevel` | `/effort` target; null = never switch |
+| `autoPark.autoClear.switchAccounts` | enabled accounts with no `api.baseUrl` | accounts whose panes get the switch (read from the transcript path `.claude-<account>/projects/`); other panes resume on the model they had; null = every account |
 
-Rules: only after a `/clear` the watcher typed itself (a `/clear` you typed means you are at that pane), at most once per sid, and a switch that fails, finds a dialog, or gets no output in 15 s is logged (`FAIL switch`) and skipped: the resume ask always follows. The echoes of `/clear`, `/model` and `/effort` never count as a turn. The wanted values are global: one watcher serves every account. `defaultModel` and an account's `model` also accept a full id, so a restarted session and a switched one agree.
+Rules: only after a `/clear` the watcher typed itself (a `/clear` you typed means you are at that pane), at most once per sid, and a switch that fails, finds a dialog, or gets no output in 15 s is logged (`FAIL switch`) and skipped: the resume ask always follows. The echoes of `/clear`, `/model` and `/effort` never count as a turn. The wanted values are global (one watcher serves every account), but only panes of `switchAccounts` are switched: by default an account behind a custom API endpoint, where `opus` may map to another model, is left alone. `defaultModel` and an account's `model` also accept a full id, so a restarted session and a switched one agree.
 
 ## Guarantees and limits
 

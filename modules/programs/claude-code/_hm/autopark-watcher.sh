@@ -37,6 +37,8 @@
 #   AUTOPARK_INTERVAL     seconds between passes (20)
 #   AUTOPARK_MODEL, AUTOPARK_EFFORT  what to type with /model and /effort after
 #                         the watcher's own /clear ("" = never switch)
+#   AUTOPARK_SWITCH_ACCOUNTS  account names whose panes may be switched
+#                         (space-separated; unset = every account)
 # Test seams: AUTOPARK_NOW (clock), AUTOPARK_PROC_ROOT (/proc),
 # AUTOPARK_SOCK_DIR ($XDG_RUNTIME_DIR/cc-socks).
 set -u
@@ -121,6 +123,18 @@ switch_of() {
     def same($w; $s): $s == $w or (($w | startswith("claude-") | not) and ($s | contains($w)));
     {model: (if $wm == "" or same($wm; $sm) then null else $wm end),
      effort: (if $we == "" or $we == $se then null else $we end)}'
+}
+
+# switch_account TRANSCRIPT: true when the pane's account may be switched.
+# AUTOPARK_SWITCH_ACCOUNTS is a space-separated list of account names; unset =
+# every account. The account is read from the transcript path
+# (<config dir>/.claude-<account>/projects/...).
+switch_account() {
+  [ -n "${AUTOPARK_SWITCH_ACCOUNTS+set}" ] || return 0
+  for sa_a in $AUTOPARK_SWITCH_ACCOUNTS; do
+    case "$1" in */.claude-"$sa_a"/projects/*) return 0 ;; esac
+  done
+  return 1
 }
 
 # local_cmd (jq def): the echo of a built-in /clear, /model or /effort (its
@@ -339,7 +353,7 @@ $g_seen
 EOF
     fi
   fi
-  if [ -n "${AUTOPARK_MODEL:-}${AUTOPARK_EFFORT:-}" ]; then g_switch="$(switch_of "$g_sm" "$g_se")"; else g_switch=null; fi
+  if [ -n "${AUTOPARK_MODEL:-}${AUTOPARK_EFFORT:-}" ] && switch_account "$g_tp"; then g_switch="$(switch_of "$g_sm" "$g_se")"; else g_switch=null; fi
   [ -n "$g_switch" ] || g_switch=null
   # has_turn: the transcript shows a turn, or UserPromptSubmit already recorded
   # a prompt for this sid (the owner typed; the transcript may lag behind).
