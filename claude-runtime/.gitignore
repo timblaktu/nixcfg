@@ -38,3 +38,12 @@ shared-memory/
 # Allow directory structure
 !**/agents/
 !**/commands/
+
+# Account folders (.claude-max, .claude-pro, ...) are live Claude Code config folders.
+# Claude Code writes personal data there and keeps adding new folders (uploads/ holds
+# every file attached in a chat), and this repo is public. So everything in them is
+# ignored, not only the names known today, except the files listed here. Keep this
+# block last: it must win over the `!` lines above.
+/.claude-*/*
+!/.claude-max/settings.local.json
+!/.claude-pro/references/
