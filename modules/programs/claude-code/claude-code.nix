@@ -149,6 +149,10 @@
                 "Write"
                 "Edit"
                 "WebFetch"
+                # Whole-tool rule: CC documents no specifier for Artifact, so it
+                # cannot be scoped to write_db or one URL. CC still prompts for
+                # public pages, capability-declaring publishes and plan mode.
+                "Artifact"
                 # NOTE: deliberately NO path-scoped `.claude/**` allow rules here.
                 # An earlier attempt (`Write(//**/.claude/**)`) was ineffective:
                 # CC gates EVERY write whose RESOLVED path is under `.claude/`, and
