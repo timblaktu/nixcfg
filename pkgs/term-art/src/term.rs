@@ -1,11 +1,17 @@
-//! Terminal setup/teardown and a diffing renderer that only emits cells that
-//! changed since the last frame, reusing the current colors where it can.
+//! Terminal setup/teardown, a diffing renderer that only emits cells that
+//! visibly changed since the last frame, and a writer thread so a slow
+//! terminal never stalls the animation clock.
 
 use std::io::{self, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use crossterm::{cursor, execute, terminal};
 
-use crate::canvas::{Canvas, Cell, HALF};
+use crate::canvas::{Canvas, Cell, Rgb, HALF};
 
 fn enter() -> io::Result<()> {
     terminal::enable_raw_mode()?;
@@ -67,10 +73,23 @@ fn norm(mut c: Cell) -> Cell {
     c
 }
 
+/// True when `a` (on screen) and `b` (wanted) look the same within `tol`
+/// per color channel. The screen never drifts more than `tol` from the
+/// wanted image, because `prev` only changes when a cell is actually sent.
+#[inline]
+fn close(a: Cell, b: Cell, tol: u8) -> bool {
+    if a.ch != b.ch {
+        return false;
+    }
+    let near = |x: Rgb, y: Rgb| {
+        x.0.abs_diff(y.0) <= tol && x.1.abs_diff(y.1) <= tol && x.2.abs_diff(y.2) <= tol
+    };
+    near(a.bg, b.bg) && (a.ch == ' ' || near(a.fg, b.fg))
+}
+
 pub struct Renderer {
     prev: Vec<Cell>,
     w: usize,
-    out: Vec<u8>,
 }
 
 impl Renderer {
@@ -78,7 +97,6 @@ impl Renderer {
         Renderer {
             prev: Vec::new(),
             w: 0,
-            out: Vec::with_capacity(1 << 20),
         }
     }
 
@@ -87,9 +105,10 @@ impl Renderer {
         self.prev.clear();
     }
 
-    pub fn render(&mut self, c: &Canvas, w: &mut impl Write) -> io::Result<usize> {
+    /// Append the escape sequences that turn the last sent frame into `c`
+    /// to `out`. Cells within `tol` of what is on screen are skipped.
+    pub fn render(&mut self, c: &Canvas, tol: u8, out: &mut Vec<u8>) -> io::Result<()> {
         let full = self.prev.len() != c.cells.len() || self.w != c.w;
-        let out = &mut self.out;
         out.clear();
         // Synchronized output: the terminal (and tmux 3.4+) paints the frame
         // atomically, which avoids tearing. Ignored where unsupported.
@@ -112,7 +131,7 @@ impl Renderer {
             for x in 0..c.w {
                 let i = y * c.w + x;
                 let cell = norm(c.cells[i]);
-                if self.prev[i] == cell {
+                if close(self.prev[i], cell, tol) {
                     continue;
                 }
                 self.prev[i] = cell;
@@ -142,8 +161,83 @@ impl Renderer {
             }
         }
         out.extend_from_slice(b"\x1b[?2026l");
-        w.write_all(out)?;
-        w.flush()?;
-        Ok(out.len())
+        Ok(())
+    }
+}
+
+/// Owns stdout on its own thread. The main loop hands it one frame at a time
+/// and keeps animating while the terminal drains it; frames computed while
+/// the writer is still busy are simply not sent (the next one is).
+pub struct Writer {
+    busy: Arc<AtomicBool>,
+    tx: Option<mpsc::Sender<Vec<u8>>>,
+    back: mpsc::Receiver<(Vec<u8>, Duration)>,
+    spare: Vec<u8>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Writer {
+    pub fn new() -> Writer {
+        let busy = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let (back_tx, back) = mpsc::channel();
+        let b = busy.clone();
+        let thread = thread::spawn(move || {
+            let mut o = io::stdout().lock();
+            for buf in rx {
+                let t = Instant::now();
+                let ok = o.write_all(&buf).and_then(|_| o.flush()).is_ok();
+                let _ = back_tx.send((buf, t.elapsed()));
+                b.store(false, Ordering::Release);
+                if !ok {
+                    break;
+                }
+            }
+        });
+        Writer {
+            busy,
+            tx: Some(tx),
+            back,
+            spare: Vec::with_capacity(1 << 20),
+            thread: Some(thread),
+        }
+    }
+
+    pub fn ready(&self) -> bool {
+        !self.busy.load(Ordering::Acquire)
+    }
+
+    /// Durations of writes that finished since the last call.
+    pub fn finished(&mut self) -> Vec<Duration> {
+        let mut v = Vec::new();
+        while let Ok((buf, d)) = self.back.try_recv() {
+            self.spare = buf;
+            v.push(d);
+        }
+        v
+    }
+
+    /// A reusable buffer to render the next frame into.
+    pub fn buffer(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.spare)
+    }
+
+    /// Hand a rendered frame to the writer thread. Call only when `ready()`.
+    pub fn send(&mut self, buf: Vec<u8>) -> io::Result<()> {
+        self.busy.store(true, Ordering::Release);
+        self.tx
+            .as_ref()
+            .and_then(|tx| tx.send(buf).ok())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "terminal writer stopped"))
+    }
+}
+
+impl Drop for Writer {
+    /// Finish the frame in flight before the terminal is restored.
+    fn drop(&mut self) {
+        self.tx.take();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
     }
 }

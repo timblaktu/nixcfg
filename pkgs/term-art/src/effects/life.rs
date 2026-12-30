@@ -211,7 +211,11 @@ impl Life {
             let yc = y * w;
             for x in 0..w {
                 let (xm, xp) = ((x + w - 1) % w, (x + 1) % w);
-                let n = a[ym + xm] + a[ym + x] + a[ym + xp] + a[yc + xm] + a[yc + xp]
+                let n = a[ym + xm]
+                    + a[ym + x]
+                    + a[ym + xp]
+                    + a[yc + xm]
+                    + a[yc + xp]
                     + a[yp + xm]
                     + a[yp + x]
                     + a[yp + xp];
@@ -331,7 +335,10 @@ impl Effect for Life {
             }
             Key::Char('a') => {
                 self.auto = !self.auto;
-                Some(format!("auto-reseed {}", if self.auto { "on" } else { "off" }))
+                Some(format!(
+                    "auto-reseed {}",
+                    if self.auto { "on" } else { "off" }
+                ))
             }
             Key::Char('[') => {
                 self.gps = (self.gps / 1.5).max(1.0);

@@ -1,13 +1,14 @@
-//! term-art: full-pane true-color terminal art for a tmux pane (or any
-//! terminal). Takes over the pane until you quit; reads single keypresses.
+//! term-art: full-screen true-color terminal art for any terminal (or a tmux
+//! pane). Takes over the screen until you quit; reads single keypresses.
 
 mod canvas;
 mod effects;
 mod palette;
 mod rng;
+mod stats;
 mod term;
 
-use std::io::{self, BufWriter};
+use std::io;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
@@ -23,10 +24,19 @@ const GLOBAL_KEYS: [(&str, &str); 5] = [
     ("?  h", "this help"),
 ];
 
+/// Default cap on bytes sent to the terminal, in MB/s per instance.
+const DEFAULT_BUDGET: f64 = 0.0;
+/// Default per-channel color change a cell may lag behind before it is resent.
+const DEFAULT_TOLERANCE: u8 = 6;
+
 struct Args {
     effect: usize,
     fps: u32,
     cycle: Option<f32>,
+    stats: Option<String>,
+    duration: Option<f32>,
+    budget: Option<f64>,
+    tolerance: u8,
 }
 
 enum Cmd {
@@ -38,7 +48,7 @@ enum Cmd {
 fn usage() -> String {
     let mut s = String::from(
         "term-art - full-pane true-color terminal art\n\n\
-         usage: term-art [EFFECT] [--fps N] [--cycle SECS]\n\n\
+         usage: term-art [EFFECT] [--fps N] [--cycle SECS] [--stats FILE] [--duration SECS]\n\n\
          effects (any unique prefix works; default plasma):\n",
     );
     for (n, a) in NAMES.iter().zip(ABOUT) {
@@ -48,10 +58,17 @@ fn usage() -> String {
         "\noptions:\n\
          \x20 --fps N       frames per second, 1-120 (default 30)\n\
          \x20 --cycle SECS  switch to the next effect every SECS seconds\n\
+         \x20 --budget MBPS cap output to the terminal in MB/s, 0 = no cap (default {B})\n\
+         \x20 --tolerance N skip cells whose color moved at most N (0-64, default {T})\n\
+         \x20 --stats FILE  on exit, write frame timing and output stats to FILE\n\
+         \x20 --duration S  quit by itself after S seconds\n\
          \x20 --list        list effects\n\
          \x20 -h, --help    this text\n\n\
-         Press ? inside for keys. Needs a true-color terminal (tmux: Tc/RGB).\n",
+         Press ? inside for keys. Needs a true-color terminal (inside tmux, enable Tc/RGB).\n",
     );
+    let s = s
+        .replace("{B}", &DEFAULT_BUDGET.to_string())
+        .replace("{T}", &DEFAULT_TOLERANCE.to_string());
     s
 }
 
@@ -60,6 +77,10 @@ fn parse_args() -> Result<Cmd, String> {
         effect: 0,
         fps: 30,
         cycle: None,
+        stats: None,
+        duration: None,
+        budget: Some(DEFAULT_BUDGET),
+        tolerance: DEFAULT_TOLERANCE,
     };
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -81,6 +102,35 @@ fn parse_args() -> Result<Cmd, String> {
                         .ok()
                         .filter(|s| *s >= 1.0)
                         .ok_or(format!("--cycle: expected seconds >= 1, got {v:?}"))?,
+                );
+            }
+            "--budget" => {
+                let v = it.next().ok_or("--budget needs MB/s")?;
+                args.budget = Some(
+                    v.parse::<f64>()
+                        .ok()
+                        .filter(|b| *b >= 0.0)
+                        .ok_or(format!("--budget: expected MB/s >= 0, got {v:?}"))?,
+                );
+            }
+            "--tolerance" => {
+                let v = it.next().ok_or("--tolerance needs a number")?;
+                args.tolerance = v
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|n| *n <= 64)
+                    .ok_or(format!("--tolerance: expected 0-64, got {v:?}"))?;
+            }
+            "--stats" => {
+                args.stats = Some(it.next().ok_or("--stats needs a file path")?);
+            }
+            "--duration" => {
+                let v = it.next().ok_or("--duration needs seconds")?;
+                args.duration = Some(
+                    v.parse::<f32>()
+                        .ok()
+                        .filter(|s| *s > 0.0)
+                        .ok_or(format!("--duration: expected seconds > 0, got {v:?}"))?,
                 );
             }
             name if !name.starts_with('-') => {
@@ -204,10 +254,13 @@ fn help_box(c: &mut Canvas, e: &dyn Effect, speed: f32, paused: bool) {
 
 fn run(args: Args) -> io::Result<()> {
     let _guard = term::Guard::new()?;
-    let mut out = BufWriter::with_capacity(1 << 20, io::stdout());
     let (cols, rows) = crossterm::terminal::size()?;
     let mut canvas = Canvas::new(cols as usize, rows as usize);
     let mut renderer = term::Renderer::new();
+    // Declared after the guard so it is dropped (and joined) first.
+    let mut writer = term::Writer::new();
+    let budget = args.budget.filter(|b| *b > 0.0).map(|b| b * 1e6);
+    let mut send_ok_at = Instant::now();
 
     let mut idx = args.effect;
     let mut effect = effects::make(idx);
@@ -224,95 +277,141 @@ fn run(args: Args) -> io::Result<()> {
     let cycle = args.cycle.map(Duration::from_secs_f32);
     let mut cycle_at = cycle.map(|d| Instant::now() + d);
     let mut last = Instant::now();
+    let mut next_tick = last + frame;
+    let mut stats = args.stats.as_ref().map(|_| stats::Stats::new(frame));
+    let quit_at = args
+        .duration
+        .map(|d| Instant::now() + Duration::from_secs_f32(d));
 
-    loop {
-        // Handle input until this frame's deadline.
-        let deadline = last + frame;
-        let mut switch: Option<usize> = None;
+    let res = (|| -> io::Result<()> {
         loop {
-            let timeout = deadline.saturating_duration_since(Instant::now());
-            if !event::poll(timeout)? {
-                break;
+            if quit_at.is_some_and(|q| Instant::now() >= q) {
+                return Ok(());
             }
-            match event::read()? {
-                Event::Key(k) if k.kind != KeyEventKind::Release => {
-                    let Some(a) = action(k.code, k.modifiers) else {
-                        continue;
-                    };
-                    let mut say = |s: String| toast = Some((s, Instant::now() + toast_for));
-                    match a {
-                        Action::Quit => return Ok(()),
-                        Action::Pause => {
-                            paused = !paused;
-                            say(if paused { "paused" } else { "resumed" }.into());
-                        }
-                        Action::Faster => {
-                            speed = (speed * 1.25).min(8.0);
-                            say(format!("speed {speed:.2}x"));
-                        }
-                        Action::Slower => {
-                            speed = (speed / 1.25).max(0.1);
-                            say(format!("speed {speed:.2}x"));
-                        }
-                        Action::Next => switch = Some(idx + 1),
-                        Action::Prev => switch = Some(idx + NAMES.len() - 1),
-                        Action::Help => show_help = !show_help,
-                        Action::Effect(key) => {
-                            if let Some(s) = effect.key(key) {
-                                say(s);
+            // Handle input until this frame's tick. Ticks are on a fixed grid so
+            // the animation keeps an even pace; if we fell behind, resync.
+            let deadline = next_tick;
+            let mut switch: Option<usize> = None;
+            loop {
+                let timeout = deadline.saturating_duration_since(Instant::now());
+                if !event::poll(timeout)? {
+                    break;
+                }
+                match event::read()? {
+                    Event::Key(k) if k.kind != KeyEventKind::Release => {
+                        let Some(a) = action(k.code, k.modifiers) else {
+                            continue;
+                        };
+                        let mut say = |s: String| toast = Some((s, Instant::now() + toast_for));
+                        match a {
+                            Action::Quit => return Ok(()),
+                            Action::Pause => {
+                                paused = !paused;
+                                say(if paused { "paused" } else { "resumed" }.into());
+                            }
+                            Action::Faster => {
+                                speed = (speed * 1.25).min(8.0);
+                                say(format!("speed {speed:.2}x"));
+                            }
+                            Action::Slower => {
+                                speed = (speed / 1.25).max(0.1);
+                                say(format!("speed {speed:.2}x"));
+                            }
+                            Action::Next => switch = Some(idx + 1),
+                            Action::Prev => switch = Some(idx + NAMES.len() - 1),
+                            Action::Help => show_help = !show_help,
+                            Action::Effect(key) => {
+                                if let Some(s) = effect.key(key) {
+                                    say(s);
+                                }
                             }
                         }
                     }
+                    Event::Resize(c, r) => {
+                        canvas = Canvas::new(c as usize, r as usize);
+                        renderer.invalidate();
+                        effect.resize(canvas.w, canvas.h);
+                    }
+                    _ => {}
                 }
-                Event::Resize(c, r) => {
-                    canvas = Canvas::new(c as usize, r as usize);
-                    renderer.invalidate();
-                    effect.resize(canvas.w, canvas.h);
+            }
+
+            let now = Instant::now();
+            next_tick += frame;
+            if next_tick < now {
+                next_tick = now + frame;
+            }
+            if let (Some(at), Some(d)) = (cycle_at, cycle) {
+                if now >= at && !paused {
+                    switch.get_or_insert(idx + 1);
+                    cycle_at = Some(now + d);
                 }
-                _ => {}
             }
-        }
-
-        let now = Instant::now();
-        if let (Some(at), Some(d)) = (cycle_at, cycle) {
-            if now >= at && !paused {
-                switch.get_or_insert(idx + 1);
-                cycle_at = Some(now + d);
-            }
-        }
-        if let Some(i) = switch {
-            idx = i % NAMES.len();
-            effect = effects::make(idx);
-            effect.resize(canvas.w, canvas.h);
-            hint_until = now + hint_for;
-            toast = None;
-        }
-
-        let dt = (now - last).as_secs_f32().min(0.1);
-        last = now;
-        if !paused {
-            effect.update(dt * speed);
-        }
-        if let Some(s) = effect.take_toast() {
-            toast = Some((s, now + toast_for));
-        }
-
-        canvas.clear();
-        effect.draw(&mut canvas);
-        if show_help {
-            help_box(&mut canvas, effect.as_ref(), speed, paused);
-        } else if let Some((s, until)) = &toast {
-            if now < *until {
-                label(&mut canvas, s);
-            } else {
+            if let Some(i) = switch {
+                idx = i % NAMES.len();
+                effect = effects::make(idx);
+                effect.resize(canvas.w, canvas.h);
+                hint_until = now + hint_for;
                 toast = None;
             }
-        } else if now < hint_until {
-            label(
-                &mut canvas,
-                &format!("{}   ? help   Tab next   q quit", effect.name()),
-            );
+
+            let t0 = Instant::now();
+            let dt = (now - last).as_secs_f32().min(0.1);
+            last = now;
+            if !paused {
+                effect.update(dt * speed);
+            }
+            if let Some(s) = effect.take_toast() {
+                toast = Some((s, now + toast_for));
+            }
+
+            canvas.clear();
+            effect.draw(&mut canvas);
+            if show_help {
+                help_box(&mut canvas, effect.as_ref(), speed, paused);
+            } else if let Some((s, until)) = &toast {
+                if now < *until {
+                    label(&mut canvas, s);
+                } else {
+                    toast = None;
+                }
+            } else if now < hint_until {
+                label(
+                    &mut canvas,
+                    &format!("{}   ? help   Tab next   q quit", effect.name()),
+                );
+            }
+            for d in writer.finished() {
+                if let Some(st) = stats.as_mut() {
+                    st.write(d);
+                }
+            }
+            // Send only when the terminal has taken the previous frame and we
+            // are within the byte budget; otherwise skip this frame. The diff
+            // renderer remembers what is really on screen, so skipping is safe.
+            let t1 = Instant::now();
+            if writer.ready() && t1 >= send_ok_at {
+                let mut buf = writer.buffer();
+                renderer.render(&canvas, args.tolerance, &mut buf)?;
+                let n = buf.len();
+                if let Some(b) = budget {
+                    send_ok_at = t1 + Duration::from_secs_f64(n as f64 / b);
+                }
+                writer.send(buf)?;
+                if let Some(st) = stats.as_mut() {
+                    st.frame(t1, t1 - t0, n);
+                }
+            } else if let Some(st) = stats.as_mut() {
+                st.dropped();
+            }
         }
-        renderer.render(&canvas, &mut out)?;
+    })();
+    if let (Some(st), Some(path)) = (stats, &args.stats) {
+        let label = format!(
+            "{} {}x{} --fps {}",
+            NAMES[idx], canvas.w, canvas.h, args.fps
+        );
+        let _ = std::fs::write(path, st.report(&label));
     }
+    res
 }
