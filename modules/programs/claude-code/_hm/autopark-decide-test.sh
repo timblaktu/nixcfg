@@ -92,6 +92,13 @@ row 'first ask, done only, 11 min later'      NEEDS-CLOSEOUT ask        false "$
 row 're-ask, stale CONTINUE.md -> no clear'   NEEDS-CLOSEOUT wait       false "$RECONF"' | .closeout.continue_at = 95500'
 row 're-ask, stale CONTINUE.md, 11 min later' NEEDS-CLOSEOUT ask        false "$RECONF"' | .closeout.continue_at = 95500 | .now = 100500'
 row 're-confirmed, then voided again'         VOIDED         ask        false "$RECONF"' | .turn.started_at = 99900 | .now = 100500'
+# First ask landed while a voluntary close-out ran (live 2026-12-30, wupdedup).
+INFL='.closeout.started = 94700 | .closeout.continue_at = 94900'
+row 'in flight at the ask, then completed'    READY-TO-CLEAR clear      false "$INFL"
+row 'in flight, CONTINUE.md after the ask'    READY-TO-CLEAR clear      false '.closeout.started = 94700'
+row 'in flight at the ask, no end mark yet'   CLOSING        wait       false "$INFL"' | .closeout.done = null'
+row 'in flight, end mark before the ask'      NEEDS-CLOSEOUT ask        false "$INFL"' | .closeout.done = 94950'
+row 'start 11 min before the ask, no end'     NEEDS-CLOSEOUT ask        false '.closeout.started = 94300 | .closeout.continue_at = null | .closeout.done = null'
 hint_of() { printf '%s' "$BASE" | jq -c "$1" | jq -r -f "$decide" | jq -r '.hint // "-"'; }
 n=$((n + 1)); case "$(hint_of "$RECONF"' | .closeout.continue_at = 95500 | .now = 100500')" in
   *'CONTINUE.md (written '*') is older than'*'claude-closeout continue write'*) pass 'hint: stale CONTINUE.md names the file and the remedy' ;;
@@ -103,7 +110,8 @@ n=$((n + 1)); if [ "$(hint_of '.ask = null | .closeout = {}')" = - ]; then pass 
 
 # --- HARD GATE: each clause false alone -> no /clear
 row 'gate 1 false: no end mark'               CLOSING        wait       false '.closeout.done = null'
-row 'gate 2 false: close-out before the ask'  NEEDS-CLOSEOUT ask        false '.closeout.started = 94000'
+row 'gate 2 false: close-out before the ask'  NEEDS-CLOSEOUT ask        false '.closeout.started = 94000 | .closeout.done = 94800 | .closeout.continue_at = 94500'
+row 'gate 2 false: start > 10 min before ask' NEEDS-CLOSEOUT ask        false '.closeout.started = 94000'
 row 'gate 2 false: no CONTINUE.md stamp'      NEEDS-CLOSEOUT ask        false '.closeout.continue_at = null'
 row 'gate 2 false: CONTINUE.md before start'  NEEDS-CLOSEOUT ask        false '.closeout.continue_at = 95500'
 row 'gate 2 false: CONTINUE.md after end'     NEEDS-CLOSEOUT ask        false '.closeout.continue_at = 98500'

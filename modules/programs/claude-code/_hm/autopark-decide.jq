@@ -77,8 +77,9 @@
 #                   the OLD sid passed HARD GATE clauses 1-3 (clause 4, no
 #                   background task / no dialog, cannot be checked after the
 #                   fact; an owner clear without any ask also counts).
-#   CLOSING         a close-out started at/after the last ask, no end mark
-#                   newer than its start: wait (STUCK after 30 min)
+#   CLOSING         a close-out started at/after the last ask (or at most
+#                   inflight_window before it: the ask landed while it ran), no
+#                   end mark newer than its start: wait (STUCK after 30 min)
 #   VOIDED          the end mark exists but a turn started after it: the
 #                   close-out is stale, ask again (as NEEDS-CLOSEOUT)
 #   READY-TO-CLEAR  HARD GATE 1-4 hold: type /clear when SAFE-TO-TYPE
@@ -91,10 +92,15 @@
 #
 # HARD GATE (all on the same pass):
 #   1 closeout.done exists
-#   2 ask.last_at <= started <= continue_at <= done; on a RE-ask (ask.count
-#     >= 2) also started <= continue_at <= done with ask.last_at <= done: the
-#     session re-confirmed its CONTINUE.md is current with `claude-closeout
-#     done` (the hook's "parked" rule) instead of redoing the whole close-out
+#   2 ask.last_at <= started <= continue_at <= done; also started <=
+#     continue_at <= done with ask.last_at <= done when either
+#     - a RE-ask (ask.count >= 2): the session re-confirmed its CONTINUE.md is
+#       current with `claude-closeout done` (the hook's "parked" rule) instead
+#       of redoing the whole close-out, or
+#     - the close-out was IN FLIGHT at the ask: started at most inflight_window
+#       before it (a session that began /closesess on its own just under the
+#       threshold, then crossed it mid-close-out; seen live 2026-12-30: the
+#       finished close-out was refused as out of order and sat idle)
 #   3 turn.ended_at >= done and no turn running since
 #   4 no background task, no dialog
 # SAFE-TO-TYPE: input empty now and continuously for >= 30 s
@@ -108,11 +114,15 @@ def ask_retry: 600;
 def socket_max: 3;
 def resume_max: 2;
 def safe_quiet: 30;
+def inflight_window: 600;
 
 def done($f): $f.closeout.done | num;
 def started($f): $f.closeout.started | num;
 def cont($f): $f.closeout.continue_at | num;
 def ask_at($f): $f.ask.last_at | num;
+# The close-out started at the ask or at most inflight_window before it.
+def started_for_ask($f):
+  started($f) != null and ask_at($f) != null and started($f) >= ask_at($f) - inflight_window;
 
 # HARD GATE clauses on a fact object (the current sid's, or .prev).
 def g1($f): done($f) != null;
@@ -120,7 +130,8 @@ def g1($f): done($f) != null;
 def g2($f; $need_ask):
   done($f) != null and started($f) != null and cont($f) != null
   and (if ask_at($f) == null then ($need_ask | not)
-       else ask_at($f) <= started($f) or ((($f.ask.count | num) // 1) >= 2 and ask_at($f) <= done($f)) end)
+       else ask_at($f) <= started($f)
+            or (ask_at($f) <= done($f) and ((($f.ask.count | num) // 1) >= 2 or started_for_ask($f))) end)
   and started($f) <= cont($f) and cont($f) <= done($f);
 def g3($f): done($f) != null and (($f.turn.ended_at | num) // -1) >= done($f) and (($f.running // false) | not);
 def g4($f): (($f.bg_tasks // 0) == 0) and (($f.dialog // false) | not);
@@ -191,7 +202,7 @@ def base:
      elif $att < resume_max then {state: "CLEARED", step: "resume-ask", why: "no turn \(resume_retry) s after the resume ask; asking again"}
      else {state: "CLEARED", step: "none", why: "resume asked \($att) times, no turn started", stuck: true} end)
 
-  elif $ask != null and started($f) != null and started($f) >= ask_at($f)
+  elif $ask != null and started_for_ask($f)
        and (done($f) == null or done($f) < started($f)) then
     {state: "CLOSING", step: "wait", why: "close-out started, no end mark yet"}
 
