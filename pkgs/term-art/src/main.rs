@@ -52,7 +52,7 @@ fn usage() -> String {
          effects (any unique prefix works; default plasma):\n",
     );
     for (n, a) in NAMES.iter().zip(ABOUT) {
-        s.push_str(&format!("  {n:<8} {a}\n"));
+        s.push_str(&format!("  {n:<9} {a}\n"));
     }
     s.push_str(
         "\noptions:\n\
@@ -158,7 +158,7 @@ fn main() {
         }
         Ok(Cmd::List) => {
             for (n, a) in NAMES.iter().zip(ABOUT) {
-                println!("{n:<8} {a}");
+                println!("{n:<9} {a}");
             }
             return;
         }

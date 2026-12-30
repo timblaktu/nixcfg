@@ -96,7 +96,7 @@ struct Star {
 
 const LAYERS: usize = 4;
 const LAYER_SPEED: [f32; LAYERS] = [5.0, 12.0, 26.0, 60.0];
-const LAYER_MAG: [f32; LAYERS] = [0.22, 0.4, 0.65, 1.0];
+const LAYER_MAG: [f32; LAYERS] = [0.4, 0.6, 0.8, 1.0];
 const NEB_STEP: f32 = 1.0 / 8.0;
 
 pub struct Starfield {
@@ -172,7 +172,7 @@ impl Starfield {
             y: self.rng.range_f(-ry, ry),
             z,
             seed: self.rng.f32(),
-            mag: self.rng.range_f(0.45, 1.0),
+            mag: self.rng.range_f(0.55, 1.0),
             ph: self.rng.range_f(0.0, 6.283),
         }
     }
@@ -229,7 +229,10 @@ impl Starfield {
         }
         match (self.scheme, self.m()) {
             // Warp tints everything blue-white.
-            (0, Mode::Warp) => pick(&[(0.75, 0.85, 1.0), (1.0, 1.0, 1.0), (0.6, 0.75, 1.0)], seed),
+            (0, Mode::Warp) => pick(
+                &[(0.75, 0.85, 1.0), (1.0, 1.0, 1.0), (0.6, 0.75, 1.0)],
+                seed,
+            ),
             // Star temperatures: mostly blue-white and white, a few warm ones.
             (0, _) => pick(
                 &[
@@ -241,7 +244,10 @@ impl Starfield {
                 ],
                 seed * seed,
             ),
-            (1, _) => pick(&[(0.55, 0.8, 1.0), (0.85, 0.97, 1.0), (0.45, 1.0, 0.95)], seed),
+            (1, _) => pick(
+                &[(0.55, 0.8, 1.0), (0.85, 0.97, 1.0), (0.45, 1.0, 0.95)],
+                seed,
+            ),
             (2, _) => pick(&[(1.0, 0.9, 0.6), (1.0, 0.65, 0.3), (1.0, 0.42, 0.3)], seed),
             _ => {
                 let c = Rgb::hsv(seed, 0.55, 1.0);
@@ -273,6 +279,20 @@ impl Starfield {
             p[1] += c.1 * a;
             p[2] += c.2 * a;
         }
+    }
+
+    /// A point star: one crisp pixel at full brightness. Bilinear splatting
+    /// spread slow stars over 2x2 pixels at a quarter of their brightness,
+    /// which read as dim smudges.
+    #[inline]
+    fn dot(buf: &mut [[f32; 3]], w: usize, h: usize, x: f32, y: f32, c: (f32, f32, f32), k: f32) {
+        if x < 0.0 || y < 0.0 || x as usize >= w || y as usize >= h {
+            return;
+        }
+        let p = &mut buf[y as usize * w + x as usize];
+        p[0] += c.0 * k;
+        p[1] += c.1 * k;
+        p[2] += c.2 * k;
     }
 
     /// A streak from (x0, y0) (head, brightest) to (x1, y1) (tail, faded).
@@ -309,7 +329,15 @@ impl Starfield {
                 let d2 = (dx * dx + dy * dy) as f32;
                 let fall = (1.0 - d2.sqrt() / (r + 1.0)).max(0.0);
                 if fall > 0.0 {
-                    Self::splat(&mut self.buf, w, h, x + dx as f32, y + dy as f32, c, k * fall * fall * 0.45);
+                    Self::splat(
+                        &mut self.buf,
+                        w,
+                        h,
+                        x + dx as f32,
+                        y + dy as f32,
+                        c,
+                        k * fall * fall * 0.45,
+                    );
                 }
             }
         }
@@ -387,12 +415,18 @@ impl Starfield {
             let near = ((1.05 - s.z) / 1.05).clamp(0.0, 1.0);
             let mut b = s.mag * near.powf(1.6) * 1.6;
             if mode != Mode::Warp {
+                // Far stars stay visible as a backdrop instead of fading out.
+                b = b.max(s.mag * 0.9);
                 b *= 0.85 + 0.15 * (self.t * 2.3 + s.ph).sin();
             }
             let mut c = self.star_color(s.seed);
             if b > 1.0 {
                 let wgt = ((b - 1.0) * 0.6).min(1.0);
-                c = (c.0 + (1.0 - c.0) * wgt, c.1 + (1.0 - c.1) * wgt, c.2 + (1.0 - c.2) * wgt);
+                c = (
+                    c.0 + (1.0 - c.0) * wgt,
+                    c.1 + (1.0 - c.1) * wgt,
+                    c.2 + (1.0 - c.2) * wgt,
+                );
             }
             let tz = (s.z + trail).min(1.3);
             let (tx, ty) = proj(s.x, s.y, tz);
@@ -408,7 +442,7 @@ impl Starfield {
             } else {
                 let w_ = self.w;
                 let h_ = self.h;
-                Self::splat(&mut self.buf, w_, h_, sx, sy, c, b);
+                Self::dot(&mut self.buf, w_, h_, sx, sy, c, b);
             }
             if s.z < 0.3 {
                 let g = (0.3 - s.z) / 0.3;
@@ -434,12 +468,15 @@ impl Starfield {
                 b *= 0.7 + 0.3 * (self.t * (1.5 + s.seed * 2.0) + s.ph).sin();
             }
             let c = self.star_color(s.seed);
-            let (tx, ty) = (s.x - vx * Mode::Parallax.trail(), s.y - vy * Mode::Parallax.trail());
+            let (tx, ty) = (
+                s.x - vx * Mode::Parallax.trail(),
+                s.y - vy * Mode::Parallax.trail(),
+            );
             if ((tx - s.x).powi(2) + (ty - s.y).powi(2)) > 1.0 {
                 self.streak(s.x, s.y, tx, ty, c, b);
             } else {
                 let (w_, h_) = (self.w, self.h);
-                Self::splat(&mut self.buf, w_, h_, s.x, s.y, c, b);
+                Self::dot(&mut self.buf, w_, h_, s.x, s.y, c, b);
             }
             if layer == LAYERS - 1 {
                 self.glow(s.x, s.y, c, b * 0.6, 1.0);
@@ -517,7 +554,7 @@ impl Effect for Starfield {
                 let rgb = Rgb(q(p[0]), q(p[1]), q(p[2]));
                 // Drop near-black specks from splat edges: they cost bytes
                 // and are invisible.
-                if rgb.0 as u16 + rgb.1 as u16 + rgb.2 as u16 > 9 {
+                if rgb.0 as u16 + rgb.1 as u16 + rgb.2 as u16 > 24 {
                     c.px(x, y, rgb);
                 }
             }

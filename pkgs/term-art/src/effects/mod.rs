@@ -35,9 +35,9 @@ pub trait Effect {
 pub const NAMES: [&str; 4] = ["plasma", "rain", "fire", "starfield"];
 
 pub const ABOUT: [&str; 4] = [
-    "flowing sine-wave color field",
-    "falling glyph columns with fading trails",
-    "rising flames, sparks and embers",
+    "flowing color fields: classic, tunnel, lava, rings, aurora",
+    "falling things: matrix, snow, starfall, downpour",
+    "flames: campfire, candles, inferno, embers",
     "stars flying at you: warp, cruise, nebula, parallax",
 ];
 

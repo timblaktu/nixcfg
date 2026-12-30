@@ -442,8 +442,9 @@ impl Plasma {
                 let fold =
                     (fx * 0.045 + t * 0.33 + 2.0 * (fx * 0.011 - t * 0.12 + ph0).sin()).sin();
                 let ripple = 0.75 + 0.25 * (fx * 0.31 + t * 0.9 + ph0).sin();
-                let inten =
-                    (0.25 + 0.75 * (0.5 + 0.5 * fold).powi(2)) * ripple * if li == 0 { 1.3 } else { 0.9 };
+                let inten = (0.25 + 0.75 * (0.5 + 0.5 * fold).powi(2))
+                    * ripple
+                    * if li == 0 { 1.3 } else { 0.9 };
                 let hue_mix = (0.5 + 0.5 * (shift + fx * 0.004 + ph0).sin()) * 0.35;
                 col[li] = (yb, inten, lo.lerp(hi, hue_mix), hi);
             }
