@@ -153,6 +153,10 @@
                 # cannot be scoped to write_db or one URL. CC still prompts for
                 # public pages, capability-declaring publishes and plan mode.
                 "Artifact"
+                # Sessions without the built-in Artifact tool reach artifacts
+                # through the claude-artifacts MCP server; allow only its
+                # database write (Session Outbox drafts), not publish/delete.
+                "mcp__claude-artifacts__db_write"
                 # NOTE: deliberately NO path-scoped `.claude/**` allow rules here.
                 # An earlier attempt (`Write(//**/.claude/**)`) was ineffective:
                 # CC gates EVERY write whose RESOLVED path is under `.claude/`, and
