@@ -14,7 +14,7 @@ rustPlatform.buildRustPackage {
   cargoLock.lockFile = ./Cargo.lock;
 
   meta = {
-    description = "Full-pane true-color terminal art (plasma, digital rain, fire, Game of Life) for a tmux pane";
+    description = "Full-screen true-color terminal art (plasma, digital rain, fire, starfield) for any true-color terminal";
     license = lib.licenses.mit;
     mainProgram = "term-art";
     platforms = lib.platforms.unix;

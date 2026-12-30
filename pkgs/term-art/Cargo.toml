@@ -2,7 +2,7 @@
 name = "term-art"
 version = "0.1.0"
 edition = "2021"
-description = "Full-pane true-color terminal art: plasma, digital rain, fire, Game of Life"
+description = "Full-screen true-color terminal art for any true-color terminal: plasma, digital rain, fire, starfield"
 license = "MIT"
 
 [dependencies]

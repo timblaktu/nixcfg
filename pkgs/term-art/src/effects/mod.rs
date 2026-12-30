@@ -1,7 +1,7 @@
 pub mod fire;
-pub mod life;
 pub mod plasma;
 pub mod rain;
+pub mod starfield;
 
 use crate::canvas::Canvas;
 
@@ -32,13 +32,13 @@ pub trait Effect {
     fn help(&self) -> &'static [(&'static str, &'static str)];
 }
 
-pub const NAMES: [&str; 4] = ["plasma", "rain", "fire", "life"];
+pub const NAMES: [&str; 4] = ["plasma", "rain", "fire", "starfield"];
 
 pub const ABOUT: [&str; 4] = [
     "flowing sine-wave color field",
     "falling glyph columns with fading trails",
     "rising flames, sparks and embers",
-    "Game of Life with aging colors and ghost trails",
+    "stars flying at you: warp, cruise, nebula, parallax",
 ];
 
 pub fn make(i: usize) -> Box<dyn Effect> {
@@ -46,7 +46,7 @@ pub fn make(i: usize) -> Box<dyn Effect> {
         0 => Box::new(plasma::Plasma::new()),
         1 => Box::new(rain::Rain::new()),
         2 => Box::new(fire::Fire::new()),
-        _ => Box::new(life::Life::new()),
+        _ => Box::new(starfield::Starfield::new()),
     }
 }
 
