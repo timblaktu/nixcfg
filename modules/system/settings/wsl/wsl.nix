@@ -272,6 +272,45 @@
             };
           };
 
+          # === Extra Virtual Disks ===
+          extraDisks = lib.mkOption {
+            type = lib.types.listOf (lib.types.submodule {
+              options = {
+                vhdPath = lib.mkOption {
+                  type = lib.types.str;
+                  description = "Windows path of an existing, ext4-formatted VHDX file";
+                  example = ''C:\wsl\data\data.vhdx'';
+                };
+                label = lib.mkOption {
+                  type = lib.types.str;
+                  description = "Filesystem label on the disk; the disk is found and mounted by this label";
+                  example = "wsldata";
+                };
+                mountPoint = lib.mkOption {
+                  type = lib.types.str;
+                  description = "Where to mount the disk inside WSL";
+                  example = "/mnt/data";
+                };
+                options = lib.mkOption {
+                  type = lib.types.listOf lib.types.str;
+                  default = [ "defaults" ];
+                  description = "Extra mount options";
+                };
+              };
+            });
+            default = [ ];
+            description = ''
+              Extra VHDX files to attach and mount at boot. For each disk a service
+              runs `wsl.exe --mount <vhdPath> --vhd --bare` (no admin needed), then
+              the filesystem with the given label is mounted at mountPoint. Create and
+              format the disk once by hand (qemu-img create -f vhdx, then mkfs.ext4 -L).
+              A missing or failed disk only leaves its mountPoint empty; boot continues.
+              Note: the 9p bridge (/mnt/c) is 10-20x slower than a VHDX, so a VHDX on C:
+              is the fast way to use C:'s free space.
+            '';
+            example = [{ vhdPath = ''C:\wsl\data\data.vhdx''; label = "wsldata"; mountPoint = "/mnt/data"; }];
+          };
+
           # === Shell Aliases ===
           enableWindowsAliases = lib.mkOption {
             type = lib.types.bool;
@@ -722,6 +761,63 @@
                   };
                 })
               cfg.usbip.autoAttachByHardwareId);
+          })
+
+          # === Extra Virtual Disks ===
+          # One oneshot service per disk attaches the VHDX through wsl.exe (binfmt
+          # interop, like the usbipd services above); a nofail fileSystems entry then
+          # mounts it by label. nofail keeps the mount out of local-fs.target's
+          # ordering, so a slow or failed attach never blocks boot.
+          (lib.mkIf (cfg.extraDisks != [ ]) {
+            assertions = map
+              (d: {
+                assertion = builtins.match "[A-Za-z0-9_-]+" d.label != null;
+                message = "wsl-settings.extraDisks: label '${d.label}' may only contain letters, digits, _ and -";
+              })
+              cfg.extraDisks;
+
+            systemd.services = lib.listToAttrs (map
+              (d: lib.nameValuePair "wsl-attach-disk-${d.label}" {
+                description = "Attach WSL extra disk ${d.label} (${d.vhdPath})";
+                after = [ "local-fs.target" "systemd-binfmt.service" "wsl-recover-windows-mounts.service" ];
+                wantedBy = [ "multi-user.target" ];
+                serviceConfig = {
+                  Type = "oneshot";
+                  RemainAfterExit = true;
+                  Restart = "on-failure";
+                  RestartSec = "10s";
+                  ExecStart = pkgs.writeShellScript "wsl-attach-disk-${d.label}" ''
+                    dev=/dev/disk/by-label/${d.label}
+                    if [ -e "$dev" ]; then
+                      echo "${d.label} already attached"
+                      exit 0
+                    fi
+                    # The exit code is not trusted: it is non-zero when the disk is
+                    # already attached to the WSL VM. The label appearing is the test.
+                    ${cfg.automountRoot}/c/Windows/System32/wsl.exe --mount '${d.vhdPath}' --vhd --bare 2>&1 | ${pkgs.coreutils}/bin/tr -d '\0\r' || true
+                    for _ in $(${pkgs.coreutils}/bin/seq 30); do
+                      [ -e "$dev" ] && { echo "${d.label} attached"; exit 0; }
+                      sleep 1
+                    done
+                    echo "${d.label}: $dev did not appear after attaching ${d.vhdPath}" >&2
+                    exit 1
+                  '';
+                };
+              })
+              cfg.extraDisks);
+
+            fileSystems = lib.listToAttrs (map
+              (d: lib.nameValuePair d.mountPoint {
+                device = "/dev/disk/by-label/${d.label}";
+                fsType = "ext4";
+                options = d.options ++ [
+                  "nofail"
+                  "x-systemd.requires=wsl-attach-disk-${d.label}.service"
+                  "x-systemd.after=wsl-attach-disk-${d.label}.service"
+                  "x-systemd.device-timeout=90s"
+                ];
+              })
+              cfg.extraDisks);
           })
 
           # === Windows Aliases ===
