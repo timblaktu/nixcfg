@@ -182,6 +182,9 @@
 
             programs.tmux = {
               enable = lib.mkDefault true;
+              # Same tmux as home-manager (see pkgs/tmux-pinned); NixOS pkgs
+              # may lack our overlay.
+              package = lib.mkDefault (pkgs.callPackage ../../../../pkgs/tmux-pinned { });
               clock24 = lib.mkDefault true;
               terminal = lib.mkDefault "screen-256color";
             };

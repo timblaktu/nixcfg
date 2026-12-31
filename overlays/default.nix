@@ -87,6 +87,14 @@ in
   # opencode 1.14.48 - pinned ahead of nixpkgs input (which has 1.2.5)
   opencode = prev.callPackage ../pkgs/opencode-pinned/package.nix { };
 
+  # tmux 3.8a - ahead of nixpkgs input (which has 3.7b), for the dim= style.
+  # Set in pkgs so every consumer gets the same tmux: the home-manager server,
+  # agent wrapper PATHs and every runtimeInputs = [ pkgs.tmux ]. The NixOS
+  # modules call the same package directly (see pkgs/tmux-pinned).
+  # tmux is passed explicitly: callPackage would fill it from the final set,
+  # i.e. this attribute itself (infinite recursion).
+  tmux = prev.callPackage ../pkgs/tmux-pinned { inherit (prev) tmux; };
+
   # tmux-resurrect: bump from nixpkgs' stale unstable-2022-05-01 snapshot to
   # upstream master (cff343c, 2023-03-06) and apply PR #587.
   #
