@@ -34,15 +34,15 @@ This encodes six rules (also captured in the `feedback-pipeline-progress-monitor
 output, act, and re-launch for the next phase/event.
 
 ### Phase 1 - `jobs` (build/publish/fan-out stage)
-Watch the whole job set; exit on the next in-scope transition, any in-scope failure, or the target
-job reaching a terminal state.
+Watch the whole job set; exit on the next in-scope transition, any in-scope HARD failure (soft `allow_failure` jobs are listed and annotated, not treated as a failure event), the target job reaching a terminal state, OR a periodic heartbeat (`--heartbeat-min`, default 10) when the in-scope set is static. Without the heartbeat, a scope whose jobs stay `created` longer than your external `timeout` (e.g. deploy/validate queued behind a 30-40m build) emits no output and is SIGTERM-killed silently. Pass `--heartbeat-min` (<=5 for the owner's cadence) so each wake yields a status snapshot and re-arms.
 
 ```
 scripts/pipeline-watch.sh jobs \
   --project 27148 \
   --pipeline 3309912 \
   --scope 'baseline|^eval$|format|version|package-parity' \
-  --target bench-run-baseline
+  --target bench-run-baseline \
+  --heartbeat-min 5
 ```
 
 ### Phase 2 - `job` (one long-running deploy/test job)
