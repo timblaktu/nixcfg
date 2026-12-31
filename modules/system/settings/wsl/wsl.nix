@@ -489,6 +489,13 @@
               interop.register = cfg.interop.register;
               wslConf.automount.root = cfg.automountRoot;
               wslConf.interop.appendWindowsPath = cfg.interop.appendWindowsPath;
+              # WSL's systemd generator writes wsl-mnt-guard.service with
+              # ExecStart=/bin/true; NixOS has no /bin/true, so the unit failed
+              # (203/EXEC) at every boot and its ExecStop (mount --make-rslave
+              # /mnt/wsl, which keeps shutdown unmounts from reaching other
+              # distros) never ran. NixOS-WSL only links the binaries listed in
+              # extraBin into /bin; add `true` alongside its default `mount`.
+              extraBin = [{ src = "${pkgs.coreutils}/bin/true"; }];
             };
 
             # Hostname
