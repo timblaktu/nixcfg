@@ -698,6 +698,7 @@ in
           "xoxb-xxxx"
           "Placeholder_ghp_XXXX"
           "vm-test@nixos-test"
+          "glpat-xxxx"
         ];
         description = ''
           ERE alternatives (matched case-insensitively) that EXEMPT an otherwise-
