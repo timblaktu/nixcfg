@@ -171,7 +171,7 @@ impl Renderer {
 pub struct Writer {
     busy: Arc<AtomicBool>,
     tx: Option<mpsc::Sender<Vec<u8>>>,
-    back: mpsc::Receiver<(Vec<u8>, Duration)>,
+    back: mpsc::Receiver<(Vec<u8>, Instant, Duration, usize)>,
     spare: Vec<u8>,
     thread: Option<thread::JoinHandle<()>>,
 }
@@ -185,9 +185,9 @@ impl Writer {
         let thread = thread::spawn(move || {
             let mut o = io::stdout().lock();
             for buf in rx {
-                let t = Instant::now();
+                let (t, n) = (Instant::now(), buf.len());
                 let ok = o.write_all(&buf).and_then(|_| o.flush()).is_ok();
-                let _ = back_tx.send((buf, t.elapsed()));
+                let _ = back_tx.send((buf, t, t.elapsed(), n));
                 b.store(false, Ordering::Release);
                 if !ok {
                     break;
@@ -207,12 +207,12 @@ impl Writer {
         !self.busy.load(Ordering::Acquire)
     }
 
-    /// Durations of writes that finished since the last call.
-    pub fn finished(&mut self) -> Vec<Duration> {
+    /// Start, duration and size of writes that finished since the last call.
+    pub fn finished(&mut self) -> Vec<(Instant, Duration, usize)> {
         let mut v = Vec::new();
-        while let Ok((buf, d)) = self.back.try_recv() {
+        while let Ok((buf, t, d, n)) = self.back.try_recv() {
             self.spare = buf;
-            v.push(d);
+            v.push((t, d, n));
         }
         v
     }

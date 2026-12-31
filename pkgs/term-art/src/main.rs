@@ -7,6 +7,7 @@ mod palette;
 mod rng;
 mod stats;
 mod term;
+mod trace;
 
 use std::io;
 use std::time::{Duration, Instant};
@@ -34,6 +35,7 @@ struct Args {
     fps: u32,
     cycle: Option<f32>,
     stats: Option<String>,
+    trace: Option<String>,
     duration: Option<f32>,
     budget: Option<f64>,
     tolerance: u8,
@@ -61,6 +63,7 @@ fn usage() -> String {
          \x20 --budget MBPS cap output to the terminal in MB/s, 0 = no cap (default {B})\n\
          \x20 --tolerance N skip cells whose color moved at most N (0-64, default {T})\n\
          \x20 --stats FILE  on exit, write frame timing and output stats to FILE\n\
+         \x20 --trace FILE  on exit, write a per-frame timeline (Chrome trace JSON) to FILE\n\
          \x20 --duration S  quit by itself after S seconds\n\
          \x20 --list        list effects\n\
          \x20 -h, --help    this text\n\n\
@@ -78,6 +81,7 @@ fn parse_args() -> Result<Cmd, String> {
         fps: 30,
         cycle: None,
         stats: None,
+        trace: None,
         duration: None,
         budget: Some(DEFAULT_BUDGET),
         tolerance: DEFAULT_TOLERANCE,
@@ -123,6 +127,9 @@ fn parse_args() -> Result<Cmd, String> {
             }
             "--stats" => {
                 args.stats = Some(it.next().ok_or("--stats needs a file path")?);
+            }
+            "--trace" => {
+                args.trace = Some(it.next().ok_or("--trace needs a file path")?);
             }
             "--duration" => {
                 let v = it.next().ok_or("--duration needs seconds")?;
@@ -279,6 +286,7 @@ fn run(args: Args) -> io::Result<()> {
     let mut last = Instant::now();
     let mut next_tick = last + frame;
     let mut stats = args.stats.as_ref().map(|_| stats::Stats::new(frame));
+    let mut trace = args.trace.as_ref().map(|_| trace::Trace::new());
     let quit_at = args
         .duration
         .map(|d| Instant::now() + Duration::from_secs_f32(d));
@@ -381,9 +389,12 @@ fn run(args: Args) -> io::Result<()> {
                     &format!("{}   ? help   Tab next   q quit", effect.name()),
                 );
             }
-            for d in writer.finished() {
+            for (start, d, n) in writer.finished() {
                 if let Some(st) = stats.as_mut() {
                     st.write(d);
+                }
+                if let Some(tr) = trace.as_mut() {
+                    tr.span("write", 2, start, start + d, Some(n));
                 }
             }
             // Send only when the terminal has taken the previous frame and we
@@ -397,12 +408,23 @@ fn run(args: Args) -> io::Result<()> {
                 if let Some(b) = budget {
                     send_ok_at = t1 + Duration::from_secs_f64(n as f64 / b);
                 }
+                let t2 = Instant::now();
                 writer.send(buf)?;
                 if let Some(st) = stats.as_mut() {
                     st.frame(t1, t1 - t0, n);
                 }
-            } else if let Some(st) = stats.as_mut() {
-                st.dropped();
+                if let Some(tr) = trace.as_mut() {
+                    tr.span("compute", 1, t0, t1, None);
+                    tr.span("render", 1, t1, t2, Some(n));
+                }
+            } else {
+                if let Some(st) = stats.as_mut() {
+                    st.dropped();
+                }
+                if let Some(tr) = trace.as_mut() {
+                    tr.span("compute", 1, t0, t1, None);
+                    tr.instant("dropped", 1, t1);
+                }
             }
         }
     })();
@@ -412,6 +434,10 @@ fn run(args: Args) -> io::Result<()> {
             NAMES[idx], canvas.w, canvas.h, args.fps
         );
         let _ = std::fs::write(path, st.report(&label));
+    }
+    if let (Some(tr), Some(path)) = (trace, &args.trace) {
+        let label = format!("{} {}x{}", NAMES[idx], canvas.w, canvas.h);
+        let _ = std::fs::write(path, tr.finish(&label));
     }
     res
 }
