@@ -12,6 +12,10 @@ regexes = [
     '''age1[a-z0-9]{58}''',
     '''tblack-t14-nixos''',
     '''ANTHROPIC_API_KEY=""''',
+    # AWS docs test key cut to the 20 characters the local secret-value guard
+    # extracts (hooks.nix allowlist); the full form ends in EXAMPLE, which the
+    # default aws-access-token rule already exempts.
+    '''AKIAIOSFODNN7TESTEXA''',
 ]
 paths = [
     '''.*\.template$''',

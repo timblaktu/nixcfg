@@ -23,7 +23,7 @@ log="$XDG_STATE_HOME/claude-deliver-check/denies.log"
 # A repo with docs; the session cwd is a subdir of it.
 repo="$work/repo"
 mkdir -p "$repo/.git" "$repo/user-plans" "$repo/sub" "$repo/.session-state" "$work/elsewhere"
-for f in "$repo/README.md" "$repo/user-plans/078-decision.md" "$repo/sub/diagram.svg" \
+for f in "$repo/README.md" "$repo/user-plans/078-decision.md" "$repo/sub/diagram.svg" "$repo/sub/CLAUDE.md" \
   "$repo/.session-state/CONTINUE.md" "$work/elsewhere/report.html" "$work/my doc.md"; do
   printf 'x\n' >"$f"
 done
@@ -45,6 +45,10 @@ out="$(scan "the report.html is ready" "$repo/sub" "$work/elsewhere/report.html"
 [ "$out" = "$work/elsewhere/report.html" ]; check "scan: bare name via known (sent/written) basenames" $?
 out="$(scan "nothing.md here" "$repo/sub")"
 [ -z "$out" ]; check "scan: unresolved bare name dropped" $?
+out="$(scan "per the CLAUDE.md rule and MEMORY.md" "$repo/sub")"
+[ -z "$out" ]; check "scan: bare well-known rule file names ignored" $?
+out="$(scan "edit sub/CLAUDE.md" "$repo")"
+[ "$out" = "$repo/sub/CLAUDE.md" ]; check "scan: rule file name given as a path still counts" $?
 out="$(scan "x/README.md and $repo/README.md" "")"
 [ "$out" = "$repo/README.md" ]; check "scan: no CWD -> no bare resolution" $?
 
