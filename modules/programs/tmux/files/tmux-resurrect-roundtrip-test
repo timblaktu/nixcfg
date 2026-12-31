@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Round-trip test: tmux-resurrect save with the incremental saver, then restore.
+
+Usage: tmux-resurrect-roundtrip-test TMUX RESURRECT_PLUGIN_DIR CONF
+
+CONF is a tmux.conf holding the resurrect lines the tmux module deploys (contents
+capture off, the saver as post-save-all hook, capture on only around restore). The
+test fills panes with history on a private server, runs resurrect's save.sh, kills
+the server, starts a fresh one with the same conf, runs restore.sh, and checks that
+every pane's restored scrollback starts with exactly what the save archived, and
+that the capture option is off again afterwards.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import sys
+import tarfile
+import time
+from pathlib import Path
+
+TMUX, PLUGIN, CONF = sys.argv[1], Path(sys.argv[2]), sys.argv[3]
+SOCKET = f"rt{os.getpid()}"
+ANSI = re.compile(r"\x1b\[[0-9;:?]*[ -/]*[@-~]|\x1b[()][0-9A-Za-z]|\x1b[=>78]")
+
+
+def t(*args: str, check: bool = True) -> str:
+    out = subprocess.run([TMUX, "-L", SOCKET, *args], capture_output=True, text=True,
+                         errors="surrogateescape")
+    if check and out.returncode != 0:
+        raise RuntimeError(f"tmux {args}: rc={out.returncode} stdout={out.stdout!r} "
+                           f"stderr={out.stderr!r}")
+    return out.stdout
+
+
+def wait(condition, what: str, timeout: float = 20) -> None:
+    end = time.time() + timeout
+    while time.time() < end:
+        if condition():
+            return
+        time.sleep(0.05)
+    raise AssertionError(f"timed out waiting for {what}")
+
+
+def history(target: str) -> str:
+    return t("capture-pane", "-p", "-S", "-", "-E", "-", "-t", target)
+
+
+def lines_of(text: str) -> list[str]:
+    lines = [line.rstrip() for line in ANSI.sub("", text).split("\n")]
+    while lines and not lines[-1]:
+        lines.pop()
+    return lines
+
+
+def resurrect_script(name: str) -> str:
+    return str(PLUGIN / "scripts" / name)
+
+
+def start_server() -> None:
+    # Session "0" is the scratch session resurrect replaces (handle_session_0).
+    t("-f", CONF, "new-session", "-d", "-s", "0", "-x", "100", "-y", "30")
+
+
+def main() -> int:
+    resurrect_dir = Path(t("-f", CONF, "start-server", ";", "show-options", "-gqv",
+                           "@resurrect-dir").strip() or "")
+    t("kill-server", check=False)
+    assert resurrect_dir.is_absolute(), f"@resurrect-dir not set by {CONF}"
+
+    # --- Save side -------------------------------------------------------------
+    start_server()
+    t("new-session", "-d", "-s", "s", "-x", "100", "-y", "30")
+    t("new-window", "-d", "-t", "s:")
+    t("split-window", "-d", "-t", "s:1")
+    t("new-session", "-d", "-s", "alt", "-x", "100", "-y", "30")
+    t("kill-session", "-t", "0")
+    panes = {"s:0.0": ("first", 400), "s:1.0": ("second", 50), "s:1.1": ("third", 7),
+             "alt:0.0": ("fourth", 120)}
+    for target, (word, count) in panes.items():
+        wait(lambda: "$" in history(target), f"prompt in {target}")
+        t("send-keys", "-t", target, f"for i in $(seq {count}); do echo {word}-$i; done", "Enter")
+    for target, (word, count) in panes.items():
+        wait(lambda: f"{word}-{count}\n" in history(target), f"output in {target}")
+    # The alt pane leaves its history behind and draws on the alternate screen.
+    t("send-keys", "-t", "alt:0.0", "printf '\\033[?1049hALTSCREEN\\n'; sleep 1000", "Enter")
+    wait(lambda: t("display", "-p", "-t", "alt:0.0", "#{alternate_on}").strip() == "1",
+         "alternate screen")
+
+    t("run-shell", resurrect_script("save.sh"))
+    archive = resurrect_dir / "pane_contents.tar.gz"
+    assert archive.is_file(), f"no {archive} (saver err: {read_err(resurrect_dir)})"
+    assert t("show-options", "-gqv", "@resurrect-capture-pane-contents").strip() == "off"
+    saved: dict[str, list[str]] = {}
+    with tarfile.open(archive) as tar:
+        for member in tar.getmembers():
+            name = Path(member.name).name
+            if member.isfile() and name.startswith("pane-"):
+                saved[name[len("pane-"):]] = lines_of(
+                    tar.extractfile(member).read().decode(errors="surrogateescape"))
+    assert set(saved) == set(panes), f"archived {sorted(saved)}, expected {sorted(panes)}"
+    for target, (word, count) in panes.items():
+        # In the alternate screen only the history is saved (by design: a full-screen
+        # app's screen is not worth replaying), and the normal screen's visible rows
+        # are not reachable then, so check a line that scrolled into history.
+        last = count - 40 if target == "alt:0.0" else count
+        for n in (1, last):
+            assert f"{word}-{n}" in saved[target], f"{target}: {word}-{n} not archived"
+    assert "ALTSCREEN" not in saved["alt:0.0"], "alternate screen rows were archived"
+
+    # --- Restore side ----------------------------------------------------------
+    t("kill-server")
+    wait(lambda: subprocess.run([TMUX, "-L", SOCKET, "has-session"],
+                                capture_output=True).returncode != 0, "server exit")
+    start_server()
+    t("run-shell", resurrect_script("restore.sh"))
+    restored = set(t("list-panes", "-a", "-F",
+                     "#{session_name}:#{window_index}.#{pane_index}").split())
+    assert restored == set(panes), f"restored panes {sorted(restored)}, expected {sorted(panes)}"
+    failures = []
+    for target, want in saved.items():
+        # Replay is `cat <file>; exec shell`: the saved text, then a new prompt,
+        # which lands on the saved last line when that ends in a prompt.
+        wait(lambda: len(lines_of(history(target))) > len(want), f"replay in {target}")
+        got = lines_of(history(target))
+        if got[:len(want) - 1] != want[:-1] or not got[len(want) - 1].startswith(want[-1]):
+            failures.append(f"{target}: restored scrollback differs from the archive\n"
+                            f"  want tail {want[-3:]}\n  got  {got[len(want) - 3:len(want) + 1]}")
+    option = t("show-options", "-gqv", "@resurrect-capture-pane-contents").strip()
+    if option != "off":
+        failures.append(f"@resurrect-capture-pane-contents is {option!r} after restore")
+    err = read_err(resurrect_dir)
+    if err:
+        failures.append(f"saver wrote to its err file: {err}")
+    t("kill-server", check=False)
+    for failure in failures:
+        print("FAIL", failure)
+    if failures:
+        return 1
+    print(f"ok: {len(saved)} panes saved and restored with identical scrollback")
+    return 0
+
+
+def read_err(resurrect_dir: Path) -> str:
+    err = resurrect_dir / "tmux-save-incremental.err"
+    return err.read_text().strip() if err.exists() else ""
+
+
+if __name__ == "__main__":
+    sys.exit(main())

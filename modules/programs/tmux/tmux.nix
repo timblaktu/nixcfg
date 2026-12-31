@@ -171,18 +171,15 @@ in
         continuumSaveScript = "${pkgs.tmuxPlugins.continuum}/share/tmux-plugins/continuum/scripts/continuum_save.sh";
 
         # Incremental scrollback saver, run by resurrect's post-save-all hook
-        # (see the resurrect plugin's extraConfig). It copies only the lines
-        # added since the last save, instead of resurrect re-copying every
-        # pane's whole history (which froze all panes for seconds), and
-        # rebuilds pane_contents.tar.gz so every restore path works unchanged.
-        # It calls tar and pigz (gzip fallback) as subprocesses.
-        saveIncremental = pkgs.writeShellApplication {
-          name = "tmux-save-incremental";
-          runtimeInputs = [ config.programs.tmux.package pkgs.gnutar pkgs.pigz pkgs.gzip ];
-          text = ''exec ${pkgs.python3}/bin/python3 ${./files/tmux-save-incremental} "$@"'';
+        # (see the resurrect plugin's extraConfig). The saver and its resurrect
+        # lines live in modules/lib so the tmux-resurrect-roundtrip check tests
+        # exactly this text.
+        incrementalSave = import ../../lib/tmux-incremental-save.nix {
+          inherit pkgs;
+          tmux = config.programs.tmux.package;
         };
+        saveIncremental = incrementalSave.saver;
         resurrectDir = "${config.home.homeDirectory}/.local/share/tmux/resurrect";
-        tmuxBin = "${config.programs.tmux.package}/bin/tmux";
 
         # Pointer char only shown when nested: tmux sets $TMUX in a server's
         # global environment only when that server was started from inside
@@ -637,19 +634,10 @@ in
                     set -g @resurrect-strategy-nvim 'session'
                     set -g @resurrect-strategy-vim 'session'
 
-                    # Pane contents: resurrect's own capture stays OFF (it
-                    # re-copies every pane's whole history each save and freezes
-                    # tmux); tmux-save-incremental runs after every save.sh,
-                    # whichever of its callers ran it, and writes the same
-                    # pane_contents.tar.gz. The option also gates replay on
-                    # restore, so the restore hooks turn it on just for
-                    # restore.sh (it reads it after pre-restore-all). The saver
-                    # also sets it off at the end of each run, so a failed
-                    # post-restore hook costs one slow save, not a lasting one.
-                    set -g @resurrect-capture-pane-contents 'off'
-                    set -g @resurrect-hook-post-save-all '${saveIncremental}/bin/tmux-save-incremental 2>> ${resurrectDir}/tmux-save-incremental.err'
-                    set -g @resurrect-hook-pre-restore-all '${tmuxBin} set-option -g @resurrect-capture-pane-contents on'
-                    set -g @resurrect-hook-post-restore-all '${tmuxBin} set-option -g @resurrect-capture-pane-contents off'
+                    # Pane contents: resurrect's capture off, the incremental
+                    # saver as post-save-all hook, capture on only around
+                    # restore (why: modules/lib/tmux-incremental-save.nix).
+                    ${incrementalSave.resurrectConfig resurrectDir}
 
                     # "~bin/claude->claude-tmux-restore *" relaunches Claude Code
                     # panes THROUGH the account wrapper so CLAUDE_CONFIG_DIR (and

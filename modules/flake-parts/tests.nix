@@ -1074,6 +1074,53 @@ in
             touch $out
           '';
 
+        # === TMUX-RESURRECT ROUND TRIP WITH THE INCREMENTAL SAVER ===
+        # Saves a private server with the patched resurrect and the resurrect
+        # lines the tmux module deploys (shared via modules/lib), kills it,
+        # restores into a fresh server and compares each pane's scrollback.
+        tmux-resurrect-roundtrip =
+          let
+            filesDir = ../programs + "/tmux/files";
+            tmuxPinned = pkgs.callPackage ../../pkgs/tmux-pinned { };
+            # The checks' pkgs carry overlays/default.nix: this is the patched
+            # resurrect home-manager deploys.
+            plugin = "${pkgs.tmuxPlugins.resurrect}/share/tmux-plugins/resurrect";
+            incrementalSave = import ../lib/tmux-incremental-save.nix {
+              inherit pkgs;
+              tmux = tmuxPinned;
+            };
+            # @RESURRECT_DIR@ and @PLUGIN@ become sandbox paths at build time.
+            conf = pkgs.writeText "roundtrip-tmux.conf" ''
+              set -g default-shell ${pkgs.bashInteractive}/bin/bash
+              set -g @resurrect-dir '@RESURRECT_DIR@'
+              set -g @resurrect-save-command-strategy 'ps'
+              ${incrementalSave.resurrectConfig "@RESURRECT_DIR@"}
+              run-shell @PLUGIN@/resurrect.tmux
+            '';
+          in
+          pkgs.runCommand "test-tmux-resurrect-roundtrip"
+            {
+              nativeBuildInputs = [ pkgs.python3 pkgs.coreutils pkgs.bash pkgs.procps tmuxPinned ];
+              meta = {
+                description = "Round-trip tmux-resurrect save/restore with the incremental saver";
+                maintainers = [ ];
+                timeout = 300;
+              };
+            } ''
+            export HOME="$TMPDIR/home" TMUX_TMPDIR="$TMPDIR/tmux" SHELL="${pkgs.bashInteractive}/bin/bash"
+            mkdir -p "$HOME" "$TMUX_TMPDIR" "$TMPDIR/resurrect"
+            # The plugin's scripts start with #!/usr/bin/env bash, which the
+            # sandbox lacks (they also run each other by path): patch a copy.
+            cp -r ${plugin} "$TMPDIR/plugin"
+            chmod -R u+w "$TMPDIR/plugin"
+            patchShebangs --host "$TMPDIR/plugin" > /dev/null
+            sed -e "s|@RESURRECT_DIR@|$TMPDIR/resurrect|g" -e "s|@PLUGIN@|$TMPDIR/plugin|g" \
+              ${conf} > "$TMPDIR/tmux.conf"
+            python3 ${filesDir}/tmux-resurrect-roundtrip-test \
+              ${tmuxPinned}/bin/tmux "$TMPDIR/plugin" "$TMPDIR/tmux.conf"
+            touch $out
+          '';
+
         # === OPENCODE CONFIGURATION TESTS ===
         # Test OpenCode JSON output is valid
         opencode-json-syntax =
