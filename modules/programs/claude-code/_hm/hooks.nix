@@ -694,7 +694,9 @@ in
           "glpat-test"
           "AKIAIOSFODNN7EXAMPLE"
           "AKIAXXXX"
-          "AKIAIOSFODNN7TESTEXAMPLE"
+          # The AWS pattern extracts exactly 20 characters, so an entry longer
+          # than that (the old AKIAIOSFODNN7TEST + EXAMPLE) can never match a hit.
+          "AKIAIOSFODNN7TESTEXA"
           "xoxb-xxxx"
           "Placeholder_ghp_XXXX"
           "vm-test@nixos-test"
