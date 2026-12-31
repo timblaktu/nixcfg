@@ -45,20 +45,19 @@ import shutil
 import subprocess
 import sys
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 
 RESET = "\x1b[0m"
-COUNTERS = "#{history_added}\t#{history_collected}\t#{history_generation}\t#{history_size}"
+COUNTERS = "#{pane_id}\t#{history_added}\t#{history_collected}\t#{history_generation}\t#{history_size}"
 FIELDS = ("pane_id", "history_added", "history_collected", "history_generation", "history_size",
           "history_limit", "alternate_on", "window_activity", "session_id")
 # The target goes last so a tab in a session name cannot shift the other fields.
 LIST_FORMAT = "#{pid}-#{start_time}\t" + "\t".join(f"#{{{f}}}" for f in FIELDS) + \
     "\t#{session_name}:#{window_index}.#{pane_index}"
 CONTENTS_OPTION = "@resurrect-capture-pane-contents"
-DELTA_ATTEMPTS = 3      # rows arriving mid-capture: retry, then copy the pane in full
-CHUNK_ATTEMPTS = 20     # retries of one chunk of a full copy while rows keep arriving
-FULL_RESTARTS = 3       # restarts of a full copy after a generation change or drift
+MARKER = "tmux-save-incremental:end"   # closes each request's replies (see Control)
+FULL_RESTARTS = 3       # restarts of a full copy after a resize or clear meanwhile
 
 
 class PaneGone(Exception):
@@ -73,8 +72,11 @@ class Counters:
     size: int
 
     @classmethod
-    def parse(cls, line: str) -> "Counters":
-        added, collected, generation, size = line.rstrip("\n").split("\t")
+    def parse(cls, line: str, pane_id: str) -> "Counters":
+        # display-message does not fail on a pane that is gone: it prints empty fields.
+        shown_id, added, collected, generation, size = line.rstrip("\n").split("\t")
+        if shown_id != pane_id:
+            raise PaneGone(pane_id)
         if not added:
             raise ValueError("tmux has no history counters (needs tmux >= 3.8)")
         return cls(int(added), int(collected), int(generation), int(size))
@@ -111,7 +113,15 @@ def parse_listing(text: str) -> tuple[str | None, list[Pane]]:
 
 
 class Control:
-    """One tmux control-mode client. Each sent line is one command list with one reply block."""
+    """One tmux control-mode client.
+
+    tmux answers each command with its own %begin/%end (or %error) block, and a failing
+    command skips the rest of its line, so how many blocks a line gets varies. Every
+    request line is therefore followed by a marker line of its own, and its replies are
+    the blocks before the marker's. The commands of one line run back to back, with no
+    pane output in between (none of them waits: no run-shell, whose -C runs its command
+    only on a later event-loop turn).
+    """
 
     def __init__(self, tmux: list[str], session_id: str):
         self.proc = subprocess.Popen(
@@ -136,12 +146,17 @@ class Control:
             out.append(line)
         raise EOFError("tmux control client exited")
 
-    def run(self, lines: list[str]) -> list[tuple[bool, str]]:
-        """Send the command lines in one write and return (ok, output) for each."""
+    def run(self, lines: list[str]) -> list[list[tuple[bool, str]]]:
+        """Send the command lines in one write; return each line's (ok, output) blocks."""
         start = time.perf_counter()
-        self.proc.stdin.write("".join(line + "\n" for line in lines).encode())
+        self.proc.stdin.write("".join(f"{line}\ndisplay-message -p '{MARKER}'\n" for line in lines).encode())
         self.proc.stdin.flush()
-        replies = [self._block() for _ in lines]
+        replies = []
+        for _ in lines:
+            blocks = []
+            while (block := self._block()) != (True, MARKER + "\n"):
+                blocks.append(block)
+            replies.append(blocks)
         self.calls += 1
         self.slowest_ms = max(self.slowest_ms, (time.perf_counter() - start) * 1000)
         return replies
@@ -154,18 +169,33 @@ class Control:
             self.proc.kill()
 
 
-def counters_then_capture(pane_id: str, *capture_args: str) -> str:
-    # One command list: the counters describe exactly the rows the capture returns.
-    return (f"display-message -p -t {pane_id} '{COUNTERS}' ; "
-            f"capture-pane -epJ -t {pane_id} {' '.join(capture_args)}")
+def rows_from(pane_id: str, first: int, last: int | None = None) -> str:
+    """Capture history rows by absolute index (0 = the first row the pane ever pushed).
+
+    capture-pane only takes offsets from the bottom, which move as rows arrive, but it
+    expands formats in -S and -E (tmux 3.8), so the server works the offsets out from
+    #{history_added} as the capture runs. Row `k` sits at offset -(history_added - k);
+    offset -1 is the newest row.
+    """
+    end = f"'-#{{e|-:#{{history_added}},{last}}}'" if last is not None else "-1"
+    return f"capture-pane -epJ -t {pane_id} -S '-#{{e|-:#{{history_added}},{first}}}' -E {end}"
 
 
-def split_reply(reply: tuple[bool, str]) -> tuple[Counters, str]:
-    ok, text = reply
-    if not ok:
-        raise PaneGone(text.strip())
-    first, _, rest = text.partition("\n")
-    return Counters.parse(first), rest
+def counters_of(pane_id: str) -> str:
+    return f"display-message -p -t {pane_id} '{COUNTERS}'"
+
+
+def screen_of(pane_id: str) -> str:
+    return f"capture-pane -epJ -t {pane_id}"
+
+
+def outputs(pane_id: str, blocks: list[tuple[bool, str]], count: int) -> tuple[list[str], Counters]:
+    """The outputs of a line of `count` captures then counters_of(); PaneGone if any failed."""
+    failed = [text for ok, text in blocks if not ok]
+    texts = [text for ok, text in blocks if ok]
+    if failed or len(texts) != count + 1:
+        raise PaneGone("".join(failed).strip() or f"{len(texts)} replies, expected {count + 1}")
+    return texts[:-1], Counters.parse(texts[-1], pane_id)
 
 
 @dataclass
@@ -175,6 +205,24 @@ class Result:
     history: str          # rows to write
     fresh: bool           # True: history replaces the log; False: appended
     screen: str | None    # new visible rows, or None to keep the old file
+
+
+@dataclass
+class Job:
+    """Copying one pane's rows, from absolute row `first` up to the newest, a chunk per round."""
+    pane: Pane
+    cur: Counters      # the latest counters; each reply must follow them
+    first: int         # absolute index of the next row to copy
+    fresh: bool        # True: the rows replace the log (a full copy); False: appended
+    screen: bool       # also capture the visible rows, with the last chunk
+    restarts: int = 0
+    pieces: list[str] = field(default_factory=list)
+    last: int | None = None    # this round's last row; None: up to the newest (last round)
+    asked: int = 0             # captures in this round's line
+
+    @classmethod
+    def full(cls, pane: Pane, counters: Counters, restarts: int = 0) -> "Job":
+        return cls(pane, counters, counters.added - counters.size, True, not pane.alternate, restarts)
 
 
 class Saver:
@@ -212,11 +260,7 @@ class Saver:
         entries: dict = dict(previous["panes"]) if previous.get("server") == server else {}
         control = Control(self.tmux, panes[0].session_id)
         try:
-            results, full = self.capture_deltas(control, panes, entries)
-            for pane in full:   # one at a time, each in small chunks
-                result = self.capture_full(control, pane)
-                if result is not None:
-                    results.append(result)
+            results = self.capture(control, panes, entries)
             control.run([f"set-option -gq {CONTENTS_OPTION} off"])
         finally:
             control.close()
@@ -238,121 +282,95 @@ class Saver:
         if self.args.verbose:
             print(json.dumps(summary), file=sys.stderr)
 
-    def capture_deltas(self, control: Control, panes: list[Pane], entries: dict):
-        """Capture new rows of every pane whose log still lines up; return the rest for a full copy."""
+    def capture(self, control: Control, panes: list[Pane], entries: dict) -> list[Result]:
+        """Copy every pane's new rows (or its whole history when its log no longer lines up)."""
         results: list[Result] = []
-        full: list[Pane] = []
-        pending: list[tuple[Pane, dict, int]] = []
+        jobs: collections.deque[Job] = collections.deque()
         for pane in panes:
             entry = entries.get(pane.id)
             old = Counters(**entry["counters"]) if entry else None
-            if old is None or pane.counters is None or not pane.counters.follows(old):
-                full.append(pane)
-            else:
-                pending.append((pane, entry, 0))
-        while pending:
-            batch, pending = pending[:self.args.batch], pending[self.args.batch:]
-            lines, kinds = [], []
-            for pane, entry, attempt in batch:
-                delta = pane.counters.added - entry["counters"]["added"]
-                if delta:
-                    lines.append(counters_then_capture(pane.id, "-S", f"-{delta}", "-E", "-1"))
-                    kinds.append("delta")
-                if not pane.alternate and pane.activity >= entry["at"]:
-                    lines.append(f"capture-pane -epJ -t {pane.id}")
-                    kinds.append("screen")
-            replies = iter(control.run(lines)) if lines else iter(())
-            for pane, entry, attempt in batch:
-                old = Counters(**entry["counters"])
-                delta = pane.counters.added - old.added
+            if pane.counters is None:
                 try:
-                    history, counters = "", pane.counters
-                    if delta:
-                        counters, history = split_reply(next(replies))
-                    screen = None
-                    if not pane.alternate and pane.activity >= entry["at"]:
-                        ok, text = next(replies)
-                        screen = text if ok else None
+                    results.append(self.capture_plain(control, pane))
                 except PaneGone:
                     self.stats["vanished"] += 1
-                    continue
-                if delta and not counters.follows(old):
-                    full.append(replace(pane, counters=counters))   # resized/cleared meanwhile
-                    continue
-                if delta and counters.added != pane.counters.added:
-                    # Rows arrived between the listing and the capture: the captured window
-                    # no longer starts at the last saved row. Retry with fresh counters.
-                    retry = replace(pane, counters=counters)
-                    if attempt + 1 < DELTA_ATTEMPTS:
-                        self.stats["delta_retries"] += 1
-                        pending.append((retry, entry, attempt + 1))
-                    else:
-                        full.append(retry)
-                    continue
-                self.stats["delta_panes"] += 1
-                self.stats["delta_lines"] += history.count("\n")
-                results.append(Result(pane, counters, RESET + history if history else "", False,
-                                      None if screen is None else RESET + screen))
-        return results, full
+            elif old is not None and pane.counters.follows(old):
+                screen = not pane.alternate and pane.activity >= entry["at"]
+                if pane.counters.added == old.added and not screen:
+                    self.stats["idle_panes"] += 1
+                    results.append(Result(pane, old, "", False, None))
+                else:
+                    jobs.append(Job(pane, pane.counters, old.added, False, screen))
+            else:
+                jobs.append(Job.full(pane, pane.counters))
+        while jobs:
+            # Small writes: at most `batch` lines and about `chunk` rows, because the server
+            # runs one write's commands back to back and serves other panes only in between.
+            batch, rows = [], 0
+            while jobs and len(batch) < self.args.batch and rows < self.args.chunk:
+                job = jobs.popleft()
+                left = job.cur.added - job.first
+                # The last round runs open-ended, up to whatever row is newest when it runs,
+                # so a pane that never stops printing still finishes.
+                job.last = None if left <= self.args.chunk else job.first + self.args.chunk - 1
+                rows += min(left, self.args.chunk)
+                batch.append(job)
+            lines = []
+            for job in batch:
+                parts = [rows_from(job.pane.id, job.first, job.last)]
+                # The screen goes with the last rows, so the two meet without a gap.
+                if job.last is None and job.screen:
+                    parts.append(screen_of(job.pane.id))
+                job.asked = len(parts)
+                lines.append(" ; ".join(parts + [counters_of(job.pane.id)]))
+            for job, blocks in zip(batch, control.run(lines)):
+                outcome = self.advance(job, blocks)
+                if isinstance(outcome, Result):
+                    results.append(outcome)
+                elif outcome is not None:
+                    jobs.append(outcome)
+        return results
 
-    def capture_full(self, control: Control, pane: Pane) -> Result | None:
-        """Copy a pane's whole history in chunks, following rows that arrive meanwhile."""
-        chunk = self.args.chunk
-        for _ in range(FULL_RESTARTS):
-            try:
-                (ok, text), = control.run([f"display-message -p -t {pane.id} '{COUNTERS}'"])
-                if not ok:
-                    raise PaneGone(text)
-                if not text.strip("\t\n"):
-                    return self.capture_plain(control, pane)
-                base = cur = Counters.parse(text)
-                remaining = cur.size   # rows not yet copied, counted up from the bottom of history
-                chunks: list[str] = []
-                restart = False
-                while remaining > 0 and not restart:
-                    take = min(chunk, remaining)
-                    for _ in range(CHUNK_ATTEMPTS):
-                        (reply,) = control.run([counters_then_capture(
-                            pane.id, "-S", f"-{remaining}", "-E", f"-{remaining - take + 1}")])
-                        counters, rows = split_reply(reply)
-                        if counters.generation != base.generation or not counters.follows(cur):
-                            restart = True
-                            break
-                        arrived = counters.added - cur.added
-                        cur = counters
-                        if arrived == 0:
-                            chunks.append(rows)
-                            remaining -= take
-                            break
-                        # New rows pushed the uncopied rows up; rows dropped at the top were
-                        # already copied or are gone for good.
-                        remaining = min(remaining + arrived, counters.size)
-                        take = min(chunk, remaining)
-                        self.stats["chunk_retries"] += 1
-                    else:
-                        restart = True
-                if restart:
-                    self.stats["full_restarts"] += 1
-                    continue
-                (ok, screen), = control.run([f"capture-pane -epJ -t {pane.id}"])
-                self.stats["full_panes"] += 1
-                self.stats["full_lines"] += sum(c.count("\n") for c in chunks)
-                history = "".join(RESET + c for c in chunks)
-                return Result(pane, cur, history, True, RESET + screen if ok and not pane.alternate else None)
-            except PaneGone:
-                self.stats["vanished"] += 1
+    def advance(self, job: Job, blocks: list[tuple[bool, str]]) -> Result | Job | None:
+        """Take one reply for a job: its Result when done, the job to run again, or None."""
+        try:
+            texts, counters = outputs(job.pane.id, blocks, job.asked)
+        except PaneGone:
+            self.stats["vanished"] += 1
+            return None
+        if not counters.follows(job.cur):
+            # Resized or cleared: the rows no longer line up with the log. Copy it all again.
+            self.stats["drifted"] += 1
+            if job.restarts >= FULL_RESTARTS:
+                self.stats["failed"] += 1
                 return None
-        self.stats["full_failed"] += 1
-        return None
+            return Job.full(job.pane, counters, job.restarts + 1)
+        last = counters.added - 1 if job.last is None else job.last
+        # With no new rows an open-ended range starts at offset -0, the top of the screen.
+        if last >= job.first:
+            if counters.added - counters.size > last:
+                # The rows fell off the top meanwhile; tmux clamped the range to other rows.
+                self.stats["lost_rows"] += last - job.first + 1
+            else:
+                job.pieces.append(texts[0])
+        job.first = last + 1
+        job.cur = counters
+        if job.last is not None:
+            return job
+        kind = "full" if job.fresh else "delta"
+        self.stats[f"{kind}_panes"] += 1
+        self.stats[f"{kind}_lines"] += sum(piece.count("\n") for piece in job.pieces)
+        return Result(job.pane, counters, "".join(RESET + piece for piece in job.pieces), job.fresh,
+                      RESET + texts[-1] if job.screen else None)
 
     def capture_plain(self, control: Control, pane: Pane) -> Result | None:
         """tmux < 3.8: no counters, so copy the whole pane in one call (as resurrect does)."""
-        (ok, text), = control.run([f"capture-pane -epJ -t {pane.id} -S - -E -1"])
-        (ok2, screen), = control.run([f"capture-pane -epJ -t {pane.id}"])
-        if not ok:
-            return None
+        (blocks,) = control.run([f"capture-pane -epJ -t {pane.id} -S - -E -1 ; {screen_of(pane.id)}"])
+        texts = [text for ok, text in blocks if ok]
+        if len(texts) != 2:
+            raise PaneGone(pane.id)
         self.stats["plain_panes"] += 1
-        return Result(pane, Counters(0, 0, 0, 0), RESET + text, True, RESET + screen if ok2 else None)
+        return Result(pane, Counters(0, 0, 0, 0), RESET + texts[0], True, RESET + texts[1])
 
     # --- files -------------------------------------------------------------------------
 

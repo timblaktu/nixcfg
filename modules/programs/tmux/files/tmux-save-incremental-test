@@ -1,0 +1,346 @@
+#!/usr/bin/env python3
+"""Tests for tmux-save-incremental against private tmux servers (tmux -L).
+
+Usage: tmux-save-incremental-test SAVER TMUX
+
+Each test starts its own server on a fresh socket with no config, drives panes with
+send-keys, runs the saver, and compares what it saved with what tmux holds.
+"""
+
+from __future__ import annotations
+
+import importlib.machinery
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import traceback
+from pathlib import Path
+
+RESET = "\x1b[0m"
+SAVER_PATH, TMUX = sys.argv[1], sys.argv[2]
+loader = importlib.machinery.SourceFileLoader("saver", SAVER_PATH)
+spec = importlib.util.spec_from_loader("saver", loader)
+saver = importlib.util.module_from_spec(spec)
+sys.modules["saver"] = saver   # dataclasses look the module up
+loader.exec_module(saver)
+
+
+class Server:
+    counter = 0
+
+    def __init__(self, root: Path, history_limit: int = 5000, socket: str | None = None):
+        Server.counter += 1
+        self.socket = socket or f"t{os.getpid()}-{Server.counter}"
+        self.dir = root / "resurrect"
+        self.tmux([], "-f", "/dev/null", "new-session", "-d", "-s", "s", "-x", "100", "-y", "20",
+                  "-e", "PS1=$ ", "sh")
+        self.tmux([], "set", "-g", "history-limit", str(history_limit))
+        # history-limit applies to new panes: replace the first one.
+        self.tmux([], "respawn-pane", "-k", "-t", "s:0.0", "sh")
+        self.tmux([], "set", "-g", "window-size", "manual")
+        self.wait_prompt("s:0.0")
+
+    def tmux(self, _unused, *args: str, check: bool = True) -> str:
+        out = subprocess.run([TMUX, "-L", self.socket, *args], capture_output=True, text=True,
+                             errors="surrogateescape")
+        if check and out.returncode != 0:
+            raise RuntimeError(f"tmux {args}: {out.stderr}")
+        return out.stdout
+
+    def t(self, *args: str, check: bool = True) -> str:
+        return self.tmux([], *args, check=check)
+
+    def new_pane(self, command: str = "sh") -> str:
+        pane = self.t("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "s", command).strip()
+        if command == "sh":
+            self.wait_prompt(pane)
+        return pane
+
+    def wait_prompt(self, pane: str) -> None:
+        self.wait(lambda: "$" in self.t("capture-pane", "-p", "-t", pane))
+
+    def wait(self, condition, timeout: float = 10) -> None:
+        end = time.time() + timeout
+        while time.time() < end:
+            if condition():
+                return
+            time.sleep(0.02)
+        raise AssertionError("timed out waiting")
+
+    def emit(self, pane: str, count: int, prefix: str) -> None:
+        """Print `count` numbered lines in the pane and wait until they are all there."""
+        Server.counter += 1
+        mark = Server.counter
+        self.t("send-keys", "-t", pane,
+               f"i=0; while [ $i -lt {count} ]; do i=$((i+1)); echo {prefix}$i; done; echo M$(({mark}+0))K",
+               "Enter")
+        self.wait(lambda: f"\nM{mark}K\n" in "\n" + self.full(pane))
+
+    def full(self, pane: str) -> str:
+        """Everything tmux holds for the pane, as the saver writes it (without colours)."""
+        return self.t("capture-pane", "-epJ", "-S", "-", "-E", "-", "-t", pane)
+
+    def counters(self, pane: str) -> saver.Counters:
+        return saver.Counters.parse(self.t("display-message", "-p", "-t", pane, saver.COUNTERS), pane)
+
+    def save(self, *extra: str) -> dict:
+        subprocess.run([sys.executable, SAVER_PATH, "--tmux", TMUX, "-L", self.socket,
+                        "--dir", str(self.dir), *extra], check=True)
+        return json.loads((self.dir / "panes" / "last-run.json").read_text())
+
+    def log(self, pane: str) -> str:
+        return (self.dir / "panes" / f"{pane}.log").read_text(errors="surrogateescape").replace(RESET, "")
+
+    def archive(self) -> dict[str, str]:
+        with tarfile.open(self.dir / "pane_contents.tar.gz") as tar:
+            return {m.name.rsplit("/", 1)[-1]: tar.extractfile(m).read().decode(errors="surrogateescape")
+                    for m in tar.getmembers() if m.isfile()}
+
+    def target(self, pane: str) -> str:
+        return self.t("display-message", "-p", "-t", pane, "#{session_name}:#{window_index}.#{pane_index}").strip()
+
+    def kill(self) -> None:
+        socket = self.t("display-message", "-p", "#{socket_path}", check=False).strip()
+        self.t("kill-server", check=False)
+        if socket:   # let it exit fully, so a new server on the same socket starts clean
+            self.wait(lambda: subprocess.run([TMUX, "-L", self.socket, "list-sessions"],
+                                             capture_output=True).returncode != 0)
+            Path(socket).unlink(missing_ok=True)
+
+
+def strip(text: str) -> str:
+    return text.replace(RESET, "").rstrip("\n")
+
+
+def assert_matches(srv: Server, pane: str) -> None:
+    """The saved log ends with tmux's history, and the archive entry with history + screen."""
+    c = srv.counters(pane)
+    history = srv.t("capture-pane", "-epJ", "-S", "-", "-E", "-1", "-t", pane) if c.size else ""
+    log = srv.log(pane)
+    assert log.endswith(history), f"log of {pane} does not end with tmux history:\n{log[-300:]!r}\n---\n{history[-300:]!r}"
+    entry = srv.archive()[f"pane-{srv.target(pane)}"]
+    assert strip(entry).endswith(strip(srv.full(pane))), \
+        f"archive of {pane} does not end with the pane:\n{strip(entry)[-300:]!r}\n---\n{strip(srv.full(pane))[-300:]!r}"
+
+
+def test_delta_append(root: Path) -> None:
+    srv = Server(root)
+    try:
+        pane = srv.new_pane()
+        srv.emit(pane, 300, "a")
+        first = srv.save()
+        assert first["full_panes"] == 2 and "delta_panes" not in first, first
+        assert_matches(srv, pane)
+        srv.emit(pane, 200, "b")
+        second = srv.save()
+        assert second.get("full_panes", 0) == 0, second
+        assert second["delta_panes"] >= 1 and second["delta_lines"] >= 200, second
+        assert_matches(srv, pane)
+        log = srv.log(pane)
+        assert log.count("a300\n") == 1 and log.count("b200\n") <= 1, "rows duplicated across saves"
+    finally:
+        srv.kill()
+
+
+def test_height_resize(root: Path) -> None:
+    srv = Server(root)
+    try:
+        pane = srv.new_pane()
+        srv.emit(pane, 100, "a")
+        srv.save()
+        before = srv.counters(pane)
+        srv.t("resize-window", "-t", pane, "-y", "8")   # rows move into history, counters unchanged
+        srv.wait(lambda: srv.counters(pane).size != before.size)
+        assert srv.counters(pane).added == before.added, "resize changed history_added"
+        run = srv.save()
+        assert run["full_panes"] >= 1, run
+        assert_matches(srv, pane)
+        srv.t("resize-window", "-t", pane, "-y", "30")  # and back out of history
+        srv.emit(pane, 5, "b")
+        srv.save()
+        assert_matches(srv, pane)
+    finally:
+        srv.kill()
+
+
+def test_clear_history(root: Path) -> None:
+    srv = Server(root)
+    try:
+        pane = srv.new_pane()
+        srv.emit(pane, 100, "old")
+        srv.save()
+        srv.t("send-keys", "-t", pane, "clear", "Enter")
+        srv.wait(lambda: "old100" not in srv.t("capture-pane", "-p", "-t", pane))
+        srv.t("clear-history", "-t", pane)
+        srv.emit(pane, 50, "new")
+        run = srv.save()
+        assert run["full_panes"] >= 1, run
+        assert "old1\n" not in srv.log(pane), "cleared history still in the log"
+        assert_matches(srv, pane)
+    finally:
+        srv.kill()
+
+
+def test_history_limit(root: Path) -> None:
+    srv = Server(root, history_limit=100)
+    try:
+        pane = srv.new_pane()
+        for step in range(6):
+            srv.emit(pane, 70, f"s{step}-")
+            srv.save()
+            assert_matches(srv, pane)
+        state = json.loads((srv.dir / "panes" / "state.json").read_text())["panes"][pane]
+        assert srv.counters(pane).collected > 0, "history-limit never collected rows"
+        assert state["log_lines"] <= 2 * 100, state
+        # The archive holds at most history-limit rows of history plus the screen.
+        entry = srv.archive()[f"pane-{srv.target(pane)}"]
+        assert strip(entry).count("\n") < 100 + 20 + 5, strip(entry).count("\n")
+    finally:
+        srv.kill()
+
+
+def test_server_restart(root: Path) -> None:
+    srv = Server(root)
+    try:
+        pane = srv.new_pane()
+        srv.emit(pane, 100, "first")
+        srv.save()
+    finally:
+        srv.kill()
+    srv2 = Server(root, socket=srv.socket)   # same socket, so pane ids repeat
+    try:
+        pane2 = srv2.new_pane()
+        assert pane2 == pane, (pane, pane2)
+        srv2.emit(pane2, 30, "second")
+        run = srv2.save()
+        assert run["full_panes"] == 2 and "delta_panes" not in run, run
+        assert "first" not in srv2.log(pane2), "log of a dead server's pane was appended to"
+        assert_matches(srv2, pane2)
+    finally:
+        srv2.kill()
+
+
+def test_fast_printer(root: Path) -> None:
+    srv = Server(root, history_limit=1_000_000)
+    try:
+        pane = srv.new_pane()
+        srv.emit(pane, 10, "warm")
+        srv.save()
+        # A printer that runs through several saves: every saved row must follow the one before.
+        srv.t("send-keys", "-t", pane, "i=0; while [ $i -lt 40000 ]; do i=$((i+1)); echo n$i; done", "Enter")
+        runs = []
+        for _ in range(6):
+            time.sleep(0.05)
+            runs.append(srv.save())
+        srv.wait(lambda: "n40000\n" in srv.full(pane), timeout=60)
+        runs.append(srv.save())
+        numbers = [int(line[1:]) for line in srv.log(pane).splitlines()
+                   if line.startswith("n") and line[1:].isdigit()]
+        assert numbers, "nothing saved"
+        gaps = [(a, b) for a, b in zip(numbers, numbers[1:]) if b != a + 1]
+        assert not gaps, f"saved rows are not consecutive: {gaps[:5]}"
+        assert_matches(srv, pane)
+        print("    fast printer runs:", [{k: r.get(k) for k in ("delta_panes", "full_panes", "drifted",
+                                                             "failed", "lost_rows", "slowest_call_ms")} for r in runs])
+    finally:
+        srv.kill()
+
+
+def test_full_copy_chunks(root: Path) -> None:
+    srv = Server(root)
+    try:
+        pane = srv.new_pane()
+        srv.emit(pane, 3000, "c")
+        run = srv.save("--chunk", "250")
+        assert run["tmux_calls"] >= 3000 // 250, run
+        assert_matches(srv, pane)
+        log = srv.log(pane).splitlines()
+        rows = [line for line in log if line.startswith("c")]
+        assert rows == [f"c{i}" for i in range(int(rows[0][1:]), 3001)][:len(rows)], "chunks out of order"
+    finally:
+        srv.kill()
+
+
+def test_big_delta_chunks(root: Path) -> None:
+    srv = Server(root)
+    try:
+        pane = srv.new_pane()
+        srv.emit(pane, 10, "a")
+        srv.save()
+        srv.emit(pane, 3000, "d")
+        run = srv.save("--chunk", "250")
+        assert run.get("full_panes", 0) == 0 and run["delta_lines"] >= 2900, run   # ~20 rows on screen
+        assert run["tmux_calls"] >= 3000 // 250, run
+        assert_matches(srv, pane)
+        rows = [line for line in srv.log(pane).splitlines() if line.startswith("d")]
+        assert rows == [f"d{i}" for i in range(1, len(rows) + 1)], "delta chunks out of order"
+    finally:
+        srv.kill()
+
+
+def test_alternate_screen(root: Path) -> None:
+    srv = Server(root)
+    try:
+        pane = srv.new_pane()
+        srv.emit(pane, 100, "main")   # main60 has scrolled into history, main100 is on screen
+        srv.t("send-keys", "-t", pane, "printf '\\033[?1049hALT'; sleep 1000", "Enter")
+        srv.wait(lambda: srv.t("display-message", "-p", "-t", pane, "#{alternate_on}").strip() == "1")
+        srv.save()
+        assert not (srv.dir / "panes" / f"{pane}.screen").exists(), "alternate screen was saved"
+        assert "main60\n" in srv.log(pane), "history behind the alternate screen not saved"
+        assert "ALT" not in srv.archive()[f"pane-{srv.target(pane)}"]
+    finally:
+        srv.kill()
+
+
+def test_vanished_pane(root: Path) -> None:
+    srv = Server(root)
+    try:
+        pane = srv.new_pane()
+        srv.emit(pane, 50, "x")
+        srv.save()
+        srv.emit(pane, 10, "y")
+        # The pane dies between the listing and the capture.
+        real = saver.Saver.capture
+
+        def killing(self, control, panes, entries):
+            srv.t("kill-pane", "-t", pane)
+            return real(self, control, panes, entries)
+
+        saver.Saver.capture = killing
+        try:
+            args = saver.argparse.Namespace(batch=12, chunk=1000, jobs=2, no_archive=False, verbose=False)
+            saver.Saver(args, [TMUX, "-L", srv.socket], srv.dir).run()
+        finally:
+            saver.Saver.capture = real
+        run = json.loads((srv.dir / "panes" / "last-run.json").read_text())
+        assert run.get("vanished") == 1, run
+        assert not (srv.dir / "panes" / f"{pane}.log").exists(), "dead pane's log kept"
+    finally:
+        srv.kill()
+
+
+def main() -> int:
+    tests = [v for k, v in globals().items() if k.startswith("test_")]
+    failed = []
+    for test in tests:
+        with tempfile.TemporaryDirectory() as root:
+            start = time.time()
+            try:
+                test(Path(root))
+                print(f"PASS {test.__name__} ({time.time() - start:.1f}s)")
+            except Exception:
+                failed.append(test.__name__)
+                print(f"FAIL {test.__name__}")
+                traceback.print_exc()
+    print(f"{len(tests) - len(failed)}/{len(tests)} passed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
