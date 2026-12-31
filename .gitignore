@@ -13,6 +13,7 @@ result-*
 # Environment variables
 .env
 .envrc
+!templates/**/.envrc
 
 # System files
 .DS_Store

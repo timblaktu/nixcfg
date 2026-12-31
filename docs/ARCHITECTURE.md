@@ -11,7 +11,7 @@ This is a **feature-centric Nix configuration** using the dendritic pattern:
 - **10 NixOS hosts** (3 WSL incl. 1 vanilla/minimal, 4 dev-team image variants: Proxmox/EC2/Graviton/Mac-VM, 1 ARM SBC, 1 Intel laptop, 1 Intel NUC apt repo) + **2 Darwin hosts** (Apple Silicon)
 - **7 home-manager configurations** (standalone approach)
 - **26 feature modules** in `modules/programs/`
-- **58 exported modules** (16 NixOS + 33 HM + 9 Darwin)
+- **60 exported modules** (17 NixOS + 34 HM + 9 Darwin)
 - **4-layer system type hierarchy** for composition
 - **Pre-built WSL tarballs** via CI/CD for team distribution
 
@@ -47,7 +47,7 @@ nixcfg/
 │   │   ├── nixos-configurations.nix
 │   │   ├── darwin-configurations.nix
 │   │   ├── home-configurations.nix
-│   │   ├── shared-modules.nix   # Module exports (58 modules)
+│   │   ├── shared-modules.nix   # Module exports (60 modules)
 │   │   ├── github-actions.nix   # CI workflow generation
 │   │   └── termux-outputs.nix   # Android package outputs
 │   │
@@ -132,7 +132,7 @@ nixcfg/
 | Darwin hosts | 2 |
 | Home Manager configs | 7 |
 | Feature modules (programs/) | 26 |
-| Exported modules total | 58 (16 NixOS + 33 HM + 9 Darwin) |
+| Exported modules total | 60 (17 NixOS + 34 HM + 9 Darwin) |
 | System type layers | 4 |
 | Flake-parts modules | 17 |
 
@@ -314,14 +314,14 @@ Hosts combine system modules + home manager modules:
 
 ## Module Namespaces
 
-### Exported Modules (58 total)
+### Exported Modules (60 total)
 
 These are the modules available to external consumers via flake input.
 See [SHARED-MODULES.md](SHARED-MODULES.md) for the full catalog with
 descriptions and usage examples.
 
 ```nix
-# NixOS modules (16)
+# NixOS modules (17)
 nixosModules = {
   # System type layers
   system-minimal, system-default, system-cli, system-desktop,
@@ -333,9 +333,10 @@ nixosModules = {
   proxmox-image-config, amazon-image-config,
   # Feature modules
   crowdstrike-falcon, secrets-management, shell, git, tmux, neovim,
+  esp-rust,
 };
 
-# Home Manager modules (33)
+# Home Manager modules (34)
 homeManagerModules = {
   # System type layers
   home-minimal, home-default, home-cli, home-desktop,
@@ -344,7 +345,7 @@ homeManagerModules = {
   # Feature modules
   shell, git, tmux, neovim, claude-code, opencode,
   development-tools, yazi, terminal, system-tools, shell-utils,
-  esp-idf, onedrive, podman, windows-terminal, tmux-pane-links, secrets-management,
+  esp-idf, esp-rust, onedrive, podman, windows-terminal, tmux-pane-links, secrets-management,
   github-auth, gitlab-auth, git-auth-helpers, files, awscli, jfrog-cli, pulumi,
 };
 
@@ -371,13 +372,13 @@ darwinModules = {
     "tim@nuc-apt-repo", "tim@macbook-air", "tim@nixvim-minimal",
   };
 
-  nixosModules = { ... };           # 16 shared NixOS modules
-  homeManagerModules = { ... };     # 32 shared HM modules
+  nixosModules = { ... };           # 17 shared NixOS modules
+  homeManagerModules = { ... };     # 34 shared HM modules
   darwinModules = { ... };          # 9 shared Darwin modules
 
   packages.x86_64-linux = { ... };  # Custom packages
   devShells.x86_64-linux = { default }; # Development shell
-  templates = { wsl-nixos, wsl-home, darwin };
+  templates = { wsl-nixos, wsl-home, esp-rust };
   checks.x86_64-linux = { ... };    # Eval, lint, integration, VM tests
 }
 ```
@@ -711,7 +712,7 @@ GitHub Release asset alongside `Import-NixOSWSL.ps1`.
 - **NixOS-WSL**: [nix-community/NixOS-WSL](https://github.com/nix-community/NixOS-WSL)
 - **CI Model**: [CI-MODEL.md](CI-MODEL.md) - the CI classification manifest and the reusable matrix/drift-guard library
 - **Distribution**: [DISTRIBUTION.md](DISTRIBUTION.md) - layer architecture, release, consumption
-- **Module Catalog**: [SHARED-MODULES.md](SHARED-MODULES.md) - 58 exported modules with usage examples
+- **Module Catalog**: [SHARED-MODULES.md](SHARED-MODULES.md) - 60 exported modules with usage examples
 - **Team Quickstart**: [WSL-TEAM-QUICKSTART.md](WSL-TEAM-QUICKSTART.md) - end-user import guide
 - **Release Process**: [../RELEASE.md](../RELEASE.md) - versioning and pipeline details
 - **CrowdStrike**: [CROWDSTRIKE-WSL2-SECURITY-BRIEF.md](CROWDSTRIKE-WSL2-SECURITY-BRIEF.md) - IT security analysis

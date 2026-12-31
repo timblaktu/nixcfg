@@ -74,8 +74,10 @@
       # crowdstrike-falcon: CrowdStrike Falcon sensor (WSL2: RFM mode)
       # secrets-management: sops-nix integration, Bitwarden helpers
       # shell/git/tmux/neovim: System-level configuration
+      # esp-rust: USB rules, groups, WSL usbip attach for Espressif boards
       inherit (self.modules.nixos)
         crowdstrike-falcon
+        esp-rust
         secrets-management
         shell
         git
@@ -152,6 +154,7 @@
         jfrog-cli# JFrog CLI with Bitwarden/SOPS credential injection
         pulumi# Pulumi infrastructure-as-code CLI
         esp-idf# ESP-IDF embedded development environment
+        esp-rust# espflash, probe-rs, esp-generate, tio (Rust toolchain stays per project)
         secrets-management# Bitwarden CLI, rbw helpers
         ;
     };

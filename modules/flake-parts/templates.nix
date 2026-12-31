@@ -39,6 +39,22 @@ _: {
         '';
       };
 
+      # ESP Rust firmware project - standalone flake (nixpkgs + rust-overlay only)
+      esp-rust = {
+        path = ../../templates/esp-rust;
+        description = "Rust no_std firmware for ESP32-C5 (esp-hal + embassy) with a pinned toolchain dev shell";
+        welcomeText = ''
+          # ESP Rust Template
+
+          ## Next steps:
+          1. Rename the crate in Cargo.toml and Cargo.lock
+          2. Run: direnv allow (or nix develop)
+          3. Run: cargo build, then cargo run to flash and monitor
+
+          See README.md for changing the chip or the Rust version.
+        '';
+      };
+
       # macOS template - nix-darwin + home-manager
       darwin = {
         path = ../../templates/darwin;
