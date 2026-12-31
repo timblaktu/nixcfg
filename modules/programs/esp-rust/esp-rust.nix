@@ -95,7 +95,14 @@ in
             hardwareIds = lib.mkOption {
               type = lib.types.listOf lib.types.str;
               default = [ "303a:1001" ];
-              description = "VID:PID pairs to auto-attach. Default: Espressif USB-Serial-JTAG.";
+              example = [ "303a:1001" "10c4:ea60" ];
+              description = ''
+                VID:PID pairs to auto-attach. Default: Espressif USB-Serial-JTAG
+                (the chip's built-in USB port). Dev kits with a USB-UART socket
+                also need its bridge, e.g. "10c4:ea60" for the CP2102N on the
+                ESP32-C5 DevKit; add it per host, since attaching every CP210x
+                would take unrelated adapters away from Windows.
+              '';
             };
           };
         };
