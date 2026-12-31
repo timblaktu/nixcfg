@@ -142,9 +142,13 @@
           # (e.g. postgres-lsp) resolve against the packages they expect.
           nixpkgs.source = inputs.nixpkgs-unstable;
 
-          # Fix VIMRUNTIME environment variable for LSP functionality
+          # Fix VIMRUNTIME environment variable for LSP functionality.
+          # Take the runtime from the neovim nixvim actually wraps (built from
+          # nixpkgs-unstable), not the stable pkgs.neovim-unwrapped: once the
+          # two diverge (0.12.4 vs 0.13.0) the mismatched runtime breaks
+          # startup ("module 'vim.log' not found").
           env = {
-            VIMRUNTIME = "${pkgs.neovim-unwrapped}/share/nvim/runtime";
+            VIMRUNTIME = "${config.programs.nixvim.package}/share/nvim/runtime";
           };
 
           # Core vim settings

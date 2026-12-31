@@ -151,7 +151,10 @@ in
         };
 
         config = lib.mkIf cfg.enable {
-          home.packages = cfg.packages;
+          # hiPrio: these come from nixpkgs-unstable, so a stable copy of the
+          # same tool from another module (esp-idf ships tio) would collide
+          # in the profile; the newer board tools win.
+          home.packages = map lib.hiPrio cfg.packages;
         };
       };
   };
