@@ -317,7 +317,8 @@ in
         git
         home-manager
         htop
-        tmux
+        # same tmux as home-manager; NixOS pkgs may lack our overlay
+        (pkgs.callPackage ../pkgs/tmux-pinned { })
         ripgrep
         fd
       ] ++ cfg.additionalPackages;

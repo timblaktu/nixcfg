@@ -74,7 +74,8 @@ in
       curl
       git
       htop
-      tmux
+      # same tmux as every other host (see pkgs/tmux-pinned)
+      (pkgs.callPackage ../../../pkgs/tmux-pinned { })
     ];
 
     # System state version

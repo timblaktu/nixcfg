@@ -323,22 +323,12 @@ in
             programs.tmux = {
               enable = lib.mkDefault true;
 
-              # tmux 3.8a for the dim= style (inactive-pane fading, added in
-              # 3.8); our nixpkgs still ships 3.7b. Drop this override once
-              # nixpkgs' tmux is >= 3.8. Clients elsewhere that still use
-              # pkgs.tmux (3.7b) can talk to the 3.8a server: both use
-              # client/server protocol version 8.
-              package = lib.mkDefault (
-                if lib.versionAtLeast pkgs.tmux.version "3.8" then pkgs.tmux
-                else
-                  pkgs.tmux.overrideAttrs (finalAttrs: prev: {
-                    version = "3.8a";
-                    src = prev.src.override {
-                      tag = finalAttrs.version;
-                      hash = "sha256-mRgO/v2xjkkzmH5PjkQXJ3yjW4JzDM7ocHID/O/1cM8=";
-                    };
-                  })
-              );
+              # tmux >= 3.8 for the dim= style (inactive-pane fading). The
+              # overlay already sets pkgs.tmux to this package; calling it here
+              # too covers a pkgs set built without the overlay, which would
+              # otherwise get a 3.7b server that rejects dim=. Returns
+              # pkgs.tmux unchanged when it is already >= 3.8.
+              package = lib.mkDefault (pkgs.callPackage ../../../pkgs/tmux-pinned { });
 
               # Basic configuration
               shortcut = "a";
@@ -1349,6 +1339,9 @@ in
     nixos.tmux = { pkgs, lib, ... }: {
       programs.tmux = {
         enable = lib.mkDefault true;
+        # Same tmux as home-manager (see pkgs/tmux-pinned); NixOS pkgs may
+        # lack our overlay.
+        package = lib.mkDefault (pkgs.callPackage ../../../pkgs/tmux-pinned { });
         clock24 = lib.mkDefault true;
         terminal = lib.mkDefault "screen-256color";
       };
