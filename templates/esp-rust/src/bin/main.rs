@@ -34,9 +34,10 @@ async fn main(spawner: Spawner) -> ! {
     let config = esp_hal::Config::default().with_cpu_clock(CpuClock::max());
     let peripherals = esp_hal::init(config);
 
-    // Logs on UART0, the USB-UART socket of the board, like esp-hal's radio examples.
-    // The chip's own USB port (espflash fault #1128 on the C5) would be `esp_log::init_usb!`.
-    esp_log::init_uart!(peripherals);
+    // Logs on the chip's own USB port (USB-Serial-JTAG), esp-generate's default.
+    // Boards that flash and log through a USB-UART bridge on UART0 use
+    // `esp_log::init_uart!(peripherals)` instead.
+    esp_log::init_usb!(peripherals);
 
     let timg0 = TimerGroup::new(peripherals.TIMG0);
     esp_rtos::start(timg0.timer0);

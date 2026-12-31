@@ -19,7 +19,7 @@ nix flake init -t github:timblaktu/nixcfg#esp-rust
 # rename the crate in Cargo.toml ([package] and [[bin]] name) and Cargo.lock
 direnv allow            # or: nix develop
 cargo build
-cargo run               # flash over the board's USB-UART socket and open the monitor
+cargo run               # flash over USB and open the monitor
 ```
 
 ## Change chip or features
