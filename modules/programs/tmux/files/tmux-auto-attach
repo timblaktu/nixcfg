@@ -76,11 +76,25 @@ _tmux_resurrect_last() {
 # The session the user was attached to when resurrect last saved: field 2 of
 # the save's `state<TAB>client_session<TAB>client_last_session` line. Prints
 # nothing if there is no save, no state line, or it names an excluded session.
+# A save taken while no client was attached (e.g. by continuum's timer) has an
+# empty client_session; then the newest older save that names one is used, if
+# that session is in the newest save too (only the newest save is restored, so
+# the bootstrap wait would otherwise wait for a session that never comes).
 _tmux_saved_session() {
-    local exclude="$1" save name
+    local exclude="$1" save name f
     save=$(_tmux_resurrect_last)
     [[ -e "$save" ]] || return 0
     name=$(awk -F'\t' '$1 == "state" { print $2; exit }' "$save" 2>/dev/null)
+    if [[ -z "$name" ]]; then
+        # find + sort, not a glob: this file is sourced by zsh too, where an
+        # unmatched glob is an error. Timestamped names sort newest-first.
+        while IFS= read -r f; do
+            name=$(awk -F'\t' '$1 == "state" { print $2; exit }' "$f" 2>/dev/null)
+            [[ -n "$name" ]] && break
+        done < <(find "${save%/*}" -maxdepth 1 -name 'tmux_resurrect_*.txt' 2>/dev/null | sort -r)
+        [[ -n "$name" ]] || return 0
+        awk -F'\t' -v s="$name" '$1 == "pane" && $2 == s { found = 1; exit } END { exit !found }' "$save" 2>/dev/null || return 0
+    fi
     [[ -n "$name" ]] || return 0
     printf '%s\n' "$name" | grep -Eqx "(${exclude})" && return 0
     printf '%s\n' "$name"

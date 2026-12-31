@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# tmux-status-daemon: push status-line values into tmux user options, so the
+# status line reads them natively (#{@status_*}) and the tmux server forks no
+# #() job.
+#
+# Why: tmux keeps #() jobs PER CLIENT, re-runs each one at most once a second,
+# and redraws that client's whole status line every time one finishes. The
+# server forks itself for each job (fork cost grows with its memory: scrollback
+# of every pane), and while it forks and reaps it reads no pane output, so every
+# pane stalls together. Pushing values from one long-running process is what
+# the tmux maintainer recommends (tmux issue 3352) and what oh-my-tmux does.
+#
+# Started once per config load by `run-shell -b` (see tmux.nix). Lifetime:
+#   - a new instance (config re-source, new Home Manager generation) kills the
+#     previous one, found through the @status_daemon_pid server option;
+#   - it exits when the tmux server is gone or a push fails.
+#
+# Every 2 s it reads /proc and sysfs with shell builtins (no forks) and runs ONE
+# `tmux set` only for values that changed:
+#   @status_cpumem   coloured braille CPU and RAM gauges
+#   @status_load     1/5/15 min load average (shown on wide clients only)
+#   @status_battery  coloured block battery gauge, empty without a battery
+# Once a minute it runs continuum's save script (argument 1, optional), which
+# itself enforces @continuum-save-interval, its timestamp and its lock. This
+# replaces the #(continuum_save.sh) job continuum injects into status-right.
+#
+# Usage: tmux-status-daemon [CONTINUUM_SAVE_SCRIPT]
+
+# No errexit/pipefail (writeShellApplication turns them on): tests like
+# `((x > 0)) && y` end functions with status 1 by design.
+set -u +e +o pipefail
+exec </dev/null >/dev/null 2>&1 # run-shell -b would show any output in a pane
+
+save_script=${1:-}
+interval=2
+save_ticks=30 # 30 x 2 s = 60 s between continuum_save.sh calls
+
+# run-shell jobs get TMUX=<socket>,<server pid>,<session id> from the server
+# itself, even before any session exists, so every tmux call below targets
+# the server that started us (also when that server is nested).
+IFS=, read -r _ server_pid _ <<<"${TMUX:-}"
+[[ $server_pid =~ ^[0-9]+$ ]] || exit 0
+
+# Replace a previous instance of this daemon (and only that: check its argv).
+old=$(tmux show-options -gqv @status_daemon_pid)
+if [[ -n $old && $old != "$$" && -r /proc/$old/cmdline ]]; then
+    mapfile -d '' old_argv </proc/"$old"/cmdline
+    [[ ${old_argv[*]} == *tmux-status-daemon* ]] && kill "$old"
+fi
+tmux set-option -g @status_daemon_pid "$$" || exit 0
+
+# Builtin sleep: read with a timeout on a pipe nothing ever writes to.
+exec {sleep_fd}<> <(:)
+nap() { read -rt "$1" -u "$sleep_fd" || :; }
+
+# Coloured braille gauge, green -> red, 8 levels of 12.5 %.
+gauge=(
+    "#[fg=green]⢀#[default]"
+    "#[fg=brightgreen]⣀#[default]"
+    "#[fg=yellow]⣄#[default]"
+    "#[fg=brightyellow]⣤#[default]"
+    "#[fg=magenta]⣦#[default]"
+    "#[fg=red]⣶#[default]"
+    "#[fg=brightred]⣷#[default]"
+    "#[fg=brightred,bold]⣿#[default]"
+)
+level() { # PERCENT -> 0..7
+    local p=$1
+    ((p > 100)) && p=100
+    ((p < 0)) && p=0
+    printf -v lvl '%d' $((p * 7 / 100))
+}
+
+# CPU: busy share of the jiffies since the previous sample.
+cpu_idle=0 cpu_total=0
+read_cpu() {
+    local _ user nice sys idle iowait irq softirq steal
+    read -r _ user nice sys idle iowait irq softirq steal _ </proc/stat
+    cpu_idle=$((idle + iowait))
+    cpu_total=$((user + nice + sys + idle + iowait + irq + softirq + steal))
+}
+
+mem_pct=0
+read_mem() {
+    local key value _ total=0 avail=0
+    while read -r key value _; do
+        case $key in
+        MemTotal:) total=$value ;;
+        MemAvailable:)
+            avail=$value
+            break
+            ;;
+        esac
+    done </proc/meminfo
+    ((total > 0)) && mem_pct=$(((total - avail) * 100 / total))
+}
+
+# Battery: the first BAT* supply (WSL2 exposes the Windows battery here).
+bat_dir=
+for d in /sys/class/power_supply/BAT*; do
+    [[ -r $d/capacity ]] && bat_dir=$d && break
+done
+blocks=("▁" "▂" "▃" "▄" "▅" "▆" "▇" "█")
+battery=
+read_battery() {
+    battery=
+    [[ -n $bat_dir ]] || return
+    local cap state color
+    read -r cap <"$bat_dir/capacity" || return
+    read -r state <"$bat_dir/status" || state=Unknown
+    level "$cap"
+    case $lvl in # high is good for a battery
+    0) color="brightred,bold" ;;
+    1) color="brightred" ;;
+    2) color="red" ;;
+    3) color="brightyellow" ;;
+    4) color="yellow" ;;
+    5) color="brightgreen" ;;
+    *) color="green" ;;
+    esac
+    case $state in
+    Charging) color="cyan" ;;
+    Full) color="green" ;;
+    esac
+    battery="#[fg=$color]${blocks[lvl]}#[default]"
+}
+
+last_cpumem='' last_load='' last_battery='' first=1
+read_cpu
+nap 0.5
+tick=0
+while kill -0 "$server_pid" 2>/dev/null; do
+    prev_idle=$cpu_idle prev_total=$cpu_total
+    read_cpu
+    dt=$((cpu_total - prev_total))
+    cpu_pct=0
+    ((dt > 0)) && cpu_pct=$(((dt - (cpu_idle - prev_idle)) * 100 / dt))
+    read_mem
+    level "$cpu_pct"
+    cpumem="${gauge[lvl]}"
+    level "$mem_pct"
+    cpumem+=" ${gauge[lvl]}"
+    read -r l1 l5 l15 _ </proc/loadavg
+    load="$l1 $l5 $l15"
+    read_battery
+
+    cmd=()
+    if ((first)) || [[ $cpumem != "$last_cpumem" ]]; then
+        cmd+=(set-option -g @status_cpumem "$cpumem" ';')
+        last_cpumem=$cpumem
+    fi
+    if ((first)) || [[ $load != "$last_load" ]]; then
+        cmd+=(set-option -g @status_load "$load" ';')
+        last_load=$load
+    fi
+    if ((first)) || [[ $battery != "$last_battery" ]]; then
+        cmd+=(set-option -g @status_battery "$battery" ';')
+        last_battery=$battery
+    fi
+    first=0
+    if ((${#cmd[@]})); then
+        unset 'cmd[-1]' # trailing ';'
+        tmux "${cmd[@]}" || exit 0
+    fi
+
+    tick=$((tick + 1))
+    if [[ -n $save_script ]] && ((tick % save_ticks == 0)); then
+        "$save_script"
+    fi
+    nap "$interval"
+done
