@@ -1050,6 +1050,30 @@ in
             touch $out
           '';
 
+        # === TMUX INCREMENTAL SCROLLBACK SAVER ===
+        # Runs the saver's test suite against private servers (tmux -L) of the
+        # pinned tmux, which the saver's capture-pane format expansion requires.
+        tmux-save-incremental =
+          let
+            filesDir = ../programs + "/tmux/files";
+            tmuxPinned = pkgs.callPackage ../../pkgs/tmux-pinned { };
+          in
+          pkgs.runCommand "test-tmux-save-incremental"
+            {
+              nativeBuildInputs = [ pkgs.python3 pkgs.coreutils pkgs.bash ];
+              meta = {
+                description = "Test tmux-save-incremental against private tmux servers";
+                maintainers = [ ];
+                timeout = 300;
+              };
+            } ''
+            export HOME="$TMPDIR/home" TMUX_TMPDIR="$TMPDIR/tmux" SHELL="${pkgs.bash}/bin/bash"
+            mkdir -p "$HOME" "$TMUX_TMPDIR"
+            python3 ${filesDir}/tmux-save-incremental-test \
+              ${filesDir}/tmux-save-incremental ${tmuxPinned}/bin/tmux
+            touch $out
+          '';
+
         # === OPENCODE CONFIGURATION TESTS ===
         # Test OpenCode JSON output is valid
         opencode-json-syntax =

@@ -56,7 +56,9 @@ class Server:
         return self.tmux([], *args, check=check)
 
     def new_pane(self, command: str = "sh") -> str:
-        pane = self.t("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "s", command).strip()
+        # "s:" not "s": a bare "s" is tried as a window name first and prefix-matches a
+        # window auto-renamed to "sh", making new-window fail with "index 0 in use".
+        pane = self.t("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "s:", command).strip()
         if command == "sh":
             self.wait_prompt(pane)
         return pane
@@ -174,7 +176,8 @@ def test_clear_history(root: Path) -> None:
         pane = srv.new_pane()
         srv.emit(pane, 100, "old")
         srv.save()
-        srv.t("send-keys", "-t", pane, "clear", "Enter")
+        # The escape clear(1) sends, without needing ncurses on PATH (Nix sandbox).
+        srv.t("send-keys", "-t", pane, "printf '\\033[H\\033[2J'", "Enter")
         srv.wait(lambda: "old100" not in srv.t("capture-pane", "-p", "-t", pane))
         srv.t("clear-history", "-t", pane)
         srv.emit(pane, 50, "new")
