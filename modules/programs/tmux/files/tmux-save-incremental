@@ -24,7 +24,8 @@ All tmux traffic goes over one control-mode client (`tmux -C`), in small batches
 server runs commands one at a time, so one pipelined connection beats parallel clients,
 and small batches let it serve other panes in between. File writes and the archive run
 in parallel. After each run the files are packed into resurrect's
-`pane_contents.tar.gz`, so resurrect's restore replays them unchanged.
+`pane_contents.tar.gz`, so resurrect's restore replays them unchanged; a run that wrote
+no file and saw no pane come, go or move keeps the existing archive.
 
 Files, under `<resurrect dir>/panes/`: `<pane_id>.log` (history), `<pane_id>.screen`
 (visible rows), `state.json`, `last-run.json` (timings), `.lock`.
@@ -269,12 +270,21 @@ class Saver:
         live = {pane.id for pane in panes}
         # Panes that failed this run keep no entry, so their next save is a full copy.
         new_entries = {pid: e for pid, e in new_entries.items() if pid in live}
-        self.write_atomic(self.panes_dir / "state.json", json.dumps({"server": server, "panes": new_entries}))
         for path in self.panes_dir.glob("%*"):
             if path.name.split(".")[0] not in new_entries:
                 path.unlink(missing_ok=True)
+        # Repacking every log costs about a second of CPU, so skip it when the archive
+        # would come out the same: no file written, no pane added, gone, moved or renamed.
+        key = self.archive_key(new_entries)
+        archive = self.dir / "pane_contents.tar.gz"
         if not self.args.no_archive:
-            self.build_archive(new_entries)
+            if key == previous.get("archive_key") and archive.exists():
+                self.stats["archive_skipped"] = 1
+            else:
+                self.build_archive(new_entries)
+                self.stats["archive_built"] = 1
+        self.write_atomic(self.panes_dir / "state.json", json.dumps(
+            {"server": server, "panes": new_entries, "archive_key": None if self.args.no_archive else key}))
         summary = {"at": int(time.time()), "panes": len(panes), "tmux_calls": control.calls,
                    "slowest_call_ms": round(control.slowest_ms, 1), "capture_ms": round(captured_ms, 1),
                    "total_ms": round((time.perf_counter() - started) * 1000, 1), **self.stats}
@@ -403,8 +413,11 @@ class Saver:
             self.write_atomic(log, self.tail(log, pane.limit))
             log_lines = pane.limit
         if result.screen is not None:
-            # Like resurrect, drop trailing empty rows below the cursor.
-            self.write_atomic(self.pane_file(pane.id, "screen"), result.screen.rstrip("\n") + "\n")
+            # Like resurrect, drop trailing empty rows below the cursor. An unchanged screen
+            # is not rewritten, so it does not make the archive look out of date.
+            path, screen = self.pane_file(pane.id, "screen"), result.screen.rstrip("\n") + "\n"
+            if not path.exists() or path.read_text(errors="surrogateescape") != screen:
+                self.write_atomic(path, screen)
         return {"counters": result.counters.__dict__, "log_lines": log_lines, "limit": pane.limit,
                 "target": pane.target, "at": now}
 
@@ -418,6 +431,18 @@ class Saver:
         # Panes listed but not captured this run (vanished, failed) lose their entry.
         captured = {r.pane.id for r in results}
         return {pid: e for pid, e in new_entries.items() if pid in captured}
+
+    def archive_key(self, entries: dict) -> str:
+        """What the archive is built from: each pane's target and limit, and its files' stats."""
+        def stat(path: Path) -> list[int] | None:
+            try:
+                st = path.stat()
+            except FileNotFoundError:
+                return None
+            return [st.st_mtime_ns, st.st_size]
+        return json.dumps(sorted(
+            [pid, e["target"], e["limit"], stat(self.pane_file(pid, "log")), stat(self.pane_file(pid, "screen"))]
+            for pid, e in entries.items()))
 
     def build_archive(self, entries: dict) -> None:
         """Pack the logs into resurrect's pane_contents.tar.gz, as its restore expects."""

@@ -301,6 +301,32 @@ def test_alternate_screen(root: Path) -> None:
         srv.kill()
 
 
+def test_archive_skipped_when_unchanged(root: Path) -> None:
+    srv = Server(root)
+    try:
+        pane = srv.new_pane()
+        srv.emit(pane, 50, "x")
+        assert srv.save().get("archive_built") == 1
+        archive = srv.dir / "pane_contents.tar.gz"
+        before = archive.stat().st_mtime_ns
+        idle = srv.save()
+        assert idle.get("archive_skipped") == 1 and "archive_built" not in idle, idle
+        assert archive.stat().st_mtime_ns == before, "unchanged archive was rewritten"
+        srv.emit(pane, 5, "y")
+        assert srv.save().get("archive_built") == 1, "new rows did not rebuild the archive"
+        assert_matches(srv, pane)
+        # A renamed session changes the archive's file names, with no new rows.
+        old = srv.target(pane)
+        srv.t("rename-session", "-t", old.split(":")[0], "renamed")
+        assert srv.save().get("archive_built") == 1, "renamed session did not rebuild the archive"
+        assert f"pane-{srv.target(pane)}" in srv.archive() and f"pane-{old}" not in srv.archive()
+        # A deleted archive is rebuilt even when nothing changed.
+        archive.unlink()
+        assert srv.save().get("archive_built") == 1 and archive.exists()
+    finally:
+        srv.kill()
+
+
 def test_vanished_pane(root: Path) -> None:
     srv = Server(root)
     try:
