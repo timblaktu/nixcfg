@@ -32,7 +32,7 @@ All options use `lib.mkDefault` - override freely in your config.
 
 ---
 
-## NixOS Modules (16)
+## NixOS Modules (17)
 
 ### System Type Layers
 
@@ -76,10 +76,11 @@ Hierarchical layers - each imports the one above it.
 | `git` | System-level gitconfig |
 | `tmux` | System-level tmux config |
 | `neovim` | Nixvim system-level setup |
+| `esp-rust` | USB access to ESP boards and debug probes: udev rules (probe-rs, espflash, CH340) and the plugdev group; on WSL, optional USBIP auto-attach |
 
 ---
 
-## Home Manager Modules (33)
+## Home Manager Modules (34)
 
 ### System Type Layers
 
@@ -127,6 +128,7 @@ Hierarchical layers - each imports the one above it.
 | `jfrog-cli` | JFrog CLI with Bitwarden/SOPS credential injection |
 | `pulumi` | Pulumi infrastructure-as-code CLI |
 | `esp-idf` | ESP-IDF embedded development environment |
+| `esp-rust` | ESP board tools on the PATH: espflash, probe-rs, esp-generate, tio (the Rust toolchain comes from the project flake: `nix flake init -t nixcfg#esp-rust`) |
 | `secrets-management` | Bitwarden CLI, rbw helpers |
 
 ---
