@@ -1,0 +1,473 @@
+#!/usr/bin/env python3
+"""tmux-save-incremental: keep every pane's scrollback on disk, copying only new lines.
+
+tmux-resurrect's own contents capture re-copies every pane's whole scrollback on each
+save, and the single-threaded tmux server freezes all panes while it does. This saver
+runs from resurrect's `@resurrect-hook-post-save-all` with resurrect's capture turned
+off. It uses the per-pane counters added in tmux 3.8:
+
+  history_added       lines ever pushed into history (only grows)
+  history_collected   lines dropped off the top at history-limit
+  history_generation  bumped when history is cleared or reflowed
+
+Lines new since the last save are the bottom `added - last_added` lines of history, so
+only those are copied and appended to a per-pane log. A height resize moves rows into
+or out of history without touching the counters, so every pane is also checked with
+size arithmetic (the same guard tmux's copy-mode sync uses in window-copy.c):
+
+  last_size + (added - last_added) - (collected - last_collected) == size
+
+and is copied again from scratch when the check, or the generation, says the log no
+longer lines up. Full copies go in chunks so no single tmux call blocks for long.
+
+All tmux traffic goes over one control-mode client (`tmux -C`), in small batches: the
+server runs commands one at a time, so one pipelined connection beats parallel clients,
+and small batches let it serve other panes in between. File writes and the archive run
+in parallel. After each run the files are packed into resurrect's
+`pane_contents.tar.gz`, so resurrect's restore replays them unchanged.
+
+Files, under `<resurrect dir>/panes/`: `<pane_id>.log` (history), `<pane_id>.screen`
+(visible rows), `state.json`, `last-run.json` (timings), `.lock`.
+
+The delta/retry/trim logic follows julsemaan/mux15 `mux15/pane_log.py` (Apache-2.0),
+extended with the drift check, chunked full copies and the control-mode transport.
+"""
+
+from __future__ import annotations
+
+import argparse
+import collections
+import concurrent.futures
+import fcntl
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+RESET = "\x1b[0m"
+COUNTERS = "#{history_added}\t#{history_collected}\t#{history_generation}\t#{history_size}"
+FIELDS = ("pane_id", "history_added", "history_collected", "history_generation", "history_size",
+          "history_limit", "alternate_on", "window_activity", "session_id")
+# The target goes last so a tab in a session name cannot shift the other fields.
+LIST_FORMAT = "#{pid}-#{start_time}\t" + "\t".join(f"#{{{f}}}" for f in FIELDS) + \
+    "\t#{session_name}:#{window_index}.#{pane_index}"
+CONTENTS_OPTION = "@resurrect-capture-pane-contents"
+DELTA_ATTEMPTS = 3      # rows arriving mid-capture: retry, then copy the pane in full
+CHUNK_ATTEMPTS = 20     # retries of one chunk of a full copy while rows keep arriving
+FULL_RESTARTS = 3       # restarts of a full copy after a generation change or drift
+
+
+class PaneGone(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Counters:
+    added: int
+    collected: int
+    generation: int
+    size: int
+
+    @classmethod
+    def parse(cls, line: str) -> "Counters":
+        added, collected, generation, size = line.rstrip("\n").split("\t")
+        if not added:
+            raise ValueError("tmux has no history counters (needs tmux >= 3.8)")
+        return cls(int(added), int(collected), int(generation), int(size))
+
+    def follows(self, old: "Counters") -> bool:
+        """True when this history is `old` plus rows added at the bottom (and some dropped at the top)."""
+        delta = self.added - old.added
+        dropped = self.collected - old.collected
+        return (self.generation == old.generation and delta >= 0 and dropped >= 0
+                and old.size + delta - dropped == self.size)
+
+
+@dataclass(frozen=True)
+class Pane:
+    id: str
+    counters: Counters | None   # None on a tmux without the counters
+    limit: int
+    alternate: bool
+    activity: int
+    session_id: str
+    target: str
+
+
+def parse_listing(text: str) -> tuple[str | None, list[Pane]]:
+    server, panes = None, []
+    for line in text.splitlines():
+        parts = line.split("\t", len(FIELDS) + 1)
+        server = parts[0]
+        pane_id, added, collected, generation, size, limit, alternate, activity, session_id, target = parts[1:]
+        counters = Counters(int(added), int(collected), int(generation), int(size)) if added else None
+        panes.append(Pane(pane_id, counters, int(limit), alternate == "1", int(activity or 0),
+                          session_id, target))
+    return server, panes
+
+
+class Control:
+    """One tmux control-mode client. Each sent line is one command list with one reply block."""
+
+    def __init__(self, tmux: list[str], session_id: str):
+        self.proc = subprocess.Popen(
+            tmux + ["-C", "attach-session", "-f", "no-output,ignore-size", "-t", session_id],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.calls = 0
+        self.slowest_ms = 0.0
+        self._block()   # the reply to attach-session itself
+
+    def _block(self) -> tuple[bool, str]:
+        out: list[bytes] = []
+        number = None
+        for line in self.proc.stdout:
+            if number is None:
+                if line.startswith(b"%begin "):
+                    number = line.split()[2]
+                elif line.startswith(b"%exit"):
+                    raise EOFError("tmux control client exited")
+                continue   # notifications outside a block
+            if line.startswith((b"%end ", b"%error ")) and line.split()[2:3] == [number]:
+                return line.startswith(b"%end "), b"".join(out).decode("utf-8", "surrogateescape")
+            out.append(line)
+        raise EOFError("tmux control client exited")
+
+    def run(self, lines: list[str]) -> list[tuple[bool, str]]:
+        """Send the command lines in one write and return (ok, output) for each."""
+        start = time.perf_counter()
+        self.proc.stdin.write("".join(line + "\n" for line in lines).encode())
+        self.proc.stdin.flush()
+        replies = [self._block() for _ in lines]
+        self.calls += 1
+        self.slowest_ms = max(self.slowest_ms, (time.perf_counter() - start) * 1000)
+        return replies
+
+    def close(self) -> None:
+        try:
+            self.proc.stdin.close()
+            self.proc.wait(timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            self.proc.kill()
+
+
+def counters_then_capture(pane_id: str, *capture_args: str) -> str:
+    # One command list: the counters describe exactly the rows the capture returns.
+    return (f"display-message -p -t {pane_id} '{COUNTERS}' ; "
+            f"capture-pane -epJ -t {pane_id} {' '.join(capture_args)}")
+
+
+def split_reply(reply: tuple[bool, str]) -> tuple[Counters, str]:
+    ok, text = reply
+    if not ok:
+        raise PaneGone(text.strip())
+    first, _, rest = text.partition("\n")
+    return Counters.parse(first), rest
+
+
+@dataclass
+class Result:
+    pane: Pane
+    counters: Counters
+    history: str          # rows to write
+    fresh: bool           # True: history replaces the log; False: appended
+    screen: str | None    # new visible rows, or None to keep the old file
+
+
+class Saver:
+    def __init__(self, args: argparse.Namespace, tmux: list[str], directory: Path):
+        self.args = args
+        self.tmux = tmux
+        self.dir = directory
+        self.panes_dir = directory / "panes"
+        self.stats = collections.Counter()
+
+    # --- state -------------------------------------------------------------------------
+
+    def load_state(self) -> dict:
+        try:
+            return json.loads((self.panes_dir / "state.json").read_text())
+        except (FileNotFoundError, ValueError):
+            return {"server": None, "panes": {}}
+
+    def pane_file(self, pane_id: str, kind: str) -> Path:
+        return self.panes_dir / f"{pane_id}.{kind}"
+
+    # --- capture -----------------------------------------------------------------------
+
+    def run(self) -> None:
+        started = time.perf_counter()
+        listing = subprocess.run(self.tmux + ["list-panes", "-a", "-F", LIST_FORMAT],
+                                 capture_output=True, text=True, errors="surrogateescape")
+        if listing.returncode != 0:
+            return   # no server or no sessions: nothing to save
+        server, panes = parse_listing(listing.stdout)
+        if not panes:
+            return
+        previous = self.load_state()
+        # A restarted server reuses pane ids, so the old logs describe other panes.
+        entries: dict = dict(previous["panes"]) if previous.get("server") == server else {}
+        control = Control(self.tmux, panes[0].session_id)
+        try:
+            results, full = self.capture_deltas(control, panes, entries)
+            for pane in full:   # one at a time, each in small chunks
+                result = self.capture_full(control, pane)
+                if result is not None:
+                    results.append(result)
+            control.run([f"set-option -gq {CONTENTS_OPTION} off"])
+        finally:
+            control.close()
+        captured_ms = (time.perf_counter() - started) * 1000
+        new_entries = self.write(results, entries, server)
+        live = {pane.id for pane in panes}
+        # Panes that failed this run keep no entry, so their next save is a full copy.
+        new_entries = {pid: e for pid, e in new_entries.items() if pid in live}
+        self.write_atomic(self.panes_dir / "state.json", json.dumps({"server": server, "panes": new_entries}))
+        for path in self.panes_dir.glob("%*"):
+            if path.name.split(".")[0] not in new_entries:
+                path.unlink(missing_ok=True)
+        if not self.args.no_archive:
+            self.build_archive(new_entries)
+        summary = {"at": int(time.time()), "panes": len(panes), "tmux_calls": control.calls,
+                   "slowest_call_ms": round(control.slowest_ms, 1), "capture_ms": round(captured_ms, 1),
+                   "total_ms": round((time.perf_counter() - started) * 1000, 1), **self.stats}
+        self.write_atomic(self.panes_dir / "last-run.json", json.dumps(summary) + "\n")
+        if self.args.verbose:
+            print(json.dumps(summary), file=sys.stderr)
+
+    def capture_deltas(self, control: Control, panes: list[Pane], entries: dict):
+        """Capture new rows of every pane whose log still lines up; return the rest for a full copy."""
+        results: list[Result] = []
+        full: list[Pane] = []
+        pending: list[tuple[Pane, dict, int]] = []
+        for pane in panes:
+            entry = entries.get(pane.id)
+            old = Counters(**entry["counters"]) if entry else None
+            if old is None or pane.counters is None or not pane.counters.follows(old):
+                full.append(pane)
+            else:
+                pending.append((pane, entry, 0))
+        while pending:
+            batch, pending = pending[:self.args.batch], pending[self.args.batch:]
+            lines, kinds = [], []
+            for pane, entry, attempt in batch:
+                delta = pane.counters.added - entry["counters"]["added"]
+                if delta:
+                    lines.append(counters_then_capture(pane.id, "-S", f"-{delta}", "-E", "-1"))
+                    kinds.append("delta")
+                if not pane.alternate and pane.activity >= entry["at"]:
+                    lines.append(f"capture-pane -epJ -t {pane.id}")
+                    kinds.append("screen")
+            replies = iter(control.run(lines)) if lines else iter(())
+            for pane, entry, attempt in batch:
+                old = Counters(**entry["counters"])
+                delta = pane.counters.added - old.added
+                try:
+                    history, counters = "", pane.counters
+                    if delta:
+                        counters, history = split_reply(next(replies))
+                    screen = None
+                    if not pane.alternate and pane.activity >= entry["at"]:
+                        ok, text = next(replies)
+                        screen = text if ok else None
+                except PaneGone:
+                    self.stats["vanished"] += 1
+                    continue
+                if delta and not counters.follows(old):
+                    full.append(replace(pane, counters=counters))   # resized/cleared meanwhile
+                    continue
+                if delta and counters.added != pane.counters.added:
+                    # Rows arrived between the listing and the capture: the captured window
+                    # no longer starts at the last saved row. Retry with fresh counters.
+                    retry = replace(pane, counters=counters)
+                    if attempt + 1 < DELTA_ATTEMPTS:
+                        self.stats["delta_retries"] += 1
+                        pending.append((retry, entry, attempt + 1))
+                    else:
+                        full.append(retry)
+                    continue
+                self.stats["delta_panes"] += 1
+                self.stats["delta_lines"] += history.count("\n")
+                results.append(Result(pane, counters, RESET + history if history else "", False,
+                                      None if screen is None else RESET + screen))
+        return results, full
+
+    def capture_full(self, control: Control, pane: Pane) -> Result | None:
+        """Copy a pane's whole history in chunks, following rows that arrive meanwhile."""
+        chunk = self.args.chunk
+        for _ in range(FULL_RESTARTS):
+            try:
+                (ok, text), = control.run([f"display-message -p -t {pane.id} '{COUNTERS}'"])
+                if not ok:
+                    raise PaneGone(text)
+                if not text.strip("\t\n"):
+                    return self.capture_plain(control, pane)
+                base = cur = Counters.parse(text)
+                remaining = cur.size   # rows not yet copied, counted up from the bottom of history
+                chunks: list[str] = []
+                restart = False
+                while remaining > 0 and not restart:
+                    take = min(chunk, remaining)
+                    for _ in range(CHUNK_ATTEMPTS):
+                        (reply,) = control.run([counters_then_capture(
+                            pane.id, "-S", f"-{remaining}", "-E", f"-{remaining - take + 1}")])
+                        counters, rows = split_reply(reply)
+                        if counters.generation != base.generation or not counters.follows(cur):
+                            restart = True
+                            break
+                        arrived = counters.added - cur.added
+                        cur = counters
+                        if arrived == 0:
+                            chunks.append(rows)
+                            remaining -= take
+                            break
+                        # New rows pushed the uncopied rows up; rows dropped at the top were
+                        # already copied or are gone for good.
+                        remaining = min(remaining + arrived, counters.size)
+                        take = min(chunk, remaining)
+                        self.stats["chunk_retries"] += 1
+                    else:
+                        restart = True
+                if restart:
+                    self.stats["full_restarts"] += 1
+                    continue
+                (ok, screen), = control.run([f"capture-pane -epJ -t {pane.id}"])
+                self.stats["full_panes"] += 1
+                self.stats["full_lines"] += sum(c.count("\n") for c in chunks)
+                history = "".join(RESET + c for c in chunks)
+                return Result(pane, cur, history, True, RESET + screen if ok and not pane.alternate else None)
+            except PaneGone:
+                self.stats["vanished"] += 1
+                return None
+        self.stats["full_failed"] += 1
+        return None
+
+    def capture_plain(self, control: Control, pane: Pane) -> Result | None:
+        """tmux < 3.8: no counters, so copy the whole pane in one call (as resurrect does)."""
+        (ok, text), = control.run([f"capture-pane -epJ -t {pane.id} -S - -E -1"])
+        (ok2, screen), = control.run([f"capture-pane -epJ -t {pane.id}"])
+        if not ok:
+            return None
+        self.stats["plain_panes"] += 1
+        return Result(pane, Counters(0, 0, 0, 0), RESET + text, True, RESET + screen if ok2 else None)
+
+    # --- files -------------------------------------------------------------------------
+
+    @staticmethod
+    def write_atomic(path: Path, text: str) -> None:
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(text, errors="surrogateescape")
+        os.replace(tmp, path)
+
+    @staticmethod
+    def tail(path: Path, count: int) -> str:
+        if count <= 0 or not path.exists():
+            return ""
+        with path.open(errors="surrogateescape") as handle:
+            return "".join(collections.deque(handle, maxlen=count))
+
+    def write_one(self, result: Result, entry: dict | None, now: int) -> dict:
+        pane = result.pane
+        log = self.pane_file(pane.id, "log")
+        if result.fresh or entry is None:
+            self.write_atomic(log, result.history)
+            log_lines = result.history.count("\n")
+        else:
+            log_lines = entry["log_lines"]
+            if result.history:
+                with log.open("a", errors="surrogateescape") as handle:
+                    handle.write(result.history)
+                log_lines += result.history.count("\n")
+        if log_lines > 2 * pane.limit:
+            self.write_atomic(log, self.tail(log, pane.limit))
+            log_lines = pane.limit
+        if result.screen is not None:
+            # Like resurrect, drop trailing empty rows below the cursor.
+            self.write_atomic(self.pane_file(pane.id, "screen"), result.screen.rstrip("\n") + "\n")
+        return {"counters": result.counters.__dict__, "log_lines": log_lines, "limit": pane.limit,
+                "target": pane.target, "at": now}
+
+    def write(self, results: list[Result], entries: dict, server: str | None) -> dict:
+        now = int(time.time())
+        new_entries = dict(entries)
+        with concurrent.futures.ThreadPoolExecutor(self.args.jobs) as pool:
+            futures = {pool.submit(self.write_one, r, entries.get(r.pane.id), now): r.pane.id for r in results}
+            for future in concurrent.futures.as_completed(futures):
+                new_entries[futures[future]] = future.result()
+        # Panes listed but not captured this run (vanished, failed) lose their entry.
+        captured = {r.pane.id for r in results}
+        return {pid: e for pid, e in new_entries.items() if pid in captured}
+
+    def build_archive(self, entries: dict) -> None:
+        """Pack the logs into resurrect's pane_contents.tar.gz, as its restore expects."""
+        work = self.panes_dir / ".archive"
+        shutil.rmtree(work, ignore_errors=True)
+        contents = work / "pane_contents"
+        contents.mkdir(parents=True)
+
+        def one(item):
+            pane_id, entry = item
+            text = self.tail(self.pane_file(pane_id, "log"), entry["limit"])
+            screen = self.pane_file(pane_id, "screen")
+            if screen.exists():
+                text += screen.read_text(errors="surrogateescape")
+            if text.strip(RESET + "\n"):
+                (contents / f"pane-{entry['target']}").write_text(text + RESET, errors="surrogateescape")
+
+        with concurrent.futures.ThreadPoolExecutor(self.args.jobs) as pool:
+            list(pool.map(one, entries.items()))
+        archive = self.dir / "pane_contents.tar.gz"
+        tmp = archive.with_name(archive.name + ".tmp")
+        gzip = [shutil.which("pigz"), "-p", str(self.args.jobs)] if shutil.which("pigz") else ["gzip"]
+        with tmp.open("wb") as out:
+            tar = subprocess.Popen(["tar", "cf", "-", "-C", str(work), "./pane_contents/"], stdout=subprocess.PIPE)
+            zipped = subprocess.run(gzip + ["-c"], stdin=tar.stdout, stdout=out)
+            tar.stdout.close()
+            if tar.wait() != 0 or zipped.returncode != 0:
+                tmp.unlink(missing_ok=True)
+                raise RuntimeError("building pane_contents.tar.gz failed")
+        os.replace(tmp, archive)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def resurrect_dir(tmux: list[str]) -> Path:
+    shown = subprocess.run(tmux + ["show-options", "-gqv", "@resurrect-dir"],
+                           capture_output=True, text=True).stdout.strip()
+    if shown:
+        return Path(os.path.expandvars(os.path.expanduser(shown)))
+    legacy = Path.home() / ".tmux" / "resurrect"
+    return legacy if legacy.is_dir() else Path(os.environ.get(
+        "XDG_DATA_HOME", Path.home() / ".local" / "share")) / "tmux" / "resurrect"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--tmux", default=os.environ.get("TMUX_SAVE_TMUX", "tmux"), help="tmux binary")
+    parser.add_argument("-L", dest="socket_name", help="tmux socket name (tmux -L)")
+    parser.add_argument("-S", dest="socket_path", help="tmux socket path (tmux -S)")
+    parser.add_argument("--dir", type=Path, help="resurrect directory (default: @resurrect-dir)")
+    parser.add_argument("--chunk", type=int, default=1000, help="rows per call in a full copy")
+    parser.add_argument("--batch", type=int, default=12, help="command lines per control-mode write")
+    parser.add_argument("--jobs", type=int, default=min(os.cpu_count() or 1, 8), help="file/archive threads")
+    parser.add_argument("--no-archive", action="store_true", help="skip pane_contents.tar.gz")
+    parser.add_argument("-v", "--verbose", action="store_true", help="print the run summary")
+    args = parser.parse_args(argv)
+    tmux = [args.tmux] + (["-L", args.socket_name] if args.socket_name else []) + \
+        (["-S", args.socket_path] if args.socket_path else [])
+    directory = args.dir or resurrect_dir(tmux)
+    panes_dir = directory / "panes"
+    panes_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (panes_dir / ".lock").open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return 0   # another save is running; it covers this one
+        Saver(args, tmux, directory).run()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
