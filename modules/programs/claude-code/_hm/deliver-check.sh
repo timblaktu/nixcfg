@@ -78,13 +78,18 @@ git_root() {
 # Bare or relative doc names in stdin text (decision.md, user-plans/x.md),
 # resolved against $1 (cwd), its git root, <either>/user-plans, then (bare
 # names only) the basenames of the newline list $2 (files this session sent
-# or wrote). First hit wins; unresolved names are dropped.
+# or wrote). First hit wins; unresolved names are dropped. Bare well-known
+# rule/config names (CLAUDE.md, MEMORY.md, AGENTS.md, CONTINUE.md) are skipped.
 resolve_bare() {
   [ -n "$1" ] || return 0
   rcwd="$1" known="${2:-}" rroot="$(git_root "$1")"
   grep -oE '(^|[][[:space:]`"'"'"'(<{,;*])[A-Za-z0-9._-][A-Za-z0-9._/-]*\.(md|html|htm|svg|png|jpg|jpeg|gif|pdf)\b' 2>/dev/null \
     | sed -E 's#^[^A-Za-z0-9._-]##' \
     | while IFS= read -r t; do
+        # Well-known rule/config file names, written bare, name the KIND of
+        # file ("the CLAUDE.md rule"), not a doc to deliver: resolving them
+        # to the repo's copy false-denied asks. Given as a path, they count.
+        case "$t" in CLAUDE.md | MEMORY.md | AGENTS.md | CONTINUE.md) continue ;; esac
         for c in "$rcwd/$t" "$rcwd/user-plans/$t" ${rroot:+"$rroot/$t" "$rroot/user-plans/$t"}; do
           is_doc "$c" && { printf '%s\n' "$c"; continue 2; }
         done
