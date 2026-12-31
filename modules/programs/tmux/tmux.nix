@@ -157,18 +157,28 @@ in
         tmuxCmdStatePkg = tmuxCmdState.mkHelper { };
         cmdStateBin = "${tmuxCmdStatePkg}/bin/tmux-cmd-state";
 
-        # Fixed conditional logic using >= comparisons instead of < to avoid nesting issues
-        cpuRamSection = "#{?#{>=:#{client_width},${mediumWidth}},#(tmux-cpu-mem wide),#{?#{>=:#{client_width},${narrowWidth}},#(tmux-cpu-mem medium),#(tmux-cpu-mem narrow)}}";
+        # Status line WITHOUT #() jobs. tmux runs #() jobs per client, at most
+        # once a second each, forking the (large) server every time and
+        # redrawing the client's whole status line on each completion; while it
+        # forks and reaps, every pane stalls together. tmux-status-daemon
+        # (started by run-shell -b in extraConfig) instead pushes the values
+        # into @status_* options that the formats below read natively.
+        statusDaemon = pkgs.writeShellApplication {
+          name = "tmux-status-daemon";
+          text = builtins.readFile ./files/tmux-status-daemon;
+          runtimeInputs = [ config.programs.tmux.package ];
+        };
+        continuumSaveScript = "${pkgs.tmuxPlugins.continuum}/share/tmux-plugins/continuum/scripts/continuum_save.sh";
 
-        batterySection = "#(tmux-battery)";
-
-        # Status bar components - pointer char only shown when nested
+        # Pointer char only shown when nested: tmux sets $TMUX in a server's
+        # global environment only when that server was started from inside
+        # another tmux.
         pointerChar = "→";
+        nestedPointer = "#{?#{TMUX},${pointerChar},}";
         # A "..." string, so $lock_open needs no '' escape (that is only for
         # ''...'' strings); a '' here reached tmux literally and broke the style.
-        # \\\" emits \" so the awk quotes survive tmux's own "..." parsing.
-        statusLeft = "#[$lock_open]#(pgrep tmux | wc -l | awk '$1 > 1 {print \\\"${pointerChar}\\\"}')#[$style_normal]#{=10;p10:host_short} %b %d %T";
-        statusRight = "${batterySection} ${cpuRamSection}";
+        statusLeft = "#[$lock_open]${nestedPointer}#[$style_normal]#{=10;p10:host_short} %b %d %T";
+        statusRight = "#{@status_battery} #{@status_cpumem}#{?#{>=:#{client_width},${mediumWidth}}, #{@status_load},}";
 
         # ---- COMMAND-STATUS WINDOW STYLING ----
         # Per-window command lifecycle indicator, driven by the shell preexec/precmd
@@ -308,20 +318,6 @@ in
         };
 
         config = lib.mkMerge [
-          # status-right must be set BEFORE the plugins load. tmux-continuum's
-          # continuum.tmux prepends its autosave hook (#(.../continuum_save.sh))
-          # to whatever status-right holds when it runs; home-manager emits
-          # plugins before extraConfig, so a status-right set in extraConfig
-          # wiped the hook on every re-source (autoReload on a new shell,
-          # prefix-r) and autosave silently stopped. Order 900 lands after
-          # home-manager's base settings (mkBefore = 500) and before its
-          # plugins block (default 1000).
-          (lib.mkIf config.programs.tmux.enable {
-            xdg.configFile."tmux/tmux.conf".text = lib.mkOrder 900 ''
-              set -g status-right "${statusRight}"
-            '';
-          })
-
           # Core tmux configuration
           {
             programs.tmux = {
@@ -524,8 +520,13 @@ in
                 set -g status-left "${statusLeft}"
                 set -g status-right-style "${activeScheme.status_right_style}"
                 set -g status-right-length 80
-                # status-right itself is set BEFORE the plugins (see the
-                # lib.mkOrder 900 block below programs.tmux), not here.
+                # Set AFTER the plugins on purpose (Home Manager emits plugins
+                # before extraConfig): continuum prepends its autosave job
+                # #(continuum_save.sh) to status-right, and this overwrites it.
+                # tmux-status-daemon calls that save script instead, once a
+                # minute (the script itself enforces @continuum-save-interval).
+                set -g status-right "${statusRight}"
+                run-shell -b '${statusDaemon}/bin/tmux-status-daemon ${continuumSaveScript}'
 
                 # ---- WINDOW CONFIG
                 setw -g window-status-style "''$style_normal"
@@ -569,7 +570,7 @@ in
                 bind -T off F12 \
                   set -u prefix \;\
                   set -u key-table \;\
-                  set -g status-left "#[''$lock_open]#(pgrep tmux | wc -l | awk '$1 > 1 {print \"${pointerChar}\"}')#[''$style_normal]#{=10;p10:host_short} %b %d %T" \;\
+                  set -g status-left "#[''$lock_open]${nestedPointer}#[''$style_normal]#{=10;p10:host_short} %b %d %T" \;\
                   send-keys C-a O \;\
                   refresh-client -S
 
@@ -759,19 +760,9 @@ in
                 runtimeInputs = with pkgs; [ fzf tmux parallel python3 fd ripgrep time ];
               })
 
-              # Tmux CPU/memory status display
-              (pkgs.writeShellApplication {
-                name = "tmux-cpu-mem";
-                text = builtins.readFile ./files/tmux-cpu-mem;
-                runtimeInputs = with pkgs; [ procps coreutils ];
-              })
-
-              # Tmux battery status display (reads WSL2-exposed sysfs)
-              (pkgs.writeShellApplication {
-                name = "tmux-battery";
-                text = builtins.readFile ./files/tmux-battery;
-                runtimeInputs = with pkgs; [ coreutils ];
-              })
+              # Status-line value pusher (on PATH for manual inspection; the
+              # config starts it by store path)
+              statusDaemon
 
               # Tmux save with auto-rename
               (pkgs.writeShellApplication {

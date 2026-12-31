@@ -886,7 +886,9 @@ in
             # (b) with a resurrect save whose state line names test-session, the
             #     target must be test-session, not the alphabetically first
             #     second-session (neither has been attached, so only the saved
-            #     client session can pick it).
+            #     client session can pick it);
+            # (c) same, when the newest save names no client session and an
+            #     older one does.
             autoAttachCheck = pkgs.writeShellScript "tmux-auto-attach-check" ''
               aa="$HOME/bin/tmux-auto-attach"
               log="$(mktemp)"
@@ -905,8 +907,18 @@ in
               TERM=xterm-256color
               tmux_auto_attach
               got="$(sed -n 's/^attach -t //p' "$log")"
-              rm -f "$dir/last" "$dir/tmux_resurrect_vmtest.txt" "$log"
+              rm -f "$dir/last" "$dir/tmux_resurrect_vmtest.txt"
               if [ "$got" != test-session ]; then echo "FAIL attached to '$got', want test-session"; exit 1; fi
+              # (c) the newest save has an empty client session (saved while
+              #     detached); the newest older save that names one is used.
+              : >"$log"
+              printf 'pane\tsecond-session\t1\npane\ttest-session\t1\nstate\t\t\n' >"$dir/tmux_resurrect_99990102T000000.txt"
+              printf 'pane\ttest-session\t1\nstate\ttest-session\t\n' >"$dir/tmux_resurrect_99990101T000000.txt"
+              ln -sfn tmux_resurrect_99990102T000000.txt "$dir/last"
+              tmux_auto_attach
+              got="$(sed -n 's/^attach -t //p' "$log")"
+              rm -f "$dir/last" "$dir/tmux_resurrect_99990101T000000.txt" "$dir/tmux_resurrect_99990102T000000.txt" "$log"
+              if [ "$got" != test-session ]; then echo "FAIL empty-state save: attached to '$got', want test-session"; exit 1; fi
               echo AUTO_ATTACH_OK
             '';
           in
@@ -960,7 +972,29 @@ in
               machine.succeed("su - ${testUsername} -c 'which tmux-session-picker'")
 
               # --- Test 11: Helper scripts present and executable ---
-              machine.succeed("su - ${testUsername} -c 'which tmux-cpu-mem'")
+              machine.succeed("su - ${testUsername} -c 'which tmux-status-daemon'")
+
+              # --- Test 11b: status line runs no #() jobs; the daemon feeds it ---
+              for opt in ["status-left", "status-right"]:
+                  val = machine.succeed(f"su - ${testUsername} -c 'tmux show-options -gv {opt}'")
+                  assert "#(" not in val, f"{opt} still runs a #() job: {val}"
+              machine.wait_until_succeeds(
+                  "su - ${testUsername} -c 'tmux show-options -gqv @status_cpumem' | grep -q .",
+                  timeout=10,
+              )
+              # A config re-source starts a new daemon that replaces the old one.
+              old_pid = machine.succeed("su - ${testUsername} -c 'tmux show-options -gqv @status_daemon_pid'").strip()
+              assert old_pid, "tmux-status-daemon did not record its pid"
+              machine.succeed("su - ${testUsername} -c 'tmux source-file ~/.config/tmux/tmux.conf'")
+              machine.wait_until_succeeds(
+                  f"su - ${testUsername} -c 'tmux show-options -gqv @status_daemon_pid' | grep -qvx {old_pid}",
+                  timeout=10,
+              )
+              machine.wait_until_fails(f"kill -0 {old_pid}", timeout=10)
+              machine.wait_until_succeeds(
+                  "test \"$(pgrep -u ${testUsername} -fc tmux-status-daemon)\" = 1",
+                  timeout=10,
+              )
               machine.succeed("su - ${testUsername} -c 'which tmux-save-with-rename'")
               machine.succeed("su - ${testUsername} -c 'which tmux-test-data-generator'")
 
@@ -987,6 +1021,8 @@ in
               # --- Test 14: Kill server cleanly ---
               machine.succeed("su - ${testUsername} -c 'tmux kill-server'")
               machine.fail("su - ${testUsername} -c 'tmux list-sessions'")
+              # The status daemon exits with its server.
+              machine.wait_until_fails("pgrep -u ${testUsername} -f tmux-status-daemon", timeout=10)
             '';
           };
 
