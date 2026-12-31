@@ -170,6 +170,20 @@ in
         };
         continuumSaveScript = "${pkgs.tmuxPlugins.continuum}/share/tmux-plugins/continuum/scripts/continuum_save.sh";
 
+        # Incremental scrollback saver, run by resurrect's post-save-all hook
+        # (see the resurrect plugin's extraConfig). It copies only the lines
+        # added since the last save, instead of resurrect re-copying every
+        # pane's whole history (which froze all panes for seconds), and
+        # rebuilds pane_contents.tar.gz so every restore path works unchanged.
+        # It calls tar and pigz (gzip fallback) as subprocesses.
+        saveIncremental = pkgs.writeShellApplication {
+          name = "tmux-save-incremental";
+          runtimeInputs = [ config.programs.tmux.package pkgs.gnutar pkgs.pigz pkgs.gzip ];
+          text = ''exec ${pkgs.python3}/bin/python3 ${./files/tmux-save-incremental} "$@"'';
+        };
+        resurrectDir = "${config.home.homeDirectory}/.local/share/tmux/resurrect";
+        tmuxBin = "${config.programs.tmux.package}/bin/tmux";
+
         # Pointer char only shown when nested: tmux sets $TMUX in a server's
         # global environment only when that server was started from inside
         # another tmux.
@@ -565,7 +579,11 @@ in
                   refresh-client -S
 
                 # ---- SPECIALIZED BINDINGS ----
-                set-hook -g client-detached 'run-shell "${pkgs.tmuxPlugins.resurrect}/share/tmux-plugins/resurrect/scripts/save.sh > /dev/null 2>&1; tmux-resurrect-cleanup > /dev/null 2>&1"'
+                # Skip control-mode clients (named client-<pid>, terminals are
+                # named after their tty): tmux-save-incremental's own control
+                # client detaches at the end of every save and would otherwise
+                # trigger another save.
+                set-hook -g client-detached 'if -F "#{m:client-*,#{hook_client}}" "" "run-shell \"${pkgs.tmuxPlugins.resurrect}/share/tmux-plugins/resurrect/scripts/save.sh > /dev/null 2>&1; tmux-resurrect-cleanup > /dev/null 2>&1\""'
                 set-hook -g session-closed 'run-shell "${pkgs.tmuxPlugins.resurrect}/share/tmux-plugins/resurrect/scripts/save.sh > /dev/null 2>&1; tmux-resurrect-cleanup > /dev/null 2>&1"'
 
                 # Native session/window tree with big preview (25% tree, 75% preview)
@@ -613,12 +631,25 @@ in
                 {
                   plugin = resurrect;
                   extraConfig = ''
-                    set -g @resurrect-dir '${config.home.homeDirectory}/.local/share/tmux/resurrect'
+                    set -g @resurrect-dir '${resurrectDir}'
                     set -g @resurrect-save 'none'
                     set -g @resurrect-restore 'R'
                     set -g @resurrect-strategy-nvim 'session'
                     set -g @resurrect-strategy-vim 'session'
-                    set -g @resurrect-capture-pane-contents 'on'
+
+                    # Pane contents: resurrect's own capture stays OFF (it
+                    # re-copies every pane's whole history each save and freezes
+                    # tmux); tmux-save-incremental runs after every save.sh,
+                    # whichever of its callers ran it, and writes the same
+                    # pane_contents.tar.gz. The option also gates replay on
+                    # restore, so the restore hooks turn it on just for
+                    # restore.sh (it reads it after pre-restore-all). The saver
+                    # also sets it off at the end of each run, so a failed
+                    # post-restore hook costs one slow save, not a lasting one.
+                    set -g @resurrect-capture-pane-contents 'off'
+                    set -g @resurrect-hook-post-save-all '${saveIncremental}/bin/tmux-save-incremental 2>> ${resurrectDir}/tmux-save-incremental.err'
+                    set -g @resurrect-hook-pre-restore-all '${tmuxBin} set-option -g @resurrect-capture-pane-contents on'
+                    set -g @resurrect-hook-post-restore-all '${tmuxBin} set-option -g @resurrect-capture-pane-contents off'
 
                     # "~bin/claude->claude-tmux-restore *" relaunches Claude Code
                     # panes THROUGH the account wrapper so CLAUDE_CONFIG_DIR (and
@@ -696,6 +727,7 @@ in
             home.packages = with pkgs; [
               procps
               bc
+              saveIncremental # run by resurrect's post-save-all hook; on PATH for manual -v runs
 
               # Shared per-pane command-status writer (plan 050 T3). Installed on
               # PATH for interactive/keybinding use; the shell hooks and the CC
