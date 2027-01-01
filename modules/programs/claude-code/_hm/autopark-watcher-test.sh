@@ -42,6 +42,7 @@ case "$1" in
     if [ -f "$FAKE/screen.$pane.once" ]; then mv -f -- "$FAKE/screen.$pane.once" "$FAKE/screen.$pane"; fi
     if [ -f "$FAKE/oncapture.$pane" ]; then bash "$FAKE/oncapture.$pane"; rm -f -- "$FAKE/oncapture.$pane"; fi ;;
   send-keys)
+    [ ! -f "$FAKE/hangkeys.$pane" ] || exec sleep 8 # typing hangs, nothing lands
     printf '%s\n' "$*" >>"$FAKE/keys"
     if [ "${!#}" = Enter ] && [ -f "$FAKE/onenter.$pane" ]; then bash "$FAKE/onenter.$pane"; fi ;;
   display)
@@ -179,13 +180,30 @@ run_pass $N
 check 're-gather before typing sees the draft -> nothing typed' '[ "$(keys_for 6)" = 0 ] && [ "$(watch 6 .state)" = WAITING ] && [ "$(watch 6 .cleared_from)" = null ]'
 
 N=$((N + 10000)) # each section later than the last: every pass visits every pane
-# --- C. /clear is never typed twice for the same sid.
+# --- C. /clear is typed at most twice for the same sid.
 complete 7 4545 c1
 run_pass $N
 run_pass $((N + 20))
 check '/clear sent, sid unchanged -> wait, no second /clear' '[ "$(clears_for 7)" = 1 ] && [ "$(watch 7 .state)" = READY-TO-CLEAR ]'
 run_pass $((N + 90))
-check '/clear not taking after 60 s -> STUCK, still one /clear' '[ "$(clears_for 7)" = 1 ] && [ "$(loglines "c1 %7 STUCK READY-TO-CLEAR")" = 1 ]'
+check '/clear not taking after 60 s -> typed once more' '[ "$(clears_for 7)" = 2 ] && [ "$(watch 7 .clear_tries)" = 2 ]'
+run_pass $((N + 180))
+check 'second /clear not taking either -> STUCK, no third /clear' '[ "$(clears_for 7)" = 2 ] && [ "$(loglines "c1 %7 STUCK READY-TO-CLEAR")" = 1 ]'
+
+N=$((N + 10000)) # each section later than the last: every pass visits every pane
+# --- C2. tmux hangs while typing /clear (seen live 2027-01-01): the typing is
+#     cut off, nothing is recorded as sent, and the next pass types it again.
+complete 9 4747 c2
+: >"$FAKE/hangkeys.9"
+c2_t0=$(date +%s)
+AUTOPARK_TYPE_TIMEOUT=1 run_pass $N
+c2_dt=$(($(date +%s) - c2_t0))
+rm -f "$FAKE/hangkeys.9"
+check 'hung typing cut off by the type timeout, not the pane timeout' '[ "$c2_dt" -lt 6 ] && [ "$(loglines " %9 FAIL pass-one")" = 0 ]'
+check 'hung typing -> FAIL clear logged, no cleared_from, try counted' \
+  '[ "$(loglines "c2 %9 FAIL clear: send-keys failed")" = 1 ] && [ "$(watch 9 .cleared_from)" = null ] && [ "$(watch 9 .clear_tries)" = 1 ]'
+run_pass $((N + 20))
+check 'next pass types /clear again and records it' '[ "$(clears_for 9)" = 1 ] && [ "$(watch 9 .cleared_from)" = c2 ] && [ "$(watch 9 .clear_tries)" = 2 ]'
 
 N=$((N + 10000)) # each section later than the last: every pass visits every pane
 # --- D. A background task of this conversation holds the clear; one from an

@@ -187,7 +187,7 @@ in
         # Auto-park watcher (autopark-watcher.sh): the real gather -> decide ->
         # one-step loop against fact files, a fake tmux (keystrokes, markers),
         # a fake socket, a fake /proc and a fake clock: socket ask, guarded
-        # /clear (re-checked right before typing, never twice per sid), resume
+        # /clear (re-checked right before typing, at most twice per sid), resume
         # ask (never once the owner typed into the cleared session), STUCK
         # marker, `claude-autopark status`, single instance.
         autopark-watcher =
