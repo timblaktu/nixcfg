@@ -142,12 +142,22 @@ _:
                   echo "  edge-focus <wsl-file-path>          focus that file's tab (open if needed)"
                   echo "  edge-focus --new <wsl-file-path>    open the file in its OWN Edge window, then focus"
                   echo "  edge-focus <title-substring> [url]  focus first tab whose title matches (open url if none)"
-                  echo "  edge-focus --list                   list every Edge window + tab"
+                  echo "  edge-focus --list                   list every Edge window + tab (FLAT = not painting)"
+                  echo "  --quiet (or EDGE_FOCUS_QUIET=1)     never steal focus: flash the taskbar instead"
+                  echo "                                      (the SendUserFile open-local hook uses this)"
                   exit 1
                 }
 
                 new=0
-                if [ "''${1:-}" = "--new" ]; then new=1; shift; fi
+                quiet=()
+                [ "''${EDGE_FOCUS_QUIET:-}" = "1" ] && quiet=(-Quiet)
+                while :; do
+                  case "''${1:-}" in
+                    --new) new=1; shift ;;
+                    --quiet) quiet=(-Quiet); shift ;;
+                    *) break ;;
+                  esac
+                done
                 if [ "''${1:-}" = "--list" ]; then run_ps -List; exit $?; fi
 
                 arg="''${1:-}"
@@ -157,17 +167,20 @@ _:
                   abs="$(readlink -f "$arg")"
                   match="$(basename "$abs")"
                   url="file://wsl.localhost/''${WSL_DISTRO:-''${WSL_DISTRO_NAME:-nixos}}$abs"
+                  # A file: match the WHOLE tab title and verify the tab's URL, so
+                  # design.md never picks incremental-saver-design.md and another
+                  # repo's README.md is not mistaken for this one.
                   if [ "$new" = "1" ]; then
-                    run_ps -Match "$match" -Url "$url" -NewWindow
+                    run_ps -Match "$match" -Exact -Url "$url" -NewWindow "''${quiet[@]}"
                   else
-                    run_ps -Match "$match" -Url "$url"
+                    run_ps -Match "$match" -Exact -Url "$url" "''${quiet[@]}"
                   fi
                 else
                   if [ -n "''${2:-}" ]; then
-                    if [ "$new" = "1" ]; then run_ps -Match "$arg" -Url "''${2}" -NewWindow
-                    else run_ps -Match "$arg" -Url "''${2}"; fi
+                    if [ "$new" = "1" ]; then run_ps -Match "$arg" -Url "''${2}" -NewWindow "''${quiet[@]}"
+                    else run_ps -Match "$arg" -Url "''${2}" "''${quiet[@]}"; fi
                   else
-                    run_ps -Match "$arg"
+                    run_ps -Match "$arg" "''${quiet[@]}"
                   fi
                 fi
               '';

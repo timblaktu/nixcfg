@@ -720,6 +720,7 @@ in
           cat > "$t/stub" <<EOF
           #!${pkgs.runtimeShell}
           printf '%s\n' "\$1" >> "$log"
+          printf '%s\n' "\''${EDGE_FOCUS_QUIET:-unset}" > "$t/quiet"
           echo "FOCUSED tab=[\$(basename "\$1")]"
           EOF
           chmod +x "$t/stub"
@@ -737,7 +738,8 @@ in
           [ "$(cat "$log")" = "$t/proj/doc.md" ] || fail "a: stub not called with the doc"
           printf '%s' "$res" | jq -e '.hookSpecificOutput.additionalContext | test("FOCUSED tab=\\[doc.md\\]")' >/dev/null \
             || fail "a: result not in additionalContext: $res"
-          echo "ok: (a) viewable doc opened and reported"
+          [ "$(cat "$t/quiet")" = "1" ] || fail "a: opener not run with EDGE_FOCUS_QUIET=1 (got $(cat "$t/quiet"))"
+          echo "ok: (a) viewable doc opened quietly (EDGE_FOCUS_QUIET=1) and reported"
 
           # (b) relative path resolved against the hook cwd
           : > "$log"; hook '["doc.md"]' "" >/dev/null
