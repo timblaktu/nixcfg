@@ -72,6 +72,7 @@ FULL_RESTARTS = 3       # restarts of a full copy after a resize or clear meanwh
 CHECK_HEAD, CHECK_TAIL = 10, 50   # lines of a replay compared with tmux before adopting it
 # What capture-pane -e adds that takes no cells: SGR colours and OSC 8 hyperlinks.
 SEQUENCES = re.compile(r"\x1b\[[0-9;:]*m|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+ASCII_CONTROLS = dict.fromkeys([*range(0x20), 0x7f])   # str.translate table deleting them
 
 
 class PaneGone(Exception):
@@ -132,14 +133,28 @@ def visible(line: str) -> str:
     return SEQUENCES.sub("", line)
 
 
+class CharWidths(dict):
+    """Cells per character, worked out once per character seen (a restored archive has
+    hundreds of thousands of lines but few distinct characters)."""
+
+    def __missing__(self, char: str) -> int:
+        if unicodedata.combining(char) or unicodedata.category(char) in ("Mn", "Me", "Cf", "Cc"):
+            width = 0
+        else:
+            width = 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
+        self[char] = width
+        return width
+
+
+CHAR_WIDTHS = CharWidths()
+
+
 def cells(text: str) -> int:
     """Terminal cells `text` takes: 2 for wide characters, 0 for combining and format ones."""
-    total = 0
-    for char in text:
-        if unicodedata.combining(char) or unicodedata.category(char) in ("Mn", "Me", "Cf", "Cc"):
-            continue
-        total += 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
-    return total
+    if text.isascii():
+        # ASCII has no wide, combining or format characters, only control (Cc) ones.
+        return len(text.translate(ASCII_CONTROLS))
+    return sum(map(CHAR_WIDTHS.__getitem__, text))
 
 
 @dataclass(frozen=True)

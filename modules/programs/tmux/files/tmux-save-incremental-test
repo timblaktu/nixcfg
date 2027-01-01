@@ -418,6 +418,14 @@ def test_vanished_pane(root: Path) -> None:
         srv.kill()
 
 
+def test_cells_widths(root):
+    """Cell counts decide how a restored pane file lays out into history rows."""
+    cases = {"": 0, "abc": 3, "a\tb\x07\x7f": 2, "界x": 3, "e\u0301": 1, "a\u200bb": 2,
+             "│ ok │": 6, "\U0001f600": 2}
+    for text, want in cases.items():
+        assert saver.cells(text) == want, (text, saver.cells(text), want)
+
+
 def main() -> int:
     tests = [v for k, v in globals().items() if k.startswith("test_")]
     failed = []
