@@ -181,6 +181,28 @@ in
         saveIncremental = incrementalSave.saver;
         resurrectDir = "${config.home.homeDirectory}/.local/share/tmux/resurrect";
 
+        # Run by the client-detached hook with the detached client's name: one
+        # silent save when the LAST terminal client leaves (closing the terminal
+        # before a shutdown), none while other terminals stay attached. Control
+        # clients (named client-<pid>, terminals are named after their tty) are
+        # skipped: tmux-save-incremental's own control client detaches at the
+        # end of every save and would otherwise start another save.
+        saveOnLastDetach = pkgs.writeShellApplication {
+          name = "tmux-save-on-last-detach";
+          runtimeInputs = [ config.programs.tmux.package ];
+          text = ''
+            detached="''${1:-}"
+            case "$detached" in client-*) exit 0 ;; esac
+            # No pipe: under pipefail a grep -q exiting early would fail the pipeline.
+            clients="$(tmux list-clients -F '#{client_name}' 2>/dev/null || true)"
+            while IFS= read -r name; do
+              case "$name" in "" | client-* | "$detached") ;; *) exit 0 ;; esac
+            done <<< "$clients"
+            ${pkgs.tmuxPlugins.resurrect}/share/tmux-plugins/resurrect/scripts/save.sh quiet > /dev/null 2>&1
+            tmux-resurrect-cleanup > /dev/null 2>&1 || true
+          '';
+        };
+
         # Pointer char only shown when nested: tmux sets $TMUX in a server's
         # global environment only when that server was started from inside
         # another tmux.
@@ -576,12 +598,12 @@ in
                   refresh-client -S
 
                 # ---- SPECIALIZED BINDINGS ----
-                # Skip control-mode clients (named client-<pid>, terminals are
-                # named after their tty): tmux-save-incremental's own control
-                # client detaches at the end of every save and would otherwise
-                # trigger another save.
-                set-hook -g client-detached 'if -F "#{m:client-*,#{hook_client}}" "" "run-shell \"${pkgs.tmuxPlugins.resurrect}/share/tmux-plugins/resurrect/scripts/save.sh > /dev/null 2>&1; tmux-resurrect-cleanup > /dev/null 2>&1\""'
-                set-hook -g session-closed 'run-shell "${pkgs.tmuxPlugins.resurrect}/share/tmux-plugins/resurrect/scripts/save.sh > /dev/null 2>&1; tmux-resurrect-cleanup > /dev/null 2>&1"'
+                # Saves: continuum's timer (every 2 min, silent) plus one silent
+                # save when the last terminal detaches. No save per closed
+                # session: the next timer save records it. -b: the save takes
+                # seconds and must not hold up the detaching client's queue.
+                set-hook -g client-detached 'run-shell -b "${saveOnLastDetach}/bin/tmux-save-on-last-detach #{q:hook_client}"'
+                set-hook -gu session-closed
 
                 # Native session/window tree with big preview (25% tree, 75% preview)
                 # Press 'v' at runtime to cycle: OFF → BIG → NORMAL
@@ -679,8 +701,9 @@ in
                     # explicitly. This was previously set to 'tmux-resurrect-cleanup',
                     # which is NOT a valid strategy (valid: ps/pgrep/gdb/linux_procfs)
                     # and silently fell back to 'ps' - a latent misconfiguration.
-                    # Resurrect cleanup already runs via the client-detached /
-                    # session-closed hooks above, not via this option. 'ps' captures
+                    # Resurrect cleanup runs from tmux-save-on-last-detach (the
+                    # client-detached hook above), not via this option; between
+                    # detaches save.sh's own pruning (30 days) applies. 'ps' captures
                     # the full command line the "~bin/claude->claude-tmux-restore *"
                     # entry parses on restore.
                     set -g @resurrect-save-command-strategy 'ps'
@@ -691,7 +714,7 @@ in
                   plugin = continuum;
                   extraConfig = ''
                     set -g @continuum-restore 'on'
-                    set -g @continuum-save-interval '5'
+                    set -g @continuum-save-interval '2'
                   '';
                 }
               ];
