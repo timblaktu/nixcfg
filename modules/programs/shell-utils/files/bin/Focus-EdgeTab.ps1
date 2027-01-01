@@ -25,9 +25,10 @@
     default  ShowWindow + AttachThreadInput + SetForegroundWindow; if Windows
              refuses, one Alt key tap (the standard foreground-lock unlock) and a
              retry; if still refused, flash the taskbar button.
-    -Quiet   (the SendUserFile open-local hook) select/open the tab, ask Windows
-             ONCE with a plain SetForegroundWindow, and on refusal only flash the
-             taskbar. Never steals focus while the owner works.
+    -Quiet   (the SendUserFile open-local hook) select/open the tab and only
+             flash the taskbar button; never asks for the foreground (Windows
+             granted even a plain SetForegroundWindow in tests). The owner's
+             typing is never interrupted.
     Neither mode minimizes/restores a window any more: that fallback was the prime
     suspect for Edge windows that stop painting (2026-12-31, hwnd shown as one
     flat colour, title bar included, while UI Automation still listed its tabs).
@@ -259,8 +260,9 @@ $h = [IntPtr]$hit.Win.Current.NativeWindowHandle
 $how = ''
 if ($h -ne [IntPtr]::Zero) {
   if ($Quiet) {
-    if (-not [W32]::IsIconic($h)) { [W32]::SetForegroundWindow($h) | Out-Null }
-    if ([W32]::GetForegroundWindow() -ne $h) { [W32]::Flash($h); $how = ' quiet=flashed' } else { $how = ' quiet=foreground' }
+    # Never ask for the foreground: Windows granted even a plain
+    # SetForegroundWindow in live tests, which still interrupted the owner.
+    if ([W32]::GetForegroundWindow() -ne $h) { [W32]::Flash($h); $how = ' quiet=flashed' } else { $how = ' quiet=already-front' }
   }
   else {
     if ([W32]::IsIconic($h)) { [W32]::ShowWindow($h, 9) | Out-Null }  # SW_RESTORE (un-minimize)
