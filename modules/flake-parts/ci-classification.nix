@@ -183,6 +183,8 @@ let
       "module-base-integration"
       "module-binfmt-integration"
       "tmux-picker-syntax"
+      "tmux-resurrect-roundtrip"
+      "tmux-save-incremental"
       "user-configured"
       "wsl-dev-team-setup-username-user"
       "claude-code-memory-share"

@@ -117,10 +117,15 @@ in
   # tab in a captured command is also safe. We carry it as a local patch and
   # have mirrored the finding upstream.
   #
+  # PR #566 (also OPEN upstream) runs `ps` once per save into a ppid->args
+  # table instead of once per pane (ps strategy only), cutting ~2.5 s of
+  # background CPU from each of our 72-pane saves. It touches only
+  # scripts/save.sh, so it stacks on #587 without overlap.
+  #
   # MIGRATION PATH: drop this whole override once nixpkgs ships a resurrect
   # newer than cff343c AND PR #587 (or an equivalent substitution fix) has
   # landed upstream, after which the restore entry works against the stock
-  # package.
+  # package. Drop the #566 patch alone if upstream lands it or an equivalent.
   tmuxPlugins = prev.tmuxPlugins // {
     resurrect = prev.tmuxPlugins.resurrect.overrideAttrs (old: {
       version = "unstable-2023-03-06";
@@ -130,7 +135,10 @@ in
         rev = "cff343cf9e81983d3da0c8562b01616f12e8d548";
         hash = "sha256-FcSjYyWjXM1B+WmiK2bqUNJYtH7sJBUsY2IjSur5TjY=";
       };
-      patches = (old.patches or [ ]) ++ [ ./tmux-resurrect-pr587-arg-substitution.patch ];
+      patches = (old.patches or [ ]) ++ [
+        ./tmux-resurrect-pr587-arg-substitution.patch
+        ./tmux-resurrect-pr566-single-ps.patch
+      ];
       # WORKAROUND (2026-10-02): master ships tests/ symlinks (run_tests,
       # tests/run_tests_in_isolation, tests/helpers/helpers.sh) that point into
       # the `lib/tmux-test` git submodule. fetchFromGitHub does not fetch
