@@ -369,7 +369,11 @@ in
               baseIndex = 1;
               keyMode = "vi";
               mouse = true;
-              historyLimit = 100000;
+              # 50k lines per pane: above every live pane today (largest ~45k),
+              # caps tmux memory and the size of the full scrollback copies the
+              # incremental saver makes after a restore or a height resize.
+              # Applies to panes created after the change.
+              historyLimit = 50000;
               aggressiveResize = true;
               # Focus reporting (DECSET 1004). Re-enabled 2026-08-17 after research.
               # HISTORY: disabled 2026-01-22 (ccd345b) + terminal-features focus:0
