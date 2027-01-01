@@ -6,7 +6,8 @@
 # this PostToolUse hook (matcher SendUserFile) does it deterministically with
 # the platform recipe:
 #
-#   WSL            edge-focus PATH   (find-or-open-then-focus, one Edge tab)
+#   WSL            edge-focus PATH   (find-or-open, one Edge tab; quiet: flashes
+#                                     the taskbar instead of stealing focus)
 #   macOS          open PATH         (default viewer)
 #   Linux desktop  xdg-open PATH     (DISPLAY or WAYLAND_DISPLAY set)
 #   anything else  nothing           (headless, ssh, Termux, web sessions)
@@ -82,7 +83,9 @@ while IFS= read -r f; do
   printf '%s\n' "$f" > "$work/$n.path"
   # Background, with NO fd on the hook's stdout/stderr pipes, so the hook can
   # return (and Claude Code stop reading) while a slow opener still runs.
-  ( "$opener" "$f" > "$work/$n.out" 2>&1 < /dev/null; printf '%s\n' "$?" > "$work/$n.rc" ) \
+  # EDGE_FOCUS_QUIET=1: a hook open must not steal focus while the owner works
+  # (edge-focus flashes the taskbar instead); other openers ignore it.
+  ( EDGE_FOCUS_QUIET=1 "$opener" "$f" > "$work/$n.out" 2>&1 < /dev/null; printf '%s\n' "$?" > "$work/$n.rc" ) \
     > /dev/null 2>&1 < /dev/null &
 done <<EOF
 $(jget '.tool_input.files[]? // empty')

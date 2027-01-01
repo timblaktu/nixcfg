@@ -4,7 +4,7 @@ Two small commands from `modules/programs/shell-utils/shell-utils.nix` that driv
 
 | Command | Worker | What it does |
 |---|---|---|
-| `edge-focus <file-or-title> [url]` | `files/bin/Focus-EdgeTab.ps1` | Finds an Edge tab by title across all Edge windows (UI Automation), selects it and brings its window to the front; opens the file or URL first when no tab matches. `--new` opens a dedicated window, `--list` lists windows and tabs. |
+| `edge-focus <file-or-title> [url]` | `files/bin/Focus-EdgeTab.ps1` | Finds an Edge tab across all Edge windows (UI Automation), selects it and brings its window to the front; opens the file or URL first when no tab matches. `--new` opens a dedicated window, `--list` lists windows and tabs (marks non-painting windows `FLAT`), `--quiet` (or `EDGE_FOCUS_QUIET=1`) never forces focus. |
 | `edge-repair [--fix]` | `files/bin/Repair-EdgeWindow.ps1` | Reports every Edge top-level window and flags "stuck" ones (see below). With `--fix` it repairs them. Exit 0 = healthy or repaired, 1 = stuck and not fixed, 2 = still stuck after the repair. |
 
 | `edge-repair --auto` | same | Repair silently; prints only `REPAIRED` lines. |
@@ -51,3 +51,17 @@ The laptop was docked to external monitors (Dell, 100% scale) with Edge maximize
 By hand (no tool): select Edge with Alt-Tab, then Alt+Space and choose Restore or Maximize.
 
 Verified 2026-12-22 on the live stuck window: before `rect=(-25600,-25600) 159x27 onMonitor=False`, after `rect=(-7,-7) 1550x974 onMonitor=True` (maximized on the 1920x1200 display at 125%); the next `edge-focus` found the existing tab (`fgMatch=True`) instead of opening a duplicate.
+
+## How `edge-focus` picks a tab and brings it forward
+
+- **A file path matches the whole tab title.** Edge titles a local file tab with its file name, then ` - Memory usage - N MB`, ` - Discarded` or ` - Part of tab group ...` (images: `x.png (800x600)`). The file name must be the whole title or be followed by ` - ` or ` (`, so `design.md` never picks `incremental-saver-design.md`. A plain title argument (`edge-focus <title> [url]`) still matches as a substring.
+- **Same-named files are told apart by URL.** UI Automation shows only the address bar of the tab a window is displaying (as `wsl.localhost/<distro>/<path>`, scheme hidden). So each same-named tab is selected in its own window (no focus change) and its address bar compared with the file's URL; on a miss the window's previous tab is selected again. The result line ends `url=verified` (or `url=unverified` if the address bar could not be read).
+- **Focus, default (someone ran `edge-focus`):** show the window, AttachThreadInput + SetForegroundWindow; if Windows refuses, one synthetic Alt key tap (the standard foreground-lock unlock) and a retry; if still refused, the taskbar button flashes (`flashed`).
+- **Focus, quiet (the SendUserFile open-local hook):** one plain SetForegroundWindow and, if Windows refuses, a taskbar flash (`quiet=flashed`); a minimized window stays minimized.
+- **Never minimize/restore.** Earlier versions minimized and restored the window when Windows refused focus. That was the prime suspect for the "blank window" below, and it flickered windows while the owner worked.
+
+## The "blank, flat-colour window" failure
+
+Seen 2026-12-31: an Edge window (35 tabs, 800x600 at 40,40) showed one flat dark colour, title bar included, while UI Automation still listed its tabs, `IsHungAppWindow` was false and `edge-repair` called it healthy. A 1 px resize did not bring painting back. Many earlier opens into that window had ended `fgMatch=False`, i.e. the minimize/restore fallback had run on it.
+
+`edge-focus` now captures each candidate window off-screen (`PrintWindow`, ~30-75 ms) and samples a grid of points plus the title bar. All one colour means the window is not painting: it is skipped as a target, reported as `FLAT hwnd=... (skipped ...)`, and a file that has to be opened goes to a **new** window (`--new-window`), because a plain open lands in Edge's last active window, which may be the flat one. The cure for the flat window itself is to close it and reopen its tabs; the cause inside Edge is not known.
