@@ -20,6 +20,13 @@ size arithmetic (the same guard tmux's copy-mode sync uses in window-copy.c):
 and is copied again from scratch when the check, or the generation, says the log no
 longer lines up. Full copies go in chunks so no single tmux call blocks for long.
 
+After a restore every pane is new to the saver, but its history starts with the text
+resurrect replayed into it from `pane_contents.tar.gz`. So on the first run under a new
+server the saver adopts that text as the pane's log instead of reading it all back: it
+works out how many rows the replay took at the pane's width, checks the first and last
+lines of it against tmux, and copies only the rows after it. A pane that fails the check
+gets the full copy.
+
 All tmux traffic goes over one control-mode client (`tmux -C`), in small batches: the
 server runs commands one at a time, so one pipelined connection beats parallel clients,
 and small batches let it serve other panes in between. File writes and the archive run
@@ -42,23 +49,29 @@ import concurrent.futures
 import fcntl
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
 RESET = "\x1b[0m"
 COUNTERS = "#{pane_id}\t#{history_added}\t#{history_collected}\t#{history_generation}\t#{history_size}"
 FIELDS = ("pane_id", "history_added", "history_collected", "history_generation", "history_size",
-          "history_limit", "alternate_on", "window_activity", "session_id")
+          "history_limit", "alternate_on", "window_activity", "session_id", "pane_width")
 # The target goes last so a tab in a session name cannot shift the other fields.
 LIST_FORMAT = "#{pid}-#{start_time}\t" + "\t".join(f"#{{{f}}}" for f in FIELDS) + \
     "\t#{session_name}:#{window_index}.#{pane_index}"
 CONTENTS_OPTION = "@resurrect-capture-pane-contents"
 MARKER = "tmux-save-incremental:end"   # closes each request's replies (see Control)
 FULL_RESTARTS = 3       # restarts of a full copy after a resize or clear meanwhile
+CHECK_HEAD, CHECK_TAIL = 10, 50   # lines of a replay compared with tmux before adopting it
+# What capture-pane -e adds that takes no cells: SGR colours and OSC 8 hyperlinks.
+SEQUENCES = re.compile(r"\x1b\[[0-9;:]*m|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 
 
 class PaneGone(Exception):
@@ -99,6 +112,7 @@ class Pane:
     activity: int
     session_id: str
     target: str
+    width: int = 80
 
 
 def parse_listing(text: str) -> tuple[str | None, list[Pane]]:
@@ -106,11 +120,71 @@ def parse_listing(text: str) -> tuple[str | None, list[Pane]]:
     for line in text.splitlines():
         parts = line.split("\t", len(FIELDS) + 1)
         server = parts[0]
-        pane_id, added, collected, generation, size, limit, alternate, activity, session_id, target = parts[1:]
+        (pane_id, added, collected, generation, size, limit, alternate, activity, session_id, width,
+         target) = parts[1:]
         counters = Counters(int(added), int(collected), int(generation), int(size)) if added else None
         panes.append(Pane(pane_id, counters, int(limit), alternate == "1", int(activity or 0),
-                          session_id, target))
+                          session_id, target, int(width or 80)))
     return server, panes
+
+
+def visible(line: str) -> str:
+    return SEQUENCES.sub("", line)
+
+
+def cells(text: str) -> int:
+    """Terminal cells `text` takes: 2 for wide characters, 0 for combining and format ones."""
+    total = 0
+    for char in text:
+        if unicodedata.combining(char) or unicodedata.category(char) in ("Mn", "Me", "Cf", "Cc"):
+            continue
+        total += 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
+    return total
+
+
+@dataclass(frozen=True)
+class Replay:
+    """The part of a replayed pane file that sits in the pane's history, to adopt as its log."""
+    lines: list[str]      # the file's lines that fill history rows [0, rows)
+    rows: int             # history rows they take at the pane's width
+    starts: list[int]     # starts[i] = first row of lines[i]
+
+    @classmethod
+    def plan(cls, text: str, pane: Pane) -> "Replay | None":
+        """Lay the file out at the pane's width and keep the whole lines already in history.
+
+        Returns None when the layout cannot be trusted: rows dropped at history-limit, or
+        a file that does not end at the start of a row.
+        """
+        counters = pane.counters
+        lines = text.split("\n")
+        if counters is None or counters.collected or visible(lines.pop()).strip():
+            return None
+        kept, starts, row = [], [], 0
+        for line in lines:
+            height = max(1, -(-cells(visible(line)) // max(pane.width, 1)))
+            if row + height > counters.added:
+                break
+            kept.append(line)
+            starts.append(row)
+            row += height
+        return cls(kept, row, starts) if kept else None
+
+    def checks(self) -> list[tuple[int, int, list[str]]]:
+        """(first row, last row, lines) ranges to compare with tmux: the head and the tail."""
+        head = min(CHECK_HEAD, len(self.lines))
+        tail = max(head, len(self.lines) - CHECK_TAIL)
+        ranges = [(0, (self.starts[head] if head < len(self.lines) else self.rows) - 1, self.lines[:head])]
+        if tail < len(self.lines):
+            ranges.append((self.starts[tail], self.rows - 1, self.lines[tail:]))
+        return ranges
+
+    @staticmethod
+    def same(captured: str, lines: list[str]) -> bool:
+        got = captured.split("\n")
+        if got and got[-1] == "":
+            got.pop()
+        return [visible(x).rstrip() for x in got] == [visible(x).rstrip() for x in lines]
 
 
 class Control:
@@ -218,6 +292,7 @@ class Job:
     screen: bool       # also capture the visible rows, with the last chunk
     restarts: int = 0
     pieces: list[str] = field(default_factory=list)
+    adopted: bool = False      # pieces starts with an adopted replay (see Replay)
     last: int | None = None    # this round's last row; None: up to the newest (last round)
     asked: int = 0             # captures in this round's line
 
@@ -259,9 +334,11 @@ class Saver:
         previous = self.load_state()
         # A restarted server reuses pane ids, so the old logs describe other panes.
         entries: dict = dict(previous["panes"]) if previous.get("server") == server else {}
+        # A new server may have been restored from the archive: its panes can adopt it.
+        replayed = self.read_archive() if previous.get("server") != server else {}
         control = Control(self.tmux, panes[0].session_id)
         try:
-            results = self.capture(control, panes, entries)
+            results = self.capture(control, panes, entries, replayed)
             control.run([f"set-option -gq {CONTENTS_OPTION} off"])
         finally:
             control.close()
@@ -292,11 +369,54 @@ class Saver:
         if self.args.verbose:
             print(json.dumps(summary), file=sys.stderr)
 
-    def capture(self, control: Control, panes: list[Pane], entries: dict) -> list[Result]:
+    def read_archive(self) -> dict[str, str]:
+        """The archive's pane files by target: what a restore replays into each pane."""
+        replayed = {}
+        try:
+            with tarfile.open(self.dir / "pane_contents.tar.gz") as tar:
+                for member in tar:
+                    name = member.name.rsplit("/", 1)[-1]
+                    if member.isfile() and name.startswith("pane-"):
+                        replayed[name[5:]] = tar.extractfile(member).read().decode("utf-8", "surrogateescape")
+        except (OSError, tarfile.TarError, EOFError):
+            return {}
+        return replayed
+
+    def adopt(self, control: Control, candidates: list[tuple[Pane, Replay]]) -> tuple[list[Job], list[Pane]]:
+        """Check each replay against tmux: a Job copying the rows after it, or a full copy."""
+        adopted, refused = [], []
+        for start in range(0, len(candidates), self.args.batch):
+            batch = candidates[start:start + self.args.batch]
+            lines = [" ; ".join([rows_from(pane.id, first, last) for first, last, _ in replay.checks()]
+                                + [counters_of(pane.id)]) for pane, replay in batch]
+            for (pane, replay), blocks in zip(batch, control.run(lines)):
+                checks = replay.checks()
+                try:
+                    texts, counters = outputs(pane.id, blocks, len(checks))
+                except PaneGone:
+                    self.stats["vanished"] += 1
+                    continue
+                if counters.follows(pane.counters) and all(
+                        Replay.same(text, want) for text, (_, _, want) in zip(texts, checks)):
+                    adopted.append(Job(pane, counters, replay.rows, True, not pane.alternate,
+                                       pieces=["".join(line + "\n" for line in replay.lines)], adopted=True))
+                else:
+                    self.stats["adopt_refused"] += 1
+                    refused.append(pane)
+        return adopted, refused
+
+    def capture(self, control: Control, panes: list[Pane], entries: dict,
+                replayed: dict[str, str] | None = None) -> list[Result]:
         """Copy every pane's new rows (or its whole history when its log no longer lines up)."""
         results: list[Result] = []
         jobs: collections.deque[Job] = collections.deque()
+        candidates: list[tuple[Pane, Replay]] = []
         for pane in panes:
+            if pane.id not in entries and pane.target in (replayed or {}):
+                replay = Replay.plan(replayed[pane.target], pane)
+                if replay is not None:
+                    candidates.append((pane, replay))
+                    continue
             entry = entries.get(pane.id)
             old = Counters(**entry["counters"]) if entry else None
             if pane.counters is None:
@@ -313,6 +433,10 @@ class Saver:
                     jobs.append(Job(pane, pane.counters, old.added, False, screen))
             else:
                 jobs.append(Job.full(pane, pane.counters))
+        if candidates:
+            adopted, refused = self.adopt(control, candidates)
+            jobs.extend(adopted)
+            jobs.extend(Job.full(pane, pane.counters) for pane in refused)
         while jobs:
             # Small writes: at most `batch` lines and about `chunk` rows, because the server
             # runs one write's commands back to back and serves other panes only in between.
@@ -367,7 +491,7 @@ class Saver:
         job.cur = counters
         if job.last is not None:
             return job
-        kind = "full" if job.fresh else "delta"
+        kind = "adopted" if job.adopted else "full" if job.fresh else "delta"
         self.stats[f"{kind}_panes"] += 1
         self.stats[f"{kind}_lines"] += sum(piece.count("\n") for piece in job.pieces)
         return Result(job.pane, counters, "".join(RESET + piece for piece in job.pieces), job.fresh,

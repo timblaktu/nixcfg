@@ -228,6 +228,70 @@ def test_server_restart(root: Path) -> None:
         srv2.kill()
 
 
+def restored(root: Path, socket: str, target: str, replay: str, before: str = "") -> tuple[Server, str]:
+    """A new server whose pane replays `replay` the way resurrect's restore does."""
+    path = root / "replay"
+    path.write_text(replay, errors="surrogateescape")
+    srv = Server(root, socket=socket)
+    pane = srv.t("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "s:",
+                 f"{before}cat '{path}'; exec sh").strip()
+    assert srv.target(pane) == target, (srv.target(pane), target)
+    srv.wait_prompt(pane)
+    return srv, pane
+
+
+def test_adopt_after_restore(root: Path) -> None:
+    srv = Server(root)
+    try:
+        pane = srv.new_pane()
+        srv.emit(pane, 300, "a")
+        # Lines wider than the pane (100 columns) take several rows each.
+        srv.t("send-keys", "-t", pane, "for i in 1 2 3; do printf 'w%s%0250d\\n' $i 0; done", "Enter")
+        srv.emit(pane, 40, "c")
+        srv.save()
+        target, replay = srv.target(pane), srv.archive()[f"pane-{srv.target(pane)}"]
+    finally:
+        srv.kill()
+    srv2, pane2 = restored(root, srv.socket, target, replay)
+    try:
+        srv2.emit(pane2, 60, "b")
+        run = srv2.save()
+        assert run.get("adopted_panes") == 1 and "adopt_refused" not in run, run
+        assert run["full_lines"] < 50, run   # only the other (empty) pane is copied whole
+        assert_matches(srv2, pane2)
+        log = srv2.log(pane2)
+        for row in ("a1\n", "a300\n", "c40\n", "b30\n"):   # b60 is still on screen
+            assert log.count(row) == 1, f"{row!r} appears {log.count(row)} times"
+        assert log.count("w3" + "0" * 250 + "\n") == 1, "wrapped line not adopted once"
+        srv2.emit(pane2, 20, "d")
+        later = srv2.save()
+        assert later.get("full_panes", 0) == 0 and "adopted_panes" not in later, later
+        assert_matches(srv2, pane2)
+    finally:
+        srv2.kill()
+
+
+def test_adopt_refused_when_shifted(root: Path) -> None:
+    srv = Server(root)
+    try:
+        pane = srv.new_pane()
+        srv.emit(pane, 200, "a")
+        srv.save()
+        target, replay = srv.target(pane), srv.archive()[f"pane-{srv.target(pane)}"]
+    finally:
+        srv.kill()
+    # One extra line before the replay moves every row: the check must catch it.
+    srv2, pane2 = restored(root, srv.socket, target, replay, before="echo extra; ")
+    try:
+        srv2.emit(pane2, 30, "b")
+        run = srv2.save()
+        assert run.get("adopt_refused") == 1 and "adopted_panes" not in run, run
+        assert_matches(srv2, pane2)
+        assert srv2.log(pane2).startswith("extra\n"), srv2.log(pane2)[:100]
+    finally:
+        srv2.kill()
+
+
 def test_fast_printer(root: Path) -> None:
     srv = Server(root, history_limit=1_000_000)
     try:
@@ -337,9 +401,9 @@ def test_vanished_pane(root: Path) -> None:
         # The pane dies between the listing and the capture.
         real = saver.Saver.capture
 
-        def killing(self, control, panes, entries):
+        def killing(self, control, panes, entries, replayed=None):
             srv.t("kill-pane", "-t", pane)
-            return real(self, control, panes, entries)
+            return real(self, control, panes, entries, replayed)
 
         saver.Saver.capture = killing
         try:
