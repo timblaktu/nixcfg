@@ -959,10 +959,10 @@ in
                   "su - ${testUsername} -c 'tmux show-options -g @resurrect-dir'"
                   " | grep -q resurrect"
               )
-              # tmux-continuum sets @continuum-save-interval
+              # tmux-continuum sets @continuum-save-interval (2 minutes)
               machine.succeed(
-                  "su - ${testUsername} -c 'tmux show-options -g @continuum-save-interval'"
-                  " | grep -q 5"
+                  "su - ${testUsername} -c 'tmux show-options -gv @continuum-save-interval'"
+                  " | grep -qx 2"
               )
 
               # --- Test 9: Resurrect directory exists ---
