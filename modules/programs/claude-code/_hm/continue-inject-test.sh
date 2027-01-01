@@ -140,13 +140,15 @@ fakeproc 202 .claude-wrapped "$repo/nested" 1   # nested git repo
 fakeproc 203 bash "$repo" 1                     # not claude
 fakeproc 204 zsh "$repo" 100                    # our Bash tool shell
 fakeproc 205 .claude-wrapped "$repo" 204        # our own ugrep search (same comm)
+fakeproc 206 .claude-wrapped "$repo" 1          # orphaned ugrep of a gone session
+printf '%s\0' ugrep -G -E --line-buffered 'PASSED|FAILED' >"$fp/206/cmdline"
 CONTINUE_PROC_ROOT="$fp" CLAUDE_PID=100 run clear
 expect "no other session -> no warning" '! has "another claude session"'
 fakeproc 300 .claude-wrapped "$repo/sub" 1
 CONTINUE_PROC_ROOT="$fp" CLAUDE_PID=100 run clear
 expect "other session in worktree -> warning names pid" 'has "WARNING: another claude session already runs in this worktree (pid 300)" && has "Nothing is blocked"'
 expect "warning before CONTINUE body" '[ "$(printf "%s" "$ctx" | grep -n "WARNING: another" | cut -d: -f1)" -lt "$(printf "%s" "$ctx" | grep -n "run the inject check" | cut -d: -f1)" ]'
-expect "self, own child search, prefix sibling, nested repo, non-claude not named" 'has "(pid 300)."'
+expect "self, own child search, orphaned search, prefix sibling, nested repo, non-claude not named" 'has "(pid 300)."'
 fakeproc 301 .claude-wrapped "$repo" 1
 CONTINUE_PROC_ROOT="$fp" CLAUDE_PID=100 run clear
 expect "two others -> both named" 'has "(pid 300 301)."'

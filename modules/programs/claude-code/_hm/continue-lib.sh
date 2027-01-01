@@ -396,6 +396,12 @@ continue_other_sessions() {
     # Claude Code runs its bundled search (ugrep) as its own binary, so a
     # search our session spawned is also .claude-wrapped: skip descendants.
     [ -n "$self" ] && _continue_descends_from "$pr" "$pid" "$self" && continue
+    # A search left behind by a session that has gone (an orphaned background
+    # pipeline, reparented away from its claude) is still no session: its
+    # argv[0] is the search tool's name, a real session's is the claude binary.
+    case "$({ tr '\0' '\n' <"$pdir/cmdline" | head -n1; } 2>/dev/null)" in
+      ugrep | */ugrep | rg | */rg | grep | */grep | egrep | fgrep) continue ;;
+    esac
     pcwd="$(readlink -- "$pdir/cwd" 2>/dev/null)" || continue
     case "$pcwd/" in "$top"/*) ;; *) continue ;; esac
     ptop="$(git -C "$pcwd" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$top")"

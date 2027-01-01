@@ -107,4 +107,4 @@ WAITING clears without the user; DECISION needs the user. If a wait bottoms out 
 
 - CI is orchestration only: everything reproducible locally; no CI-only tests or logic.
 - Version workarounds: a code comment (error text, version, TODO + migration path, WORKAROUND vs API-ADAPTATION) and a commit message naming the error, the files and when to remove it.
-- Long-running work (>5 min) is fine: run it in the background, check about once a minute, keep working or talking to the user meanwhile.
+- Long-running work (>5 min) is fine: run it in the background, check about once a minute, keep working or talking to the user meanwhile. A log-watch pipeline must end with its loop: `tail -F --pid=<writer-pid>` or `timeout`, never a bare `tail -F | grep | while` (tail and grep outlive the loop and the session).
