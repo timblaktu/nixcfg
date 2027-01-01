@@ -128,7 +128,13 @@ row 'input empty, no earlier capture'         WAITING        wait       false '.
 row 'transcript grew since last pass'         WAITING        wait       false '.transcript_size = 5200'
 row 'waiting 31 min -> STUCK, still waiting'  WAITING        wait       true  '.bg_tasks = 1 | .watch.since = 98000'
 row '/clear sent 30 s ago, same sid'          READY-TO-CLEAR wait       false '.watch.cleared_from = "s1" | .watch.step_at = 99970'
-row '/clear sent 90 s ago, same sid'          READY-TO-CLEAR none       true  '.watch.cleared_from = "s1" | .watch.step_at = 99910'
+row '/clear sent 90 s ago, same sid: retry'   READY-TO-CLEAR clear      false '.watch.cleared_from = "s1" | .watch.step_at = 99910'
+row '/clear retry, old record (no clear_sid)' READY-TO-CLEAR clear      false '.watch.cleared_from = "s1" | .watch.step_at = 90000'
+row '/clear sent twice, same sid: dead end'   READY-TO-CLEAR none       true  '.watch.cleared_from = "s1" | .watch.clear_sid = "s1" | .watch.clear_tries = 2 | .watch.step_at = 99910'
+row '/clear typing failed once: retry'        READY-TO-CLEAR clear      false '.watch.clear_sid = "s1" | .watch.clear_tries = 1 | .watch.step_at = 99980'
+row '/clear typing failed twice: dead end'    READY-TO-CLEAR none       true  '.watch.clear_sid = "s1" | .watch.clear_tries = 2 | .watch.step_at = 99980'
+row '/clear retry waits for an empty box'     WAITING        wait       false '.watch.cleared_from = "s1" | .watch.step_at = 99910 | .input_empty = false'
+row '/clear tries of an older sid ignored'    READY-TO-CLEAR clear      false '.watch.clear_sid = "s0" | .watch.clear_tries = 2'
 
 # --- the four stall classes seen live
 row 'stall: tall pane after /clear (screen misread)' CLEARED resume-ask false "$CLEARED"' | .input_empty = false | .watch.input_empty_since = null'

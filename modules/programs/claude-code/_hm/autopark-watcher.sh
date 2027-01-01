@@ -536,7 +536,11 @@ pass_one() {
         input_empty_since: (if $f.input_empty then (if $w.sid == $f.sid then ($w.input_empty_since // $now) else $now end) else null end),
         why: $d.why, stuck: ($d.stuck // false), marked: (($d.stuck // false) and $mk), pass_at: $now}
     | if ($st == "ask" or $st == "clear" or $st == "resume-ask" or $st == "switch") then .last_step = $st | .step_at = $now else . end
-    | if $st == "clear" then .cleared_from = $f.sid else . end
+    | if $st == "clear" then
+        .clear_tries = ((if $w.clear_sid == $f.sid then ($w.clear_tries // 0)
+                         elif $w.cleared_from == $f.sid then 1 else 0 end) + 1)
+        | .clear_sid = $f.sid
+      else . end
     | if $st == "switch" then .switched_sid = $f.sid else . end
     | if $d.state == "CLEARED" then
         .attempts = ((if $w.resume_sid == $f.sid then ($w.attempts // 0) else 0 end) + (if $st == "resume-ask" then 1 else 0 end))
@@ -556,10 +560,18 @@ pass_one() {
       else say "$g_sid" "$p" "FAIL ask $state: socket $sockdir/$g_pid.sock not reachable"; fi
       ;;
     clear)
+      # The try is counted BEFORE typing (a pass killed mid-typing still
+      # counts it); cleared_from only once both keys are typed, so a /clear
+      # that never reached the pane is retried (autopark-decide.jq clear_max).
+      # Each tmux call is capped: a hung tmux (seen live 2027-01-01) must not
+      # run into the per-pane timeout.
       put "$dir/watch/$p.json" "$w_new" || { say "$g_sid" "$p" "FAIL clear: cannot write the watch record; nothing typed"; return 0; }
-      if tmux send-keys -t "%$p" -l '/clear' && tmux send-keys -t "%$p" Enter; then
+      if timeout "${AUTOPARK_TYPE_TIMEOUT:-10}" tmux send-keys -t "%$p" -l '/clear' &&
+        timeout "${AUTOPARK_TYPE_TIMEOUT:-10}" tmux send-keys -t "%$p" Enter; then
+        put "$dir/watch/$p.json" "$(printf '%s' "$w_new" | jq -c --arg s "$g_sid" '.cleared_from = $s')" ||
+          say "$g_sid" "$p" "FAIL clear: typed, but cannot record it in the watch record"
         say "$g_sid" "$p" "CLEAR $state: $why"
-      else say "$g_sid" "$p" "FAIL clear: send-keys failed"; fi
+      else say "$g_sid" "$p" "FAIL clear: send-keys failed or took over ${AUTOPARK_TYPE_TIMEOUT:-10} s (try $(printf '%s' "$w_new" | jq -r .clear_tries))"; fi
       ;;
     switch)
       # switched_sid is in the watch record BEFORE anything is typed: whatever

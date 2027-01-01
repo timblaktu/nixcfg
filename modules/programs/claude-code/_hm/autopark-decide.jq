@@ -41,7 +41,9 @@
 #     "sid",                    pane sid seen on the last pass
 #     "last_step", "step_at",   last step taken and when
 #     "attempts",               resume asks sent to resume_sid
-#     "cleared_from",           sid the watcher typed /clear for (written first)
+#     "cleared_from",           sid the watcher typed /clear for (written once typed)
+#     "clear_sid", "clear_tries", sid of the last /clear try and its tries (typed
+#                               or typing failed; retried up to clear_max)
 #     "resume_sid",             sid owed a resume (set on entering CLEARED)
 #     "input_empty_since",      input box empty on every capture since (null = not)
 #     "transcript_size"         transcript bytes on the last pass
@@ -110,6 +112,7 @@ def num: if type == "number" then . else null end;
 def stuck_after: 1800;
 def resume_retry: 180;
 def clear_timeout: 60;
+def clear_max: 2;
 def ask_retry: 600;
 def socket_max: 3;
 def resume_max: 2;
@@ -167,6 +170,9 @@ def base:
      and ((.switch.model // null) != null or (.switch.effort // null) != null)
      and .input_empty and ((.dialog // false) | not)) as $switch_due
   | ($now - (($w.step_at | num) // 0)) as $since_step
+  # /clear tries for this sid (typed, or typing failed).
+  | (if $w.clear_sid == .sid then (($w.clear_tries | num) // 0)
+     elif $w.cleared_from != null and $w.cleared_from == .sid then 1 else 0 end) as $clear_tries
   # A close-out ask is due: none yet; or the last ask is 10 min old and either
   # a close-out finished since it (voided or out of order: last ask <= end
   # mark) or no close-out started since it. Never sooner: a session that
@@ -218,10 +224,17 @@ def base:
      elif (g4($f) | not) then
        {state: "WAITING", step: "wait",
         why: (if (.bg_tasks // 0) > 0 then "background task running (\(.bg_tasks))" else "a dialog is open" end)}
-     elif $w.cleared_from != null and $w.cleared_from == .sid then
-       (if $since_step >= clear_timeout
-        then {state: "READY-TO-CLEAR", step: "none", why: "/clear sent \($since_step) s ago but the session id did not change", stuck: true}
-        else {state: "READY-TO-CLEAR", step: "wait", why: "/clear sent, waiting for the new session"} end)
+     elif $w.cleared_from != null and $w.cleared_from == .sid and $since_step < clear_timeout then
+       {state: "READY-TO-CLEAR", step: "wait", why: "/clear sent, waiting for the new session"}
+     # A /clear that did not take (the sid is unchanged) or whose typing failed
+     # is typed again while the gate and the checks below still hold, up to
+     # clear_max tries per sid; then a dead end. Seen live 2027-01-01: tmux
+     # hung on the typing, the pass was killed and the session sat STUCK for
+     # good. Old watch records (no clear_sid) count a recorded /clear as 1 try.
+     elif $clear_tries >= clear_max then
+       {state: "READY-TO-CLEAR", step: "none", stuck: true,
+        why: (if $w.cleared_from == .sid then "/clear sent \($clear_tries) times but the session id did not change"
+              else "typing /clear failed \($clear_tries) times" end)}
      elif (.input_empty | not) then {state: "WAITING", step: "wait", why: "input box not empty"}
      elif ($w.input_empty_since | num) == null or ($now - $w.input_empty_since) < safe_quiet then
        {state: "WAITING", step: "wait", why: "input box not empty for \(safe_quiet) s yet"}
