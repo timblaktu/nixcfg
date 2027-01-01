@@ -181,6 +181,16 @@ in
         saveIncremental = incrementalSave.saver;
         resurrectDir = "${config.home.homeDirectory}/.local/share/tmux/resurrect";
 
+        # Only the main server (the default socket) saves and restores sessions.
+        # Every other server (tests, probes: `tmux -L NAME` without -f) reads this
+        # config too, and without this check its continuum autosave would, about
+        # a minute in, replace the main backup with a snapshot of its own few
+        # panes. Those servers get no autosave, no auto-restore, no detach save,
+        # and a resurrect dir of their own for manual saves. tmux cannot refuse
+        # to start a second server (the config runs inside it), and tests need them.
+        onMainServer = "#{m:*/default,#{socket_path}}";
+        guestResurrectDir = "${resurrectDir}-guest";
+
         # Run by the client-detached hook with the detached client's name: one
         # silent save when the LAST terminal client leaves (closing the terminal
         # before a shutdown), none while other terminals stay attached. Control
@@ -553,7 +563,11 @@ in
                 # tmux-status-daemon calls that save script instead, once a
                 # minute (the script itself enforces @continuum-save-interval).
                 set -g status-right "${statusRight}"
+                %if "${onMainServer}"
                 run-shell -b '${statusDaemon}/bin/tmux-status-daemon ${continuumSaveScript}'
+                %else
+                run-shell -b '${statusDaemon}/bin/tmux-status-daemon'
+                %endif
 
                 # ---- WINDOW CONFIG
                 setw -g window-status-style "''$style_normal"
@@ -606,7 +620,11 @@ in
                 # save when the last terminal detaches. No save per closed
                 # session: the next timer save records it. -b: the save takes
                 # seconds and must not hold up the detaching client's queue.
+                %if "${onMainServer}"
                 set-hook -g client-detached 'run-shell -b "${saveOnLastDetach}/bin/tmux-save-on-last-detach #{q:hook_client}"'
+                %else
+                set-hook -gu client-detached
+                %endif
                 set-hook -gu session-closed
 
                 # Native session/window tree with big preview (25% tree, 75% preview)
@@ -654,7 +672,11 @@ in
                 {
                   plugin = resurrect;
                   extraConfig = ''
+                    %if "${onMainServer}"
                     set -g @resurrect-dir '${resurrectDir}'
+                    %else
+                    set -g @resurrect-dir '${guestResurrectDir}'
+                    %endif
                     set -g @resurrect-save 'none'
                     set -g @resurrect-restore 'R'
                     set -g @resurrect-strategy-nvim 'session'
@@ -717,7 +739,11 @@ in
                 {
                   plugin = continuum;
                   extraConfig = ''
+                    %if "${onMainServer}"
                     set -g @continuum-restore 'on'
+                    %else
+                    set -g @continuum-restore 'off'
+                    %endif
                     set -g @continuum-save-interval '2'
                   '';
                 }
