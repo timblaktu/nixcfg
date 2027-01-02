@@ -35,7 +35,8 @@ in parallel. After each run the files are packed into resurrect's
 no file and saw no pane come, go or move keeps the existing archive.
 
 Files, under `<resurrect dir>/panes/`: `<pane_id>.log` (history), `<pane_id>.screen`
-(visible rows), `state.json`, `last-run.json` (timings), `.lock`.
+(visible rows), `state.json`, `last-run.json` (timings), `first-run-on-server.json` (the
+report of the first run on the current server, which shows what a restore adopted), `.lock`.
 
 The delta/retry/trim logic follows julsemaan/mux15 `mux15/pane_log.py` (Apache-2.0),
 extended with the drift check, chunked full copies and the control-mode transport.
@@ -381,6 +382,11 @@ class Saver:
                    "slowest_call_ms": round(control.slowest_ms, 1), "capture_ms": round(captured_ms, 1),
                    "total_ms": round((time.perf_counter() - started) * 1000, 1), **self.stats}
         self.write_atomic(self.panes_dir / "last-run.json", json.dumps(summary) + "\n")
+        # The first run on a new server is the one that adopts a restore; later runs
+        # overwrite last-run.json within minutes, so keep this one's report apart.
+        if previous.get("server") != server:
+            self.write_atomic(self.panes_dir / "first-run-on-server.json",
+                              json.dumps({"server": server, **summary}) + "\n")
         if self.args.verbose:
             print(json.dumps(summary), file=sys.stderr)
 

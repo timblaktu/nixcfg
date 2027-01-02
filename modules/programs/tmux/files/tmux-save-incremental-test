@@ -267,6 +267,9 @@ def test_adopt_after_restore(root: Path) -> None:
         later = srv2.save()
         assert later.get("full_panes", 0) == 0 and "adopted_panes" not in later, later
         assert_matches(srv2, pane2)
+        # The restore run's report survives later runs, which overwrite last-run.json.
+        first = json.loads((srv2.dir / "panes" / "first-run-on-server.json").read_text())
+        assert first.get("adopted_panes") == 1 and first["at"] == run["at"], first
     finally:
         srv2.kill()
 
